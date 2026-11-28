@@ -77,9 +77,10 @@ func (p LLMProfile) Normalize() LLMProfile {
 	return out
 }
 
-// LLMRouting defines the default fallback chain and per-role profile bindings.
+// LLMRouting defines the default fallback chain, active default profile, and per-role profile bindings.
 type LLMRouting struct {
 	DefaultChain      []string `json:"default_chain"`
+	ActiveProfileID   string   `json:"active_profile_id,omitempty"`
 	PlannerProfileID  string   `json:"planner_profile_id,omitempty"`
 	WorkerProfileID   string   `json:"worker_profile_id,omitempty"`
 	RetesterProfileID string   `json:"retester_profile_id,omitempty"`
@@ -342,6 +343,11 @@ func (p *LLMPool) UpsertProfile(in LLMProfile) (LLMProfile, error) {
 			p.routing.DefaultChain = append(p.routing.DefaultChain, stored.ID)
 		}
 	}
+	if stored.Enabled && p.routing.ActiveProfileID == "" {
+		p.routing.ActiveProfileID = stored.ID
+	} else if !stored.Enabled && p.routing.ActiveProfileID == stored.ID {
+		p.routing.ActiveProfileID = p.firstEnabledProfileIDLocked()
+	}
 
 	return p.snapshotProfileLocked(&stored, p.nowFn()), nil
 }
@@ -358,6 +364,9 @@ func (p *LLMPool) DeleteProfile(id string) bool {
 	delete(p.profiles, id)
 	p.order = slices.DeleteFunc(p.order, func(s string) bool { return s == id })
 	p.routing.DefaultChain = slices.DeleteFunc(p.routing.DefaultChain, func(s string) bool { return s == id })
+	if p.routing.ActiveProfileID == id {
+		p.routing.ActiveProfileID = p.firstEnabledProfileIDLocked()
+	}
 	if p.routing.PlannerProfileID == id {
 		p.routing.PlannerProfileID = ""
 	}
@@ -368,6 +377,40 @@ func (p *LLMPool) DeleteProfile(id string) bool {
 		p.routing.RetesterProfileID = ""
 	}
 	return true
+}
+
+// GetActiveProfileID returns the currently active default LLM profile ID.
+func (p *LLMPool) GetActiveProfileID() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.routing.ActiveProfileID
+}
+
+// ActivateProfile sets the active default LLM profile ID and ensures it is enabled.
+func (p *LLMPool) ActivateProfile(id string) (LLMProfile, bool) {
+	id = strings.TrimSpace(id)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	prof, ok := p.profiles[id]
+	if !ok {
+		return LLMProfile{}, false
+	}
+	prof.Enabled = true
+	p.routing.ActiveProfileID = prof.ID
+	if !slices.Contains(p.routing.DefaultChain, prof.ID) {
+		p.routing.DefaultChain = append([]string{prof.ID}, p.routing.DefaultChain...)
+	}
+	return p.snapshotProfileLocked(prof, p.nowFn()), true
+}
+
+func (p *LLMPool) firstEnabledProfileIDLocked() string {
+	for _, pid := range p.order {
+		if prof, ok := p.profiles[pid]; ok && prof.Enabled {
+			return prof.ID
+		}
+	}
+	return ""
 }
 
 // GetRouting returns a copy of the current LLMRouting.
@@ -417,14 +460,20 @@ func (p *LLMPool) SetRouting(in LLMRouting) LLMRouting {
 		return id
 	}
 
+	activeID := validOrEmpty(in.ActiveProfileID)
+	if activeID == "" {
+		activeID = validOrEmpty(p.routing.ActiveProfileID)
+	}
 	p.routing = LLMRouting{
 		DefaultChain:      chain,
+		ActiveProfileID:   activeID,
 		PlannerProfileID:  validOrEmpty(in.PlannerProfileID),
 		WorkerProfileID:   validOrEmpty(in.WorkerProfileID),
 		RetesterProfileID: validOrEmpty(in.RetesterProfileID),
 	}
 	return LLMRouting{
 		DefaultChain:      slices.Clone(p.routing.DefaultChain),
+		ActiveProfileID:   p.routing.ActiveProfileID,
 		PlannerProfileID:  p.routing.PlannerProfileID,
 		WorkerProfileID:   p.routing.WorkerProfileID,
 		RetesterProfileID: p.routing.RetesterProfileID,
@@ -444,11 +493,16 @@ func (p *LLMPool) HasConfiguredProfile() bool {
 	return false
 }
 
-// GetDefaultConfig returns the first enabled/default profile as a legacy LLMConfig.
+// GetDefaultConfig returns the active or first enabled/default profile as a legacy LLMConfig.
 func (p *LLMPool) GetDefaultConfig() LLMConfig {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
+	if p.routing.ActiveProfileID != "" {
+		if prof, ok := p.profiles[p.routing.ActiveProfileID]; ok {
+			return prof.ToLLMConfig()
+		}
+	}
 	if prof, ok := p.profiles["default"]; ok {
 		return prof.ToLLMConfig()
 	}
@@ -632,7 +686,10 @@ func (p *LLMPool) resolveCandidates(role string, taskChain []string, taskRoleOve
 		addID(id)
 	}
 
-	// 3. Global default chain
+	// 3. Active default profile (prioritized first when no task/role override is set)
+	addID(p.routing.ActiveProfileID)
+
+	// 4. Global default chain
 	for _, id := range p.routing.DefaultChain {
 		addID(id)
 	}

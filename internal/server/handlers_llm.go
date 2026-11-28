@@ -189,8 +189,22 @@ func (s *Server) handleTestLLMConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListLLMProfiles(w http.ResponseWriter, _ *http.Request) {
 	pool := s.engine.LLMPool()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"profiles": pool.ListProfiles(),
-		"routing":  pool.GetRouting(),
+		"profiles":          pool.ListProfiles(),
+		"routing":           pool.GetRouting(),
+		"active_profile_id": pool.GetActiveProfileID(),
+	})
+}
+
+func (s *Server) handleActivateLLMProfile(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	prof, ok := s.engine.LLMPool().ActivateProfile(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到对应的模型配置"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_profile_id": prof.ID,
+		"profile":           prof,
 	})
 }
 

@@ -29,11 +29,13 @@ type apiTask struct {
 	MaxQPS            float64  `json:"max_qps,omitempty"`
 	MaxRequests       int      `json:"max_requests"`
 	RequestsUsed      int      `json:"requests_used"`
-	WorkerConcurrency int      `json:"worker_concurrency"`
-	TimeoutMinutes    int      `json:"timeout_minutes"`
-	LLMChain          []string `json:"llm_chain,omitempty"`
-	PlannerProfileID  string   `json:"planner_profile_id,omitempty"`
-	WorkerProfileID   string   `json:"worker_profile_id,omitempty"`
+	WorkerConcurrency  int      `json:"worker_concurrency"`
+	TimeoutMinutes     int      `json:"timeout_minutes"`
+	WrapupGraceSeconds int      `json:"wrapup_grace_seconds,omitempty"`
+	LLMChain           []string `json:"llm_chain,omitempty"`
+	PlannerProfileID   string   `json:"planner_profile_id,omitempty"`
+	WorkerProfileID    string   `json:"worker_profile_id,omitempty"`
+	RetesterProfileID  string   `json:"retester_profile_id,omitempty"`
 	DyeHeader         string   `json:"dye_header,omitempty"`
 	DyeValue          string   `json:"dye_value,omitempty"`
 	Status            string   `json:"status"`
@@ -161,12 +163,14 @@ type createTaskPayload struct {
 	AllowedPaths      []string `json:"allowed_paths"`
 	MaxQPS            float64  `json:"max_qps"`
 	MaxRequests       int      `json:"max_requests"`
-	WorkerCount       int      `json:"worker_count"`
-	WorkerConcurrency int      `json:"worker_concurrency"`
-	TimeoutMinutes    int      `json:"timeout_minutes"`
-	LLMChain          []string `json:"llm_chain"`
-	PlannerProfileID  string   `json:"planner_profile_id"`
-	WorkerProfileID   string   `json:"worker_profile_id"`
+	WorkerCount        int      `json:"worker_count"`
+	WorkerConcurrency  int      `json:"worker_concurrency"`
+	TimeoutMinutes     int      `json:"timeout_minutes"`
+	WrapupGraceSeconds int      `json:"wrapup_grace_seconds"`
+	LLMChain           []string `json:"llm_chain"`
+	PlannerProfileID   string   `json:"planner_profile_id"`
+	WorkerProfileID    string   `json:"worker_profile_id"`
+	RetesterProfileID  string   `json:"retester_profile_id"`
 	DyeHeader         string   `json:"dye_header"`
 	DyeValue          string   `json:"dye_value"`
 	AutoStart         bool     `json:"auto_start"`
@@ -257,12 +261,14 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		AllowedPaths:      in.AllowedPaths,
 		MaxRequests:       in.MaxRequests,
 		MaxQPS:            in.MaxQPS,
-		WorkerCount:       in.WorkerCount,
-		WorkerConcurrency: in.WorkerConcurrency,
-		TimeoutMinutes:    in.TimeoutMinutes,
-		LLMChain:          in.LLMChain,
-		PlannerProfileID:  in.PlannerProfileID,
-		WorkerProfileID:   in.WorkerProfileID,
+		WorkerCount:        in.WorkerCount,
+		WorkerConcurrency:  in.WorkerConcurrency,
+		TimeoutMinutes:     in.TimeoutMinutes,
+		WrapupGraceSeconds: in.WrapupGraceSeconds,
+		LLMChain:           in.LLMChain,
+		PlannerProfileID:   in.PlannerProfileID,
+		WorkerProfileID:    in.WorkerProfileID,
+		RetesterProfileID:  in.RetesterProfileID,
 		Dye:               dye,
 	})
 	if err != nil {
@@ -418,6 +424,48 @@ func (s *Server) handleTaskHint(w http.ResponseWriter, r *http.Request) {
 		"ok":      true,
 		"hint_id": node.ID,
 		"node":    toAPIExplorationNode(node),
+	})
+}
+
+func (s *Server) handleAskSideQuestion(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	var payload struct {
+		Question string `json:"question"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+	question := strings.TrimSpace(payload.Question)
+	if question == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "提问内容不能为空"})
+		return
+	}
+
+	item, err := s.engine.AskSideQuestion(r.Context(), taskID, question)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleListSideQA(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if _, err := s.engine.GetTask(taskID); errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	items := s.engine.ListSideQA(taskID)
+	if items == nil {
+		items = make([]engine.SideQAItem, 0)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
 	})
 }
 
@@ -713,11 +761,13 @@ func (s *Server) toAPITask(t engine.Task) apiTask {
 		MaxQPS:            t.MaxQPS,
 		MaxRequests:       t.MaxRequests,
 		RequestsUsed:      t.RequestsUsed,
-		WorkerConcurrency: t.WorkerConcurrency,
-		TimeoutMinutes:    t.TimeoutMinutes,
-		LLMChain:          t.LLMChain,
-		PlannerProfileID:  t.PlannerProfileID,
-		WorkerProfileID:   t.WorkerProfileID,
+		WorkerConcurrency:  t.WorkerConcurrency,
+		TimeoutMinutes:     t.TimeoutMinutes,
+		WrapupGraceSeconds: t.WrapupGraceSeconds,
+		LLMChain:           t.LLMChain,
+		PlannerProfileID:   t.PlannerProfileID,
+		WorkerProfileID:    t.WorkerProfileID,
+		RetesterProfileID:  t.RetesterProfileID,
 		DyeHeader:         t.Dye.HeaderName,
 		DyeValue:          t.Dye.HeaderValue,
 		Status:            string(t.Status),

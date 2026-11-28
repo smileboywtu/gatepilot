@@ -20,6 +20,7 @@ import (
 	"github.com/smileboywtu/gatepilot/internal/graph"
 	"github.com/smileboywtu/gatepilot/internal/guardrails"
 	"github.com/smileboywtu/gatepilot/internal/mail"
+	"github.com/smileboywtu/gatepilot/internal/mcp"
 	"github.com/smileboywtu/gatepilot/internal/netproxy"
 	"github.com/smileboywtu/gatepilot/internal/recorder"
 )
@@ -47,6 +48,7 @@ type ManagerConfig struct {
 	LLMConfig        agent.LLMConfig
 	LLMPool          *agent.LLMPool
 	LLMClient        agent.LLMClient // Optional override (e.g. mock LLMClient in tests)
+	MCPManager       *mcp.Manager
 	Settings         *SystemSettings
 	Store            db.Store
 	GraphStore       graph.GraphStore
@@ -56,11 +58,12 @@ type ManagerConfig struct {
 	MaxPlannerRounds int
 }
 
-// Manager coordinates autonomous exploration tasks, dual-graph persistence, LLM pool, catalogs, and SSE event streams.
+// Manager coordinates autonomous exploration tasks, dual-graph persistence, LLM pool, catalogs, MCP servers, and SSE event streams.
 type Manager struct {
 	mu               sync.RWMutex
 	llmPool          *agent.LLMPool
 	llmOverride      agent.LLMClient
+	mcpManager       *mcp.Manager
 	settings         SystemSettings
 	agents           *agent.AgentRegistry
 	tools            *agent.ToolRegistry
@@ -94,16 +97,22 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if pool == nil {
 		pool = agent.NewLLMPoolFromConfig(cfg.LLMConfig)
 	}
+	mcpMgr := cfg.MCPManager
+	if mcpMgr == nil {
+		mcpMgr = mcp.NewManager(nil)
+	}
 	settings := DefaultSystemSettings()
 	if cfg.Settings != nil {
 		settings = cfg.Settings.Normalize()
 	}
 	if settings.GlobalProxyURL != "" {
 		_ = pool.SetProxy(settings.GlobalProxyURL, settings.NoProxy)
+		_ = mcpMgr.SetProxy(settings.GlobalProxyURL, settings.NoProxy)
 	}
 	return &Manager{
 		llmPool:          pool,
 		llmOverride:      cfg.LLMClient,
+		mcpManager:       mcpMgr,
 		settings:         settings,
 		agents:           agent.NewAgentRegistry(),
 		tools:            agent.NewToolRegistry(),
@@ -123,6 +132,11 @@ func NewManager(cfg ManagerConfig) *Manager {
 // LLMPool returns the manager's multi-profile LLM pool.
 func (m *Manager) LLMPool() *agent.LLMPool {
 	return m.llmPool
+}
+
+// MCP returns the manager's remote MCP server registry and dispatcher.
+func (m *Manager) MCP() *mcp.Manager {
+	return m.mcpManager
 }
 
 // Agents returns the built-in agent registry.
@@ -170,6 +184,9 @@ func (m *Manager) SetSettings(in SystemSettings) SystemSettings {
 	m.mu.Unlock()
 
 	_ = m.llmPool.SetProxy(norm.GlobalProxyURL, norm.NoProxy)
+	if m.mcpManager != nil {
+		_ = m.mcpManager.SetProxy(norm.GlobalProxyURL, norm.NoProxy)
+	}
 	return norm
 }
 
@@ -340,6 +357,17 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		timeoutMin = 240
 	}
 
+	wrapupGraceSec := req.WrapupGraceSeconds
+	if wrapupGraceSec <= 0 {
+		wrapupGraceSec = settings.WrapupGraceSeconds
+	}
+	if wrapupGraceSec < 3 {
+		wrapupGraceSec = 3
+	}
+	if wrapupGraceSec > 120 {
+		wrapupGraceSec = 120
+	}
+
 	company := strings.TrimSpace(req.Company)
 	if company == "" {
 		company = graph.InferCompanyFromDomain(parsed.Host)
@@ -401,12 +429,14 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		AllowedPaths:      slices.Clone(req.AllowedPaths),
 		MaxRequests:       maxReq,
 		MaxQPS:            maxQPS,
-		WorkerCount:       workers,
-		WorkerConcurrency: workers,
-		TimeoutMinutes:    timeoutMin,
-		LLMChain:          slices.Clone(req.LLMChain),
-		PlannerProfileID:  strings.TrimSpace(req.PlannerProfileID),
-		WorkerProfileID:   strings.TrimSpace(req.WorkerProfileID),
+		WorkerCount:        workers,
+		WorkerConcurrency:  workers,
+		TimeoutMinutes:     timeoutMin,
+		WrapupGraceSeconds: wrapupGraceSec,
+		LLMChain:           slices.Clone(req.LLMChain),
+		PlannerProfileID:   strings.TrimSpace(req.PlannerProfileID),
+		WorkerProfileID:    strings.TrimSpace(req.WorkerProfileID),
+		RetesterProfileID:  strings.TrimSpace(req.RetesterProfileID),
 		Score:             100,
 		Goals:             goals,
 		Constraints:       constraints,
@@ -725,6 +755,9 @@ type TaskRunner struct {
 	activities  []ActivityEvent
 	broadcasts  []BroadcastItem
 
+	sideQAMu sync.RWMutex
+	sideQA   []SideQAItem
+
 	activeWorkers       int
 	paused              bool
 	wrappingUp          bool
@@ -762,6 +795,9 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 		timeoutDur = time.Duration(settings.DefaultTimeoutMinutes) * time.Minute
 	}
 	graceDur := r.wrapupGraceOverride
+	if graceDur <= 0 && r.task.WrapupGraceSeconds > 0 {
+		graceDur = time.Duration(r.task.WrapupGraceSeconds) * time.Second
+	}
 	if graceDur <= 0 {
 		graceDur = time.Duration(settings.WrapupGraceSeconds) * time.Second
 	}
@@ -825,6 +861,7 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 		},
 		MailChannel:  mailCh,
 		WebSearch:    webSearcher,
+		MCPManager:   r.manager.mcpManager,
 		Sink:         r,
 		ToolRegistry: r.manager.tools,
 		AllowedTools: workerAllowedTools,
@@ -1099,6 +1136,8 @@ func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.Cha
 		roleOverride = r.task.PlannerProfileID
 	case agent.RoleWorker:
 		roleOverride = r.task.WorkerProfileID
+	case agent.RoleRetester:
+		roleOverride = r.task.RetesterProfileID
 	}
 	r.mu.RUnlock()
 
@@ -2396,6 +2435,30 @@ func (r *TaskRunner) retestFinding(ctx context.Context, findingID string) (Retes
 		} else {
 			newStatus = graph.RetestStatusRegressed
 			summary = "复测仍可复现：" + strings.Join(statusNotes, "; ")
+		}
+	}
+
+	if allBlockedText := summary; taskSnap.RetesterProfileID != "" && r.llmClient == nil && r.manager.llmPool.HasConfiguredProfile() {
+		retestPrompt := agent.DefaultRetesterSystemPrompt
+		if spec, ok := r.manager.agents.GetAgent(agent.RoleRetester); ok && strings.TrimSpace(spec.SystemPrompt) != "" {
+			retestPrompt = spec.SystemPrompt
+		}
+		llmCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		resp, llmErr := r.chatForRole(llmCtx, agent.RoleRetester, agent.ChatRequest{
+			SystemPrompt: retestPrompt,
+			Messages: []agent.Message{
+				{
+					Role: "user",
+					Content: fmt.Sprintf("缺陷标题：%s\n入口：%s\n初步复测判定：%s\n重放摘要：%s\n请用一句简短中文总结复测结论与建议。",
+						target.Title, target.EntryPoint, newStatus, allBlockedText),
+				},
+			},
+			Temperature: 0.1,
+			MaxTokens:   256,
+		})
+		cancel()
+		if llmErr == nil && strings.TrimSpace(resp.Content) != "" {
+			summary = allBlockedText + " | AI复测结论：" + strings.TrimSpace(resp.Content)
 		}
 	}
 

@@ -16,6 +16,7 @@ import (
 	"github.com/smileboywtu/gatepilot/internal/db"
 	"github.com/smileboywtu/gatepilot/internal/guardrails"
 	"github.com/smileboywtu/gatepilot/internal/mail"
+	"github.com/smileboywtu/gatepilot/internal/mcp"
 	"github.com/smileboywtu/gatepilot/internal/recorder"
 )
 
@@ -76,19 +77,21 @@ type ToolBoxConfig struct {
 	Meta          recorder.Meta
 	MailChannel   mail.VerificationChannel
 	WebSearch     *WebSearcher
+	MCPManager    *mcp.Manager
 	Sink          GraphSink
 	HTTPTimeout   time.Duration
 	ToolRegistry  *ToolRegistry
 	AllowedTools  []string
 }
 
-// ToolBox provides guarded HTTP, mail, web search, graph, and trace tools to autonomous worker agents.
+// ToolBox provides guarded HTTP, mail, web search, MCP, graph, and trace tools to autonomous worker agents.
 // ALL target-probing HTTP traffic is routed strictly through guardrails.Guard + recorder.Transport.
 type ToolBox struct {
 	httpClient   *http.Client
 	guard        *guardrails.Guard
 	mailChannel  mail.VerificationChannel
 	webSearcher  *WebSearcher
+	mcpManager   *mcp.Manager
 	sink         GraphSink
 	toolRegistry *ToolRegistry
 	allowedTools map[string]struct{}
@@ -159,6 +162,7 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 		guard:        cfg.Guard,
 		mailChannel:  cfg.MailChannel,
 		webSearcher:  cfg.WebSearch,
+		mcpManager:   cfg.MCPManager,
 		sink:         cfg.Sink,
 		toolRegistry: cfg.ToolRegistry,
 		allowedTools: allowed,
@@ -166,7 +170,7 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 }
 
 // Definitions returns the JSON Schema tool definitions exposed to Worker LLMs,
-// respecting ToolRegistry enabled flags and optional per-agent AllowedTools.
+// respecting ToolRegistry enabled flags, optional per-agent AllowedTools, and enabled MCP remote tools.
 func (tb *ToolBox) Definitions() []ToolDefinition {
 	all := defaultWorkerToolDefinitions()
 	out := make([]ToolDefinition, 0, len(all))
@@ -176,6 +180,29 @@ func (tb *ToolBox) Definitions() []ToolDefinition {
 		}
 		out = append(out, d)
 	}
+	if tb != nil && tb.mcpManager != nil {
+		for _, rt := range tb.mcpManager.ListEnabledTools() {
+			if !tb.isToolEnabled(rt.QualifiedName) {
+				continue
+			}
+			desc := strings.TrimSpace(rt.Description)
+			if desc == "" {
+				desc = fmt.Sprintf("MCP 远端工具 %s", rt.Name)
+			}
+			params := rt.InputSchema
+			if len(params) == 0 {
+				params = map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				}
+			}
+			out = append(out, ToolDefinition{
+				Name:        rt.QualifiedName,
+				Description: desc,
+				Parameters:  params,
+			})
+		}
+	}
 	return out
 }
 
@@ -184,6 +211,9 @@ func (tb *ToolBox) isToolEnabled(name string) bool {
 		return false
 	}
 	if len(tb.allowedTools) > 0 {
+		if strings.HasPrefix(name, "mcp_") && tb.mcpManager != nil {
+			return true
+		}
 		_, ok := tb.allowedTools[name]
 		return ok
 	}
@@ -454,8 +484,30 @@ func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs stri
 	case "search_worker_traces":
 		return tb.execSearchTraces(rawArgs)
 	default:
+		if strings.HasPrefix(toolName, "mcp_") && tb.mcpManager != nil {
+			return tb.execMCPTool(ctx, toolName, rawArgs)
+		}
 		return "", fmt.Errorf("unknown tool: %s", toolName)
 	}
+}
+
+func (tb *ToolBox) execMCPTool(ctx context.Context, toolName, rawArgs string) (string, error) {
+	args := make(map[string]any)
+	if strings.TrimSpace(rawArgs) != "" && strings.TrimSpace(rawArgs) != "{}" {
+		if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+			return "", fmt.Errorf("invalid mcp tool %s args: %w", toolName, err)
+		}
+	}
+	res, err := tb.mcpManager.CallTool(ctx, toolName, args)
+	if err != nil {
+		return "", err
+	}
+	return mustJSON(map[string]any{
+		"tool":     toolName,
+		"is_error": res.IsError,
+		"text":     res.Text(),
+		"content":  res.Content,
+	}), nil
 }
 
 // --- Tool implementations ---

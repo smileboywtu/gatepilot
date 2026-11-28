@@ -147,6 +147,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/resume", s.handleResumeTask)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/stop", s.handleStopTask)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/hint", s.handleTaskHint)
+	s.mux.HandleFunc("POST /api/v1/tasks/{id}/ask", s.handleAskSideQuestion)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/qa", s.handleListSideQA)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.handleTaskEventsSSE)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/graph", s.handleGetTaskGraph)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/findings", s.handleGetTaskFindings)
@@ -170,6 +172,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/llm/profiles", s.handleCreateLLMProfile)
 	s.mux.HandleFunc("PUT /api/v1/llm/profiles/{id}", s.handleUpdateLLMProfile)
 	s.mux.HandleFunc("DELETE /api/v1/llm/profiles/{id}", s.handleDeleteLLMProfile)
+	s.mux.HandleFunc("POST /api/v1/llm/profiles/{id}/activate", s.handleActivateLLMProfile)
 	s.mux.HandleFunc("POST /api/v1/llm/profiles/{id}/test", s.handleTestLLMProfile)
 	s.mux.HandleFunc("PUT /api/v1/llm/routing", s.handleUpdateLLMRouting)
 	s.mux.HandleFunc("GET /api/v1/llm/usage", s.handleGetLLMUsage)
@@ -191,6 +194,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/skills", s.handleCreateSkill)
 	s.mux.HandleFunc("PUT /api/v1/skills/{id}", s.handleUpdateSkill)
 	s.mux.HandleFunc("DELETE /api/v1/skills/{id}", s.handleDeleteSkill)
+
+	// MCP Server Management
+	s.mux.HandleFunc("GET /api/v1/mcp/servers", s.handleListMCPServers)
+	s.mux.HandleFunc("POST /api/v1/mcp/servers", s.handleCreateMCPServer)
+	s.mux.HandleFunc("PUT /api/v1/mcp/servers/{id}", s.handleUpdateMCPServer)
+	s.mux.HandleFunc("DELETE /api/v1/mcp/servers/{id}", s.handleDeleteMCPServer)
+	s.mux.HandleFunc("POST /api/v1/mcp/servers/{id}/sync", s.handleSyncMCPServer)
+	s.mux.HandleFunc("POST /api/v1/mcp/servers/{id}/test", s.handleTestMCPServer)
 
 	// Mail Verification Channel Config, Test & Webhook
 	s.mux.HandleFunc("GET /api/v1/mail/config", s.handleGetMailConfig)

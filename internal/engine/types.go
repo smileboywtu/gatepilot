@@ -263,12 +263,14 @@ type Task struct {
 	AllowedPaths      []string             `json:"allowed_paths,omitempty"`
 	MaxRequests       int                  `json:"max_requests"`
 	MaxQPS            float64              `json:"max_qps"`
-	WorkerCount       int                  `json:"worker_count"`
-	WorkerConcurrency int                  `json:"worker_concurrency"`
-	TimeoutMinutes    int                  `json:"timeout_minutes"`
-	LLMChain          []string             `json:"llm_chain,omitempty"`
-	PlannerProfileID  string               `json:"planner_profile_id,omitempty"`
-	WorkerProfileID   string               `json:"worker_profile_id,omitempty"`
+	WorkerCount        int                  `json:"worker_count"`
+	WorkerConcurrency  int                  `json:"worker_concurrency"`
+	TimeoutMinutes     int                  `json:"timeout_minutes"`
+	WrapupGraceSeconds int                  `json:"wrapup_grace_seconds,omitempty"`
+	LLMChain           []string             `json:"llm_chain,omitempty"`
+	PlannerProfileID   string               `json:"planner_profile_id,omitempty"`
+	WorkerProfileID    string               `json:"worker_profile_id,omitempty"`
+	RetesterProfileID  string               `json:"retester_profile_id,omitempty"`
 	RequestsUsed      int                  `json:"requests_used"`
 	Score             int                  `json:"score"`
 	Goals             []agent.GoalSpec     `json:"goals"`
@@ -296,17 +298,29 @@ type CreateTaskRequest struct {
 	AllowedPaths      []string             `json:"allowed_paths,omitempty"`
 	MaxRequests       int                  `json:"max_requests,omitempty"`
 	MaxQPS            float64              `json:"max_qps,omitempty"`
-	WorkerCount       int                  `json:"worker_count,omitempty"`
-	WorkerConcurrency int                  `json:"worker_concurrency,omitempty"`
-	TimeoutMinutes    int                  `json:"timeout_minutes,omitempty"`
-	LLMChain          []string             `json:"llm_chain,omitempty"`
-	PlannerProfileID  string               `json:"planner_profile_id,omitempty"`
-	WorkerProfileID   string               `json:"worker_profile_id,omitempty"`
-	Dye               guardrails.DyeConfig `json:"dye,omitempty"`
+	WorkerCount        int                  `json:"worker_count,omitempty"`
+	WorkerConcurrency  int                  `json:"worker_concurrency,omitempty"`
+	TimeoutMinutes     int                  `json:"timeout_minutes,omitempty"`
+	WrapupGraceSeconds int                  `json:"wrapup_grace_seconds,omitempty"`
+	LLMChain           []string             `json:"llm_chain,omitempty"`
+	PlannerProfileID   string               `json:"planner_profile_id,omitempty"`
+	WorkerProfileID    string               `json:"worker_profile_id,omitempty"`
+	RetesterProfileID  string               `json:"retester_profile_id,omitempty"`
+	Dye                guardrails.DyeConfig `json:"dye,omitempty"`
 
 	// Optional test overrides (ignored in JSON).
 	TimeoutOverride     time.Duration `json:"-"`
 	WrapupGraceOverride time.Duration `json:"-"`
+}
+
+// SideQAItem represents a read-only side-channel Q&A record for an autonomous exploration task.
+type SideQAItem struct {
+	ID        string    `json:"id"`
+	TaskID    string    `json:"task_id"`
+	Question  string    `json:"question"`
+	Answer    string    `json:"answer"`
+	Model     string    `json:"model,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // RetestResult reports the outcome of re-verifying a previously recorded Finding.

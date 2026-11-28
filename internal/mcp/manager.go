@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/smileboywtu/gatepilot/internal/netproxy"
 )
 
 var (
@@ -46,6 +48,39 @@ func NewManager(httpClient *http.Client) *Manager {
 		toolIndex:  make(map[string]toolBinding),
 		httpClient: httpClient,
 	}
+}
+
+// SetHTTPClient replaces the outbound HTTP client used for remote MCP calls.
+func (m *Manager) SetHTTPClient(hc *http.Client) {
+	if hc == nil {
+		hc = &http.Client{Timeout: 30 * time.Second}
+	}
+	m.mu.Lock()
+	m.httpClient = hc
+	m.mu.Unlock()
+}
+
+// SetProxy configures the outbound HTTP proxy and NO_PROXY rules for remote MCP calls.
+func (m *Manager) SetProxy(proxyURL, noProxy string) error {
+	tr, err := netproxy.NewHTTPTransport(proxyURL, noProxy)
+	if err != nil {
+		return err
+	}
+	m.SetHTTPClient(&http.Client{
+		Transport: tr,
+		Timeout:   30 * time.Second,
+	})
+	return nil
+}
+
+func (m *Manager) getHTTPClient() *http.Client {
+	m.mu.RLock()
+	hc := m.httpClient
+	m.mu.RUnlock()
+	if hc == nil {
+		return &http.Client{Timeout: 30 * time.Second}
+	}
+	return hc
 }
 
 // ListServers returns deep copies of all configured MCP servers sorted by Name then ID.
@@ -179,7 +214,7 @@ func (m *Manager) SyncServer(ctx context.Context, id string) (ServerConfig, erro
 		return ServerConfig{}, ErrServerNotFound
 	}
 
-	client := NewClient(srv, m.httpClient)
+	client := NewClient(srv, m.getHTTPClient())
 	defer client.Close()
 
 	now := time.Now().UTC()
@@ -227,7 +262,7 @@ func (m *Manager) TestServer(ctx context.Context, id string) (TestResult, error)
 	}
 
 	start := time.Now()
-	client := NewClient(srv, m.httpClient)
+	client := NewClient(srv, m.getHTTPClient())
 	defer client.Close()
 
 	info, err := client.Initialize(ctx)
@@ -309,7 +344,7 @@ func (m *Manager) CallTool(ctx context.Context, qualifiedName string, args map[s
 		return nil, fmt.Errorf("%w: %s", ErrServerDisabled, srv.Name)
 	}
 
-	client := NewClient(srv, m.httpClient)
+	client := NewClient(srv, m.getHTTPClient())
 	defer client.Close()
 
 	if _, err := client.Initialize(ctx); err != nil {

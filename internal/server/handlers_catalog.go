@@ -248,8 +248,26 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 // --- Tool Catalog ---
 
 func (s *Server) handleListTools(w http.ResponseWriter, _ *http.Request) {
+	tools := s.engine.Tools().ListTools()
+	if mcpMgr := s.engine.MCP(); mcpMgr != nil {
+		for _, rt := range mcpMgr.ListEnabledTools() {
+			display := strings.TrimSpace(rt.Name)
+			if display == "" {
+				display = rt.QualifiedName
+			}
+			tools = append(tools, agent.ToolSpec{
+				Name:             rt.QualifiedName,
+				DisplayName:      display,
+				Category:         "mcp",
+				Description:      rt.Description,
+				ParametersSchema: rt.InputSchema,
+				Enabled:          s.engine.Tools().IsEnabled(rt.QualifiedName),
+				CallCount:        0,
+			})
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tools": s.engine.Tools().ListTools(),
+		"tools": tools,
 	})
 }
 
