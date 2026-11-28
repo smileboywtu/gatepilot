@@ -404,6 +404,9 @@ func (m *Manager) publish(evt ActivityEvent) {
 	if evt.Timestamp.IsZero() {
 		evt.Timestamp = time.Now().UTC()
 	}
+	if r, err := m.getRunner(evt.TaskID); err == nil {
+		r.appendActivity(evt)
+	}
 	m.subMu.RLock()
 	subs := m.subscribers[evt.TaskID]
 	for ch := range subs {
@@ -470,6 +473,47 @@ func (m *Manager) GetTaskFindings(taskID string) ([]Finding, error) {
 	return runner.snapshotFindings(), nil
 }
 
+// GetTaskIntents returns all exploration intents dispatched for a task.
+func (m *Manager) GetTaskIntents(taskID string) ([]Intent, error) {
+	runner, err := m.getRunner(taskID)
+	if err != nil {
+		return nil, err
+	}
+	return runner.snapshotIntents(), nil
+}
+
+// GetTaskActivities returns recent activity events recorded for a task.
+func (m *Manager) GetTaskActivities(taskID string) ([]ActivityEvent, error) {
+	runner, err := m.getRunner(taskID)
+	if err != nil {
+		return nil, err
+	}
+	return runner.snapshotActivities(), nil
+}
+
+// FindFindingTaskID locates the task ID owning findingID.
+func (m *Manager) FindFindingTaskID(findingID string) (string, bool) {
+	m.mu.RLock()
+	runners := make([]*TaskRunner, 0, len(m.tasks))
+	for _, r := range m.tasks {
+		runners = append(runners, r)
+	}
+	m.mu.RUnlock()
+
+	for _, r := range runners {
+		r.mu.RLock()
+		for _, f := range r.findings {
+			if f.ID == findingID {
+				taskID := r.task.ID
+				r.mu.RUnlock()
+				return taskID, true
+			}
+		}
+		r.mu.RUnlock()
+	}
+	return "", false
+}
+
 // ListTaskTraffic returns recorded HTTP traffic for a task.
 func (m *Manager) ListTaskTraffic(ctx context.Context, taskID string, limit int) ([]db.TrafficRecord, error) {
 	return m.store.ListTraffic(ctx, taskID, limit)
@@ -504,6 +548,7 @@ type TaskRunner struct {
 	intentsByID map[string]*Intent
 	goalProven  map[string]bool
 	traces      []agent.TraceEntry
+	activities  []ActivityEvent
 
 	activeWorkers int
 	paused        bool
@@ -1955,6 +2000,48 @@ func (r *TaskRunner) snapshotGraph() TaskGraph {
 			Edges:     slices.Clone(r.assetEdges),
 		},
 	}
+}
+
+func (r *TaskRunner) appendActivity(evt ActivityEvent) {
+	r.mu.Lock()
+	r.activities = append(r.activities, evt)
+	if len(r.activities) > 500 {
+		r.activities = r.activities[len(r.activities)-500:]
+	}
+	r.mu.Unlock()
+}
+
+func (r *TaskRunner) snapshotIntents() []Intent {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make([]Intent, len(r.frontier))
+	for i, it := range r.frontier {
+		cp := *it
+		if it.StartedAt != nil {
+			t := *it.StartedAt
+			cp.StartedAt = &t
+		}
+		if it.FinishedAt != nil {
+			t := *it.FinishedAt
+			cp.FinishedAt = &t
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func (r *TaskRunner) snapshotActivities() []ActivityEvent {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make([]ActivityEvent, len(r.activities))
+	for i, evt := range r.activities {
+		cp := evt
+		cp.Data = maps.Clone(evt.Data)
+		out[i] = cp
+	}
+	return out
 }
 
 func (r *TaskRunner) snapshotFindings() []Finding {

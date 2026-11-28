@@ -1,0 +1,859 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/engine"
+	"github.com/smileboywtu/gatepilot/internal/guardrails"
+	"github.com/smileboywtu/gatepilot/internal/importer"
+	"github.com/smileboywtu/gatepilot/internal/report"
+)
+
+// --- API DTOs matching web/src/api/types.ts 100% ---
+
+type apiTask struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	TargetURL     string   `json:"target_url"`
+	TemplateIDs   []string `json:"template_ids"`
+	Note          string   `json:"note,omitempty"`
+	AllowedHosts  []string `json:"allowed_hosts,omitempty"`
+	MaxQPS        float64  `json:"max_qps,omitempty"`
+	MaxRequests   int      `json:"max_requests"`
+	RequestsUsed  int      `json:"requests_used"`
+	DyeHeader     string   `json:"dye_header,omitempty"`
+	DyeValue      string   `json:"dye_value,omitempty"`
+	Status        string   `json:"status"`
+	ErrorMessage  string   `json:"error_message,omitempty"`
+	FindingsCount int      `json:"findings_count"`
+	CriticalCount int      `json:"critical_count"`
+	HighCount     int      `json:"high_count"`
+	MediumCount   int      `json:"medium_count"`
+	LowCount      int      `json:"low_count"`
+	AssetsCount   int      `json:"assets_count"`
+	CreatedAt     string   `json:"created_at"`
+	UpdatedAt     string   `json:"updated_at,omitempty"`
+	StartedAt     string   `json:"started_at,omitempty"`
+	FinishedAt    string   `json:"finished_at,omitempty"`
+}
+
+type apiTodoItem struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	Priority  int    `json:"priority,omitempty"`
+	Worker    string `json:"worker,omitempty"`
+	Note      string `json:"note,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+type apiIntent struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	GoalID    string `json:"goal_id,omitempty"`
+	Worker    string `json:"worker,omitempty"`
+	Status    string `json:"status"`
+	Priority  int    `json:"priority,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+type apiActivityEvent struct {
+	ID        string         `json:"id"`
+	TaskID    string         `json:"task_id,omitempty"`
+	Type      string         `json:"type"`
+	Actor     string         `json:"actor,omitempty"`
+	Worker    string         `json:"worker,omitempty"`
+	ToolName  string         `json:"tool_name,omitempty"`
+	Title     string         `json:"title"`
+	Detail    string         `json:"detail,omitempty"`
+	Summary   string         `json:"summary,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+	CreatedAt string         `json:"created_at"`
+}
+
+type apiFinding struct {
+	ID           string   `json:"id"`
+	TaskID       string   `json:"task_id"`
+	Title        string   `json:"title"`
+	Severity     string   `json:"severity"`
+	EntryPoint   string   `json:"entry_point"`
+	AuthMethod   string   `json:"auth_method"`
+	TemplateID   string   `json:"template_id,omitempty"`
+	Summary      string   `json:"summary"`
+	Remediation  string   `json:"remediation"`
+	EvidenceIDs  []string `json:"evidence_ids"`
+	RetestStatus string   `json:"retest_status,omitempty"`
+	RetestNote   string   `json:"retest_note,omitempty"`
+	RetestedAt   string   `json:"retested_at,omitempty"`
+	CreatedAt    string   `json:"created_at"`
+}
+
+type apiTaskDetail struct {
+	Task       apiTask            `json:"task"`
+	Todos      []apiTodoItem      `json:"todos"`
+	Intents    []apiIntent        `json:"intents"`
+	Activities []apiActivityEvent `json:"activities"`
+	Findings   []apiFinding       `json:"findings"`
+}
+
+type apiExplorationNode struct {
+	ID        string         `json:"id"`
+	Kind      string         `json:"kind"`
+	Label     string         `json:"label"`
+	Summary   string         `json:"summary,omitempty"`
+	Status    string         `json:"status,omitempty"`
+	Severity  string         `json:"severity,omitempty"`
+	AssetID   string         `json:"asset_id,omitempty"`
+	TrafficID string         `json:"traffic_id,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+}
+
+type apiExplorationEdge struct {
+	ID       string `json:"id"`
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	Relation string `json:"relation,omitempty"`
+	Label    string `json:"label,omitempty"`
+	Animated bool   `json:"animated,omitempty"`
+}
+
+type apiGraphAnchor struct {
+	NodeID  string `json:"node_id"`
+	AssetID string `json:"asset_id"`
+	Label   string `json:"label,omitempty"`
+}
+
+type apiTaskGraphResponse struct {
+	Nodes   []apiExplorationNode `json:"nodes"`
+	Edges   []apiExplorationEdge `json:"edges"`
+	Anchors []apiGraphAnchor     `json:"anchors"`
+}
+
+type createTaskPayload struct {
+	Name         string   `json:"name"`
+	TargetURL    string   `json:"target_url"`
+	TemplateIDs  []string `json:"template_ids"`
+	PresetID     string   `json:"preset_id"`
+	Note         string   `json:"note"`
+	HAROrCURL    string   `json:"har_or_curl"`
+	Authorized   *bool    `json:"authorized"`
+	AllowedHosts []string `json:"allowed_hosts"`
+	AllowedPaths []string `json:"allowed_paths"`
+	MaxQPS       float64  `json:"max_qps"`
+	MaxRequests  int      `json:"max_requests"`
+	WorkerCount  int      `json:"worker_count"`
+	DyeHeader    string   `json:"dye_header"`
+	DyeValue     string   `json:"dye_value"`
+	AutoStart    bool     `json:"auto_start"`
+}
+
+// --- Handlers ---
+
+func (s *Server) handleGetTemplates(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"templates": agent.ListTemplates(),
+		"presets":   agent.ListPresets(),
+	})
+}
+
+func (s *Server) handleListTasks(w http.ResponseWriter, _ *http.Request) {
+	tasks := s.engine.ListTasks()
+	out := make([]apiTask, 0, len(tasks))
+	for _, t := range tasks {
+		out = append(out, s.toAPITask(t))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
+}
+
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	var in createTaskPayload
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+
+	targetURL := strings.TrimSpace(in.TargetURL)
+	parsed, err := url.Parse(targetURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写合法的 http/https 目标地址（target_url）"})
+		return
+	}
+
+	note := strings.TrimSpace(in.Note)
+	if rawSeed := strings.TrimSpace(in.HAROrCURL); rawSeed != "" {
+		importedEps, parseErr := parseHAROrCURL("auto", rawSeed)
+		if parseErr == nil && len(importedEps) > 0 {
+			built := importer.BuildAssetGraph("global", importedEps)
+			for _, node := range built.Nodes {
+				_ = s.graphStore.UpsertAssetNode(r.Context(), node)
+			}
+			for _, edge := range built.Edges {
+				_ = s.graphStore.UpsertAssetEdge(r.Context(), edge)
+			}
+			var clues []string
+			for _, ep := range importedEps {
+				clues = append(clues, fmt.Sprintf("%s %s", ep.Method, ep.URL))
+			}
+			seedNote := fmt.Sprintf("用户导入的初始接口线索（%d 条）：%s", len(importedEps), strings.Join(clues, "; "))
+			if note != "" {
+				note += "\n" + seedNote
+			} else {
+				note = seedNote
+			}
+		} else {
+			if note != "" {
+				note += "\n" + rawSeed
+			} else {
+				note = rawSeed
+			}
+		}
+	}
+
+	authorized := true
+	if in.Authorized != nil {
+		authorized = *in.Authorized
+	}
+
+	dye := guardrails.DyeConfig{
+		Enabled:     true,
+		HeaderName:  strings.TrimSpace(in.DyeHeader),
+		HeaderValue: strings.TrimSpace(in.DyeValue),
+		HMACSecret:  s.cfg.DyeHMACSecret,
+	}
+
+	created, err := s.engine.CreateTask(r.Context(), engine.CreateTaskRequest{
+		TargetURL:    targetURL,
+		TemplateIDs:  in.TemplateIDs,
+		PresetID:     in.PresetID,
+		Note:         note,
+		Authorized:   authorized,
+		AllowedHosts: in.AllowedHosts,
+		AllowedPaths: in.AllowedPaths,
+		MaxRequests:  in.MaxRequests,
+		MaxQPS:       in.MaxQPS,
+		WorkerCount:  in.WorkerCount,
+		Dye:          dye,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = "自主探索 · " + parsed.Host
+	}
+	s.setTaskName(created.ID, name)
+
+	if in.AutoStart {
+		if err := s.engine.StartTask(r.Context(), created.ID); err != nil {
+			updated, _ := s.engine.GetTask(created.ID)
+			status := http.StatusBadRequest
+			if !errors.Is(err, agent.ErrLLMNotConfigured) {
+				status = http.StatusInternalServerError
+			}
+			writeJSON(w, status, map[string]any{
+				"error": err.Error(),
+				"task":  s.toAPITask(updated),
+			})
+			return
+		}
+		if updated, getErr := s.engine.GetTask(created.ID); getErr == nil {
+			created = updated
+		}
+	}
+
+	writeJSON(w, http.StatusCreated, s.toAPITask(created))
+}
+
+func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, err := s.engine.GetTask(taskID)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	intents, _ := s.engine.GetTaskIntents(taskID)
+	activities, _ := s.engine.GetTaskActivities(taskID)
+	findings, _ := s.engine.GetTaskFindings(taskID)
+
+	apiTodos := make([]apiTodoItem, 0, len(task.TodoList))
+	for _, td := range task.TodoList {
+		apiTodos = append(apiTodos, toAPITodoItem(td))
+	}
+	apiIntents := make([]apiIntent, 0, len(intents))
+	for _, it := range intents {
+		apiIntents = append(apiIntents, toAPIIntent(it))
+	}
+	apiActs := make([]apiActivityEvent, 0, len(activities))
+	for _, evt := range activities {
+		apiActs = append(apiActs, toAPIActivityEvent(evt))
+	}
+	apiFindings := make([]apiFinding, 0, len(findings))
+	for _, f := range findings {
+		apiFindings = append(apiFindings, toAPIFinding(f))
+	}
+
+	writeJSON(w, http.StatusOK, apiTaskDetail{
+		Task:       s.toAPITask(task),
+		Todos:      apiTodos,
+		Intents:    apiIntents,
+		Activities: apiActs,
+		Findings:   apiFindings,
+	})
+}
+
+func (s *Server) handleStartTask(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	err := s.engine.StartTask(r.Context(), taskID)
+	if err != nil {
+		s.writeTaskControlError(w, err)
+		return
+	}
+	task, _ := s.engine.GetTask(taskID)
+	writeJSON(w, http.StatusOK, s.toAPITask(task))
+}
+
+func (s *Server) handlePauseTask(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if err := s.engine.PauseTask(taskID); err != nil {
+		s.writeTaskControlError(w, err)
+		return
+	}
+	task, _ := s.engine.GetTask(taskID)
+	writeJSON(w, http.StatusOK, s.toAPITask(task))
+}
+
+func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if err := s.engine.ResumeTask(taskID); err != nil {
+		s.writeTaskControlError(w, err)
+		return
+	}
+	task, _ := s.engine.GetTask(taskID)
+	writeJSON(w, http.StatusOK, s.toAPITask(task))
+}
+
+func (s *Server) handleStopTask(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if err := s.engine.StopTask(taskID); err != nil {
+		s.writeTaskControlError(w, err)
+		return
+	}
+	task, _ := s.engine.GetTask(taskID)
+	writeJSON(w, http.StatusOK, s.toAPITask(task))
+}
+
+func (s *Server) handleTaskHint(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	var payload struct {
+		Content string `json:"content"`
+		Hint    string `json:"hint"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+	content := strings.TrimSpace(payload.Content)
+	if content == "" {
+		content = strings.TrimSpace(payload.Hint)
+	}
+	if content == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "提示内容不能为空"})
+		return
+	}
+
+	node, err := s.engine.AddHumanHint(taskID, content)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"hint_id": node.ID,
+		"node":    toAPIExplorationNode(node),
+	})
+}
+
+func (s *Server) handleTaskEventsSSE(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if _, err := s.engine.GetTask(taskID); errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "streaming unsupported"})
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	ch, unsub := s.engine.SubscribeEvents(taskID)
+	defer unsub()
+
+	// Emit an initial comment frame so clients/proxies immediately establish the stream.
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	keepAlive := time.NewTicker(15 * time.Second)
+	defer keepAlive.Stop()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case evt, open := <-ch:
+			if !open {
+				return
+			}
+			raw, err := json.Marshal(toAPIActivityEvent(evt))
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+			flusher.Flush()
+		case <-keepAlive.C:
+			_, _ = fmt.Fprint(w, ": keep-alive\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleGetTaskGraph(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	tg, err := s.engine.GetTaskGraph(taskID)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	nodes := make([]apiExplorationNode, 0, len(tg.Nodes))
+	for _, n := range tg.Nodes {
+		nodes = append(nodes, toAPIExplorationNode(n))
+	}
+	edges := make([]apiExplorationEdge, 0, len(tg.Edges))
+	for _, e := range tg.Edges {
+		edges = append(edges, apiExplorationEdge{
+			ID:       e.ID,
+			Source:   e.Source,
+			Target:   e.Target,
+			Relation: e.Relation,
+			Label:    e.Relation,
+			Animated: e.Relation == engine.EdgeSpawns || e.Relation == engine.EdgeProves,
+		})
+	}
+	anchors := make([]apiGraphAnchor, 0, len(tg.Anchors))
+	for _, a := range tg.Anchors {
+		anchors = append(anchors, apiGraphAnchor{
+			NodeID:  a.NodeID,
+			AssetID: a.AssetID,
+			Label:   a.Relation,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, apiTaskGraphResponse{
+		Nodes:   nodes,
+		Edges:   edges,
+		Anchors: anchors,
+	})
+}
+
+func (s *Server) handleGetTaskFindings(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	findings, err := s.engine.GetTaskFindings(taskID)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	out := make([]apiFinding, 0, len(findings))
+	for _, f := range findings {
+		out = append(out, toAPIFinding(f))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"findings": out})
+}
+
+func (s *Server) handleRetestFinding(w http.ResponseWriter, r *http.Request) {
+	findingID := strings.TrimSpace(r.PathValue("id"))
+	if findingID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "finding id is required"})
+		return
+	}
+
+	taskID, ok := s.engine.FindFindingTaskID(findingID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到对应的缺陷记录"})
+		return
+	}
+
+	res, err := s.engine.RetestFinding(r.Context(), taskID, findingID)
+	if errors.Is(err, engine.ErrFindingNotFound) || errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到对应的缺陷记录"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	var updatedFinding *apiFinding
+	if findings, err := s.engine.GetTaskFindings(taskID); err == nil {
+		for _, f := range findings {
+			if f.ID == findingID {
+				af := toAPIFinding(f)
+				updatedFinding = &af
+				break
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"finding": updatedFinding,
+		"result":  res,
+		"message": res.Summary,
+	})
+}
+
+func (s *Server) handleGetTaskReport(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, err := s.engine.GetTask(taskID)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	findings, _ := s.engine.GetTaskFindings(taskID)
+	inputs := make([]report.FindingInput, 0, len(findings))
+	actions := make([]string, 0)
+	for _, f := range findings {
+		status := "bypassed"
+		if strings.EqualFold(f.Severity, "info") {
+			status = "blocked"
+		} else if strings.EqualFold(f.Severity, "low") || strings.EqualFold(f.Severity, "medium") {
+			status = "weak"
+		}
+		inputs = append(inputs, report.FindingInput{
+			ID:           f.ID,
+			PlaybookID:   nonEmptyStr(f.IntentID, "autonomous"),
+			EntryPoint:   nonEmptyStr(f.EntryPoint, task.TargetURL),
+			AuthMethod:   nonEmptyStr(f.AuthMethod, "unknown"),
+			Status:       status,
+			Severity:     f.Severity,
+			Title:        f.Title,
+			Summary:      f.Summary,
+			Remediation:  f.Remediation,
+			EvidenceIDs:  f.EvidenceIDs,
+			RetestStatus: f.RetestStatus,
+		})
+		if strings.TrimSpace(f.Remediation) != "" && len(actions) < 5 {
+			actions = append(actions, fmt.Sprintf("[%s] %s：%s", strings.ToUpper(f.Severity), f.Title, f.Remediation))
+		}
+	}
+
+	taskName := s.getTaskName(task.ID, task.TargetURL)
+	execSummary := fmt.Sprintf(
+		"目标 %s（%s）自主探索任务状态为 %s，共消耗 %d 次染色请求，发现 %d 项安全缺陷，当前防御评分 %d/100（%s 级）。",
+		taskName, task.TargetURL, task.Status, task.RequestsUsed, len(findings), task.Score, report.ScoreGrade(task.Score),
+	)
+	summary := report.BuildSummary(task.ProjectID, taskName, task.ID, inputs, execSummary, actions)
+	summary.Score = task.Score
+	summary.Grade = report.ScoreGrade(task.Score)
+
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "markdown" || format == "md" {
+		md := report.RenderMarkdown(summary)
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(md))
+		return
+	}
+
+	raw, err := report.RenderJSON(summary)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+// --- Mapping Helpers ---
+
+func (s *Server) writeTaskControlError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, engine.ErrTaskNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+	case errors.Is(err, agent.ErrLLMNotConfigured):
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+	case errors.Is(err, engine.ErrTaskRunning), errors.Is(err, engine.ErrTaskNotRunning), errors.Is(err, engine.ErrTaskNotPaused):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+	}
+}
+
+func (s *Server) setTaskName(taskID, name string) {
+	s.metaMu.Lock()
+	s.taskNames[taskID] = name
+	s.metaMu.Unlock()
+}
+
+func (s *Server) getTaskName(taskID, fallback string) string {
+	s.metaMu.RLock()
+	name := s.taskNames[taskID]
+	s.metaMu.RUnlock()
+	if strings.TrimSpace(name) != "" {
+		return name
+	}
+	return fallback
+}
+
+func (s *Server) toAPITask(t engine.Task) apiTask {
+	findings, _ := s.engine.GetTaskFindings(t.ID)
+	tg, _ := s.engine.GetTaskGraph(t.ID)
+
+	crit, high, med, low := 0, 0, 0, 0
+	for _, f := range findings {
+		switch strings.ToLower(f.Severity) {
+		case "critical":
+			crit++
+		case "high":
+			high++
+		case "medium":
+			med++
+		case "low":
+			low++
+		}
+	}
+
+	tpls := t.TemplateIDs
+	if tpls == nil {
+		tpls = []string{}
+	}
+	hosts := t.AllowedHosts
+	if hosts == nil {
+		hosts = []string{}
+	}
+
+	out := apiTask{
+		ID:            t.ID,
+		Name:          s.getTaskName(t.ID, t.TargetURL),
+		TargetURL:     t.TargetURL,
+		TemplateIDs:   tpls,
+		Note:          t.Note,
+		AllowedHosts:  hosts,
+		MaxQPS:        t.MaxQPS,
+		MaxRequests:   t.MaxRequests,
+		RequestsUsed:  t.RequestsUsed,
+		DyeHeader:     t.Dye.HeaderName,
+		DyeValue:      t.Dye.HeaderValue,
+		Status:        string(t.Status),
+		ErrorMessage:  t.Error,
+		FindingsCount: len(findings),
+		CriticalCount: crit,
+		HighCount:     high,
+		MediumCount:   med,
+		LowCount:      low,
+		AssetsCount:   len(tg.Assets.Nodes),
+		CreatedAt:     t.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if t.StartedAt != nil {
+		out.StartedAt = t.StartedAt.UTC().Format(time.RFC3339)
+	}
+	if t.FinishedAt != nil {
+		out.FinishedAt = t.FinishedAt.UTC().Format(time.RFC3339)
+		out.UpdatedAt = out.FinishedAt
+	} else if out.StartedAt != "" {
+		out.UpdatedAt = out.StartedAt
+	} else {
+		out.UpdatedAt = out.CreatedAt
+	}
+	return out
+}
+
+func toAPITodoItem(td engine.TodoItem) apiTodoItem {
+	return apiTodoItem{
+		ID:        td.ID,
+		Title:     td.Title,
+		Status:    td.Status,
+		Priority:  priorityToInt(td.Priority),
+		Note:      td.Notes,
+		UpdatedAt: td.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+func toAPIIntent(it engine.Intent) apiIntent {
+	status := it.Status
+	if status == "done" {
+		status = "completed"
+	}
+	out := apiIntent{
+		ID:        it.ID,
+		Title:     it.Title,
+		GoalID:    it.GoalID,
+		Worker:    it.WorkerID,
+		Status:    status,
+		Priority:  priorityToInt(it.Priority),
+		Summary:   it.Summary,
+		CreatedAt: it.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if it.FinishedAt != nil {
+		out.UpdatedAt = it.FinishedAt.UTC().Format(time.RFC3339)
+	} else if it.StartedAt != nil {
+		out.UpdatedAt = it.StartedAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+func toAPIActivityEvent(evt engine.ActivityEvent) apiActivityEvent {
+	var worker, toolName, detail string
+	if strings.HasPrefix(strings.ToLower(evt.Actor), "worker") {
+		worker = evt.Actor
+	}
+	if evt.Data != nil {
+		if v, ok := evt.Data["tool"].(string); ok {
+			toolName = v
+		}
+		if v, ok := evt.Data["result_preview"].(string); ok && v != "" {
+			detail = v
+		} else if v, ok := evt.Data["arguments"].(string); ok && v != "" {
+			detail = v
+		} else if v, ok := evt.Data["error"].(string); ok && v != "" {
+			detail = v
+		}
+	}
+	meta := evt.Data
+	if evt.IntentID != "" {
+		if meta == nil {
+			meta = map[string]any{"intent_id": evt.IntentID}
+		} else {
+			cp := make(map[string]any, len(meta)+1)
+			for k, v := range meta {
+				cp[k] = v
+			}
+			cp["intent_id"] = evt.IntentID
+			meta = cp
+		}
+	}
+	return apiActivityEvent{
+		ID:        evt.ID,
+		TaskID:    evt.TaskID,
+		Type:      evt.Type,
+		Actor:     evt.Actor,
+		Worker:    worker,
+		ToolName:  toolName,
+		Title:     evt.Message,
+		Detail:    detail,
+		Summary:   evt.Message,
+		Metadata:  meta,
+		CreatedAt: evt.Timestamp.UTC().Format(time.RFC3339),
+	}
+}
+
+func toAPIFinding(f engine.Finding) apiFinding {
+	evIDs := f.EvidenceIDs
+	if evIDs == nil {
+		evIDs = []string{}
+	}
+	out := apiFinding{
+		ID:           f.ID,
+		TaskID:       f.TaskID,
+		Title:        f.Title,
+		Severity:     f.Severity,
+		EntryPoint:   f.EntryPoint,
+		AuthMethod:   f.AuthMethod,
+		Summary:      f.Summary,
+		Remediation:  f.Remediation,
+		EvidenceIDs:  evIDs,
+		RetestStatus: f.RetestStatus,
+		RetestNote:   f.RetestNote,
+		CreatedAt:    f.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if f.RetestedAt != nil {
+		out.RetestedAt = f.RetestedAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+func toAPIExplorationNode(n engine.ExplorationNode) apiExplorationNode {
+	out := apiExplorationNode{
+		ID:       n.ID,
+		Kind:     n.NodeType,
+		Label:    n.Label,
+		Summary:  n.Summary,
+		Status:   n.Status,
+		Metadata: n.Metadata,
+	}
+	if n.Metadata != nil {
+		if v, ok := n.Metadata["severity"].(string); ok {
+			out.Severity = v
+		}
+		if v, ok := n.Metadata["asset_id"].(string); ok {
+			out.AssetID = v
+		}
+		if v, ok := n.Metadata["traffic_id"].(string); ok {
+			out.TrafficID = v
+		}
+	}
+	return out
+}
+
+func priorityToInt(p string) int {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "high":
+		return 1
+	case "medium":
+		return 2
+	case "low":
+		return 3
+	default:
+		return 2
+	}
+}
+
+func nonEmptyStr(v, fallback string) string {
+	if strings.TrimSpace(v) != "" {
+		return v
+	}
+	return fallback
+}

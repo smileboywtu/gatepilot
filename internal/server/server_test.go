@@ -3,109 +3,177 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"strings"
 	"testing"
 
+	"github.com/smileboywtu/gatepilot/internal/agent"
 	"github.com/smileboywtu/gatepilot/internal/config"
 	"github.com/smileboywtu/gatepilot/internal/db"
 )
 
-func TestEndToEndDyedProbeAgainstTargetLab(t *testing.T) {
-	store := db.NewMemStore()
-	cfg := config.Config{
-		Env:             "test",
-		EnableTargetLab: true,
-		DyeHMACSecret:   "test-hmac-secret",
-	}
-	srv := New(cfg, store)
+func TestTemplatesCORSAndHealth(t *testing.T) {
+	t.Setenv("GATEPILOT_LLM_API_KEY", "")
+	srv := New(config.Config{Env: "test", EnableTargetLab: true}, db.NewMemStore())
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	u, _ := url.Parse(ts.URL)
-
-	// 1. Create an authorized project scoped strictly to the local Target Lab.
-	projPayload := map[string]any{
-		"id":            "proj_lab",
-		"name":          "Target Lab Demo",
-		"authorized":    true,
-		"allowed_hosts": []string{u.Host},
-		"allowed_paths": []string{"/lab/"},
-		"max_qps":       100,
-		"max_requests":  20,
+	// 1. CORS preflight for LAN Vite dev server
+	lanOrigin := "http://192.168.1.50:5173"
+	optReq, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/templates", nil)
+	optReq.Header.Set("Origin", lanOrigin)
+	optResp, err := http.DefaultClient.Do(optReq)
+	if err != nil {
+		t.Fatalf("OPTIONS failed: %v", err)
 	}
-	b, _ := json.Marshal(projPayload)
-	resp, err := http.Post(ts.URL+"/api/v1/projects", "application/json", bytes.NewReader(b))
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create project failed: %v %v", resp, err)
+	_ = optResp.Body.Close()
+	if optResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d", optResp.StatusCode)
 	}
-	_ = resp.Body.Close()
+	if got := optResp.Header.Get("Access-Control-Allow-Origin"); got != lanOrigin {
+		t.Fatalf("expected CORS origin %q, got %q", lanOrigin, got)
+	}
 
-	// 2. Probe strong Main App entry -> expect 403 from Target Lab (recorded).
-	probeApp, _ := json.Marshal(map[string]any{
-		"project_id": "proj_lab",
-		"run_id":     "run_m1",
-		"step_id":    "step_app",
-		"method":     "POST",
-		"url":        ts.URL + "/lab/api/v2/app/register",
-		"body":       `{"account":"gp_test_app_1"}`,
-	})
-	resp, err = http.Post(ts.URL+"/api/v1/probe", "application/json", bytes.NewReader(probeApp))
+	// 2. Health endpoint reflects target_lab_enabled and llm_configured
+	resp, err := http.Get(ts.URL + "/healthz")
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("probe app failed: %v %v", resp, err)
+		t.Fatalf("healthz failed: %v %v", resp, err)
 	}
-	var appOut map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&appOut)
+	var health map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&health)
 	_ = resp.Body.Close()
-	if int(appOut["status_code"].(float64)) != http.StatusForbidden {
-		t.Fatalf("expected target app 403, got %v", appOut)
+	if health["status"] != "ok" || health["target_lab_enabled"] != true || health["llm_configured"] != false {
+		t.Fatalf("unexpected health payload: %+v", health)
 	}
 
-	// 3. Probe weak H5 entry -> expect 201 from Target Lab with dyed shadow bonus.
-	probeH5, _ := json.Marshal(map[string]any{
-		"project_id": "proj_lab",
-		"run_id":     "run_m1",
-		"step_id":    "step_h5",
-		"method":     "POST",
-		"url":        ts.URL + "/lab/h5/register",
-		"body":       `{"account":"gp_test_h5_1"}`,
-	})
-	resp, err = http.Post(ts.URL+"/api/v1/probe", "application/json", bytes.NewReader(probeH5))
+	// 3. GET /api/v1/templates returns built-in templates and presets
+	resp, err = http.Get(ts.URL + "/api/v1/templates")
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("probe h5 failed: %v %v", resp, err)
+		t.Fatalf("get templates failed: %v %v", resp, err)
 	}
-	var h5Out map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&h5Out)
+	var tplResp struct {
+		Templates []agent.TestTemplate   `json:"templates"`
+		Presets   []agent.TemplatePreset `json:"presets"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&tplResp)
 	_ = resp.Body.Close()
-	if int(h5Out["status_code"].(float64)) != http.StatusCreated {
-		t.Fatalf("expected target h5 201, got %v", h5Out)
+	if len(tplResp.Templates) != 7 {
+		t.Fatalf("expected 7 templates, got %d", len(tplResp.Templates))
 	}
+	if len(tplResp.Presets) != 3 {
+		t.Fatalf("expected 3 presets, got %d", len(tplResp.Presets))
+	}
+}
 
-	// 4. Probe out-of-scope host -> Guardrails must block with 403.
-	probeOut, _ := json.Marshal(map[string]any{
-		"project_id": "proj_lab",
-		"run_id":     "run_m1",
-		"method":     "GET",
-		"url":        "https://example.com/register",
+func TestLLMConfigMaskingPreservationAndTestConnection(t *testing.T) {
+	t.Setenv("GATEPILOT_LLM_API_KEY", "")
+
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer sk-test-secret-1234567890" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"pong"}}]}`))
+	}))
+	defer mockLLM.Close()
+
+	srv := New(config.Config{Env: "test", EnableTargetLab: false}, db.NewMemStore())
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Auto-start task without LLM configured must fail with clear Chinese error
+	createBody, _ := json.Marshal(map[string]any{
+		"name":         "未配置 LLM 测试",
+		"target_url":   "https://auth.example.com/register",
+		"template_ids": []string{"multi_entry_discovery"},
+		"auto_start":   true,
 	})
-	resp, err = http.Post(ts.URL+"/api/v1/probe", "application/json", bytes.NewReader(probeOut))
-	if err != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected out-of-scope probe blocked with 403, got %v %v", resp, err)
+	resp, err := http.Post(ts.URL+"/api/v1/tasks", "application/json", bytes.NewReader(createBody))
+	if err != nil {
+		t.Fatalf("post task failed: %v", err)
 	}
+	rawErr, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when auto_start without LLM key, got %d: %s", resp.StatusCode, string(rawErr))
+	}
+	if !strings.Contains(string(rawErr), "LLM 配置") {
+		t.Fatalf("expected clear Chinese LLM config error, got: %s", string(rawErr))
+	}
 
-	// 5. Verify traffic recorder captured all 3 attempts (2 dyed + 1 blocked).
-	resp, err = http.Get(ts.URL + "/api/v1/traffic?run_id=run_m1")
+	// 2. PUT /api/v1/llm/config sets key and returns masked_key without leaking raw api_key
+	putBody, _ := json.Marshal(map[string]any{
+		"provider":   "openai",
+		"base_url":   mockLLM.URL,
+		"api_key":    "sk-test-secret-1234567890",
+		"model":      "gpt-4o-mini",
+		"max_tokens": 2048,
+	})
+	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/llm/config", bytes.NewReader(putBody))
+	putReq.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(putReq)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("list traffic failed: %v %v", resp, err)
+		t.Fatalf("PUT llm config failed: %v %v", resp, err)
 	}
-	var trafficOut struct {
-		Records []db.TrafficRecord `json:"records"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&trafficOut)
+	rawCfg, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if len(trafficOut.Records) != 3 {
-		t.Fatalf("expected 3 traffic records, got %d", len(trafficOut.Records))
+	if strings.Contains(string(rawCfg), "sk-test-secret-1234567890") {
+		t.Fatalf("raw api_key leaked in PUT response: %s", string(rawCfg))
+	}
+	var cfgOut apiLLMConfig
+	_ = json.Unmarshal(rawCfg, &cfgOut)
+	if !cfgOut.Configured || cfgOut.MaskedKey != "sk-t...7890" || cfgOut.Model != "gpt-4o-mini" {
+		t.Fatalf("unexpected llm config response: %+v", cfgOut)
+	}
+
+	// 3. PUT /api/v1/llm/config without api_key preserves existing key
+	updateModelBody, _ := json.Marshal(map[string]any{
+		"provider":   "openai",
+		"base_url":   mockLLM.URL,
+		"model":      "gpt-4o",
+		"max_tokens": 4096,
+	})
+	putReq2, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/llm/config", bytes.NewReader(updateModelBody))
+	putReq2.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(putReq2)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT llm config (preserve key) failed: %v %v", resp, err)
+	}
+	var cfgOut2 apiLLMConfig
+	_ = json.NewDecoder(resp.Body).Decode(&cfgOut2)
+	_ = resp.Body.Close()
+	if !cfgOut2.Configured || cfgOut2.MaskedKey != "sk-t...7890" || cfgOut2.Model != "gpt-4o" {
+		t.Fatalf("expected key preserved after model update, got %+v", cfgOut2)
+	}
+
+	// 4. GET /api/v1/llm/config never exposes raw api_key
+	resp, err = http.Get(ts.URL + "/api/v1/llm/config")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET llm config failed: %v %v", resp, err)
+	}
+	rawGet, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if strings.Contains(string(rawGet), "sk-test-secret-1234567890") {
+		t.Fatalf("raw api_key leaked in GET response: %s", string(rawGet))
+	}
+
+	// 5. POST /api/v1/llm/test verifies connectivity against mock OpenAI endpoint
+	resp, err = http.Post(ts.URL+"/api/v1/llm/test", "application/json", strings.NewReader("{}"))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST llm test failed: %v %v", resp, err)
+	}
+	var testRes apiLLMTestResult
+	_ = json.NewDecoder(resp.Body).Decode(&testRes)
+	_ = resp.Body.Close()
+	if !testRes.OK {
+		t.Fatalf("expected llm test ok=true, got %+v", testRes)
 	}
 }

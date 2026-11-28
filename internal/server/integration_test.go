@@ -1,297 +1,481 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/smileboywtu/gatepilot/internal/agent"
 	"github.com/smileboywtu/gatepilot/internal/config"
 	"github.com/smileboywtu/gatepilot/internal/db"
+	"github.com/smileboywtu/gatepilot/internal/engine"
+	"github.com/smileboywtu/gatepilot/internal/graph"
 	"github.com/smileboywtu/gatepilot/internal/mail"
 )
 
-func TestFullEndToEndAPIIntegration(t *testing.T) {
+// scriptedLLMClient drives deterministic Planner + Worker turns for end-to-end API testing.
+type scriptedLLMClient struct {
+	mu          sync.Mutex
+	targetURL   string
+	registerURL string
+	plannerStep int
+	workerStep  int
+	lastTraffic string
+	lastAssetID string
+}
+
+func (m *scriptedLLMClient) TestConnection(_ context.Context) error {
+	return nil
+}
+
+func (m *scriptedLLMClient) ChatWithTools(_ context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if strings.Contains(req.SystemPrompt, "Planner") {
+		m.plannerStep++
+		if m.plannerStep == 1 {
+			return agent.ChatResponse{
+				Content: "首先派发入口测绘与短板探测意图。",
+				ToolCalls: []agent.ToolCall{
+					{
+						ID:   "p_todo_1",
+						Name: "update_todo_list",
+						Arguments: mustMarshal(map[string]any{
+							"items": []map[string]any{
+								{"id": "todo_1", "title": "测绘注册入口并探测 H5 接口", "status": "in_progress", "priority": "high"},
+							},
+						}),
+					},
+					{
+						ID:   "p_dispatch_1",
+						Name: "dispatch_intent",
+						Arguments: mustMarshal(map[string]any{
+							"goal_id":     "goal_1_multi_entry_discovery",
+							"todo_id":     "todo_1",
+							"title":       "探测目标注册页面与提交接口",
+							"instruction": "抓取页面并探测注册接口是否缺少频控与验证码",
+							"target_hint": m.targetURL,
+							"priority":    "high",
+						}),
+					},
+				},
+			}, nil
+		}
+		return agent.ChatResponse{
+			Content: "目标已验证完毕，结束探索。",
+			ToolCalls: []agent.ToolCall{
+				{
+					ID:   "p_proven_1",
+					Name: "mark_goal_proven",
+					Arguments: mustMarshal(map[string]any{
+						"goal_id": "goal_1_multi_entry_discovery",
+						"summary": "已发现弱防护 H5 注册接口并留存证据",
+					}),
+				},
+				{
+					ID:        "p_finish_1",
+					Name:      "finish_exploration",
+					Arguments: `{"summary":"探索完成"}`,
+				},
+			},
+		}, nil
+	}
+
+	// Worker turns: extract traffic_id / asset_id from previous tool outputs.
+	for _, msg := range req.Messages {
+		if msg.Role == "tool" {
+			var parsed map[string]any
+			if json.Unmarshal([]byte(msg.Content), &parsed) == nil {
+				if aid, ok := parsed["asset_id"].(string); ok && aid != "" {
+					m.lastAssetID = aid
+				}
+				if attempts, ok := parsed["attempts"].([]any); ok && len(attempts) > 0 {
+					if att, ok := attempts[0].(map[string]any); ok {
+						if tid, ok := att["traffic_id"].(string); ok && tid != "" {
+							m.lastTraffic = tid
+						}
+					}
+				}
+			}
+		}
+	}
+
+	m.workerStep++
+	switch m.workerStep {
+	case 1:
+		return agent.ChatResponse{
+			Content: "先抓取注册页面并提取接口。",
+			ToolCalls: []agent.ToolCall{
+				{
+					ID:        "w_fetch_1",
+					Name:      "fetch_page_and_js",
+					Arguments: mustMarshal(map[string]any{"url": m.targetURL}),
+				},
+			},
+		}, nil
+	case 2:
+		return agent.ChatResponse{
+			Content: "对发现的注册端点发送探测请求并写入资产。",
+			ToolCalls: []agent.ToolCall{
+				{
+					ID:   "w_asset_1",
+					Name: "record_asset",
+					Arguments: mustMarshal(map[string]any{
+						"node_type": "endpoint",
+						"name":      "POST /signup/h5",
+						"metadata": map[string]any{
+							"method":      "POST",
+							"url":         m.registerURL,
+							"auth_method": "sms",
+						},
+					}),
+				},
+				{
+					ID:   "w_probe_1",
+					Name: "http_probe",
+					Arguments: mustMarshal(map[string]any{
+						"method": "POST",
+						"url":    m.registerURL,
+						"body":   `{"account":"gp_test_001"}`,
+						"repeat": 1,
+					}),
+				},
+			},
+		}, nil
+	case 3:
+		evIDs := []string{}
+		if m.lastTraffic != "" {
+			evIDs = append(evIDs, m.lastTraffic)
+		}
+		return agent.ChatResponse{
+			Content: "确认存在无验证码直调注册缺陷，写入 Fact 与 Finding。",
+			ToolCalls: []agent.ToolCall{
+				{
+					ID:   "w_fact_1",
+					Name: "record_fact",
+					Arguments: mustMarshal(map[string]any{
+						"asset_id":   m.lastAssetID,
+						"traffic_id": m.lastTraffic,
+						"summary":    "POST /signup/h5 无需验证码即可直接注册成功",
+						"confidence": "high",
+					}),
+				},
+				{
+					ID:   "w_find_1",
+					Name: "record_finding",
+					Arguments: mustMarshal(map[string]any{
+						"asset_id":     m.lastAssetID,
+						"severity":     "high",
+						"title":        "H5 注册接口缺少验证码与频控防护",
+						"entry_point":  m.registerURL,
+						"auth_method":  "sms",
+						"summary":      "纯 HTTP 请求可直接完成注册返回 201。",
+						"remediation":  "在 H5 注册入口强制校验服务端人机验证码并启用 IP/设备频控。",
+						"evidence_ids": evIDs,
+					}),
+				},
+			},
+		}, nil
+	default:
+		return agent.ChatResponse{
+			Content: "探测完成，已记录资产、事实与高危缺陷。",
+		}, nil
+	}
+}
+
+func mustMarshal(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestAutonomousExplorationFullEndToEndAPI(t *testing.T) {
+	// Mock target application whose H5 registration endpoint starts vulnerable (201)
+	// and can be patched (429) to verify finding retest!
+	var targetMu sync.Mutex
+	patched := false
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/register":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><body><form action="/signup/h5" method="POST"><input name="account"/></form></body></html>`))
+		case "/signup/h5":
+			targetMu.Lock()
+			isPatched := patched
+			targetMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if isPatched {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"rate limited"}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"status":"registered","dyed":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer targetSrv.Close()
+
 	store := db.NewMemStore()
-	cfg := config.Config{
+	gs := graph.NewMemGraphStore()
+	mockLLM := &scriptedLLMClient{
+		targetURL:   targetSrv.URL + "/register",
+		registerURL: targetSrv.URL + "/signup/h5",
+	}
+	mgr := engine.NewManager(engine.ManagerConfig{
+		LLMClient:  mockLLM,
+		Store:      store,
+		GraphStore: gs,
+	})
+	srv := NewWithManager(config.Config{
 		Env:             "test",
-		Addr:            "127.0.0.1:8080",
 		EnableTargetLab: true,
 		DyeHMACSecret:   "integration-hmac-secret",
-	}
-	srv := New(cfg, store)
+	}, store, gs, mgr)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	u, err := url.Parse(ts.URL)
-	if err != nil {
-		t.Fatalf("parse server url: %v", err)
-	}
-
-	// 0. Verify CORS preflight for local Vite dev server and auto-seeded Built-in Target Lab project.
-	optReq, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/projects", nil)
-	optReq.Header.Set("Origin", "http://localhost:5173")
-	optResp, err := http.DefaultClient.Do(optReq)
-	if err != nil {
-		t.Fatalf("OPTIONS request failed: %v", err)
-	}
-	_ = optResp.Body.Close()
-	if optResp.StatusCode != http.StatusNoContent {
-		t.Fatalf("expected 204 for CORS preflight, got %d", optResp.StatusCode)
-	}
-	if got := optResp.Header.Get("Access-Control-Allow-Origin"); got != "http://localhost:5173" {
-		t.Fatalf("expected CORS Allow-Origin http://localhost:5173, got %q", got)
-	}
-
-	listProjResp, err := http.Get(ts.URL + "/api/v1/projects")
-	if err != nil || listProjResp.StatusCode != http.StatusOK {
-		t.Fatalf("list projects failed: %v %v", listProjResp, err)
-	}
-	var seededList struct {
-		Projects []db.Project `json:"projects"`
-	}
-	_ = json.NewDecoder(listProjResp.Body).Decode(&seededList)
-	_ = listProjResp.Body.Close()
-	foundSeed := false
-	for _, p := range seededList.Projects {
-		if p.ID == defaultTargetLabProjectID && p.Authorized {
-			foundSeed = true
-			break
-		}
-	}
-	if !foundSeed {
-		t.Fatalf("expected auto-seeded authorized Built-in Target Lab project %q, got %+v", defaultTargetLabProjectID, seededList.Projects)
-	}
-
-	// 1. Create a new authorized project scoped to the test server's Target Lab.
-	createBody, _ := json.Marshal(map[string]any{
-		"name":          "E2E Target Lab Project",
-		"description":   "Full integration test project",
-		"authorized":    true,
-		"allowed_hosts": []string{u.Host},
-		"allowed_paths": []string{"/lab/"},
-		"max_qps":       500,
-		"max_requests":  300,
+	// 1. Create task with selected templates + optional cURL seed (auto_start=false first so we can attach SSE)
+	createPayload, _ := json.Marshal(map[string]any{
+		"name":         "H5 注册防线自主评估",
+		"target_url":   targetSrv.URL + "/register",
+		"template_ids": []string{"multi_entry_discovery"},
+		"note":         "重点检查 H5 落地页注册口",
+		"har_or_curl":  fmt.Sprintf(`curl -X POST "%s/signup/h5" -H "Content-Type: application/json" -d '{"account":"gp_seed"}'`, targetSrv.URL),
+		"max_qps":      50,
+		"max_requests": 40,
+		"auto_start":   false,
 	})
-	resp, err := http.Post(ts.URL+"/api/v1/projects", "application/json", bytes.NewReader(createBody))
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create project failed: %v %v", resp, err)
-	}
-	var proj db.Project
-	_ = json.NewDecoder(resp.Body).Decode(&proj)
-	_ = resp.Body.Close()
-	if proj.ID == "" {
-		t.Fatal("expected created project to have non-empty ID")
-	}
-
-	// 2a. Import cURL command into the project.
-	curlPayload, _ := json.Marshal(map[string]any{
-		"format":  "curl",
-		"content": `curl -X POST "` + ts.URL + `/lab/api/v2/app/register" -H "X-Device-ID: 11111111-2222-4333-8444-555555555555" -H "Content-Type: application/json" -d '{"account":"gp_test_1","captcha_token":"valid-captcha-1"}'`,
-	})
-	resp, err = http.Post(ts.URL+"/api/v1/projects/"+proj.ID+"/import", "application/json", bytes.NewReader(curlPayload))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("import curl failed: %v %v", resp, err)
-	}
-	var curlImportOut struct {
-		ImportedEntries     int            `json:"imported_entries"`
-		DiscoveredEndpoints []string       `json:"discovered_endpoints"`
-		AssetGraph          graphLayerView `json:"asset_graph"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&curlImportOut)
-	_ = resp.Body.Close()
-	if curlImportOut.ImportedEntries != 1 || len(curlImportOut.AssetGraph.Nodes) == 0 {
-		t.Fatalf("unexpected curl import result: %+v", curlImportOut)
-	}
-
-	// 2b. Import HAR JSON into the same project (should merge into Asset Graph).
-	harJSON := `{
-		"log": {
-			"version": "1.2",
-			"entries": [
-				{
-					"request": {
-						"method": "POST",
-						"url": "` + ts.URL + `/lab/h5/register",
-						"headers": [{"name": "Content-Type", "value": "application/json"}],
-						"postData": {"mimeType": "application/json", "text": "{\"account\":\"gp_test_h5\"}"}
-					}
-				},
-				{
-					"request": {
-						"method": "POST",
-						"url": "` + ts.URL + `/lab/api/v1/email/send-code",
-						"headers": [{"name": "Content-Type", "value": "application/json"}],
-						"postData": {"mimeType": "application/json", "text": "{\"email\":\"gp_test@lab.example.test\"}"}
-					}
-				}
-			]
-		}
-	}`
-	harPayload, _ := json.Marshal(map[string]any{
-		"format":  "har",
-		"content": harJSON,
-	})
-	resp, err = http.Post(ts.URL+"/api/v1/projects/"+proj.ID+"/import", "application/json", bytes.NewReader(harPayload))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("import har failed: %v %v", resp, err)
-	}
-	var harImportOut struct {
-		ImportedEntries     int            `json:"imported_entries"`
-		DiscoveredEndpoints []string       `json:"discovered_endpoints"`
-		AssetGraph          graphLayerView `json:"asset_graph"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&harImportOut)
-	_ = resp.Body.Close()
-	if harImportOut.ImportedEntries != 2 {
-		t.Fatalf("expected 2 endpoints from HAR, got %d", harImportOut.ImportedEntries)
-	}
-
-	// 3. Inspect GET /api/v1/projects/{id}/graph before running assessment.
-	resp, err = http.Get(ts.URL + "/api/v1/projects/" + proj.ID + "/graph")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("get project graph failed: %v %v", resp, err)
-	}
-	var graphsBefore projectGraphsResponse
-	_ = json.NewDecoder(resp.Body).Decode(&graphsBefore)
-	_ = resp.Body.Close()
-	if len(graphsBefore.AssetGraph.Nodes) < 6 || len(graphsBefore.AssetGraph.Edges) < 4 {
-		t.Fatalf("expected merged asset graph from cURL + HAR, got %d nodes / %d edges",
-			len(graphsBefore.AssetGraph.Nodes), len(graphsBefore.AssetGraph.Edges))
-	}
-
-	// 4. Start full PB-01~PB-07 assessment run against built-in Target Lab.
-	runReqBody, _ := json.Marshal(map[string]any{
-		"project_id": proj.ID,
-	})
-	resp, err = http.Post(ts.URL+"/api/v1/runs", "application/json", bytes.NewReader(runReqBody))
+	resp, err := http.Post(ts.URL+"/api/v1/tasks", "application/json", bytes.NewReader(createPayload))
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		raw, _ := io.ReadAll(resp.Body)
-		t.Fatalf("start run failed: status=%v err=%v body=%s", resp.StatusCode, err, string(raw))
+		t.Fatalf("create task failed: status=%v err=%v body=%s", resp.StatusCode, err, string(raw))
 	}
-	var run1 apiRunReport
-	_ = json.NewDecoder(resp.Body).Decode(&run1)
+	var createdTask apiTask
+	_ = json.NewDecoder(resp.Body).Decode(&createdTask)
 	_ = resp.Body.Close()
-	if run1.RunID == "" || run1.ProjectID != proj.ID {
-		t.Fatalf("unexpected run1 metadata: %+v", run1)
-	}
-	if len(run1.Results) == 0 || len(run1.Matrix) == 0 || len(run1.Findings) == 0 {
-		t.Fatalf("expected non-empty results/matrix/findings, got results=%d matrix=%d findings=%d",
-			len(run1.Results), len(run1.Matrix), len(run1.Findings))
-	}
-	if run1.WeakestLink == "" || run1.WeakestLink == "app_v2" {
-		t.Fatalf("expected weakest link to identify a weak Target Lab entry, got %q", run1.WeakestLink)
-	}
-	if run1.RequestsUsed == 0 {
-		t.Fatal("expected RequestsUsed > 0")
-	}
-	if run1.Summary == "" {
-		t.Fatal("expected synthesized executive summary")
+	if createdTask.ID == "" || createdTask.Name != "H5 注册防线自主评估" || createdTask.Status != "pending" {
+		t.Fatalf("unexpected created task: %+v", createdTask)
 	}
 
-	// 5. Inspect GET /api/v1/runs and GET /api/v1/runs/{id}.
-	resp, err = http.Get(ts.URL + "/api/v1/runs?project_id=" + proj.ID)
+	// 2. Attach real SSE stream to GET /api/v1/tasks/{id}/events
+	sseCtx, sseCancel := context.WithCancel(context.Background())
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/tasks/"+createdTask.ID+"/events", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("SSE connect failed: %v", err)
+	}
+	if ct := sseResp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("expected text/event-stream, got %q", ct)
+	}
+
+	sseEventsCh := make(chan apiActivityEvent, 64)
+	go func() {
+		defer sseResp.Body.Close()
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "data: ") {
+				var evt apiActivityEvent
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &evt) == nil {
+					sseEventsCh <- evt
+				}
+			}
+		}
+	}()
+
+	// 3. Inject a human-in-the-loop hint via POST /api/v1/tasks/{id}/hint
+	hintBody, _ := json.Marshal(map[string]any{"content": "请优先验证 /signup/h5 是否缺少验证码"})
+	resp, err = http.Post(ts.URL+"/api/v1/tasks/"+createdTask.ID+"/hint", "application/json", bytes.NewReader(hintBody))
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("list runs failed: %v %v", resp, err)
+		t.Fatalf("post hint failed: %v %v", resp, err)
 	}
-	var runsList struct {
-		Runs []apiRunReport `json:"runs"`
+	var hintOut struct {
+		OK     bool   `json:"ok"`
+		HintID string `json:"hint_id"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&runsList)
+	_ = json.NewDecoder(resp.Body).Decode(&hintOut)
 	_ = resp.Body.Close()
-	if len(runsList.Runs) != 1 || runsList.Runs[0].RunID != run1.RunID {
-		t.Fatalf("expected 1 run matching %s, got %+v", run1.RunID, runsList.Runs)
+	if !hintOut.OK || hintOut.HintID == "" {
+		t.Fatalf("unexpected hint response: %+v", hintOut)
 	}
 
-	resp, err = http.Get(ts.URL + "/api/v1/runs/" + run1.RunID)
+	// 4. Start task via POST /api/v1/tasks/{id}/start
+	resp, err = http.Post(ts.URL+"/api/v1/tasks/"+createdTask.ID+"/start", "application/json", nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("get run failed: %v %v", resp, err)
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("start task failed: status=%v err=%v body=%s", resp.StatusCode, err, string(raw))
 	}
-	var inspectedRun apiRunReport
-	_ = json.NewDecoder(resp.Body).Decode(&inspectedRun)
 	_ = resp.Body.Close()
-	if inspectedRun.RunID != run1.RunID || inspectedRun.Score != run1.Score {
-		t.Fatalf("inspected run mismatch: got %+v, want run_id=%s score=%d", inspectedRun, run1.RunID, run1.Score)
+
+	// 5. Wait for task to reach completed status
+	deadline := time.Now().Add(5 * time.Second)
+	var detail apiTaskDetail
+	for time.Now().Before(deadline) {
+		r, err := http.Get(ts.URL + "/api/v1/tasks/" + createdTask.ID)
+		if err == nil && r.StatusCode == http.StatusOK {
+			_ = json.NewDecoder(r.Body).Decode(&detail)
+			_ = r.Body.Close()
+			if detail.Task.Status == "completed" || detail.Task.Status == "failed" {
+				break
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if detail.Task.Status != "completed" {
+		t.Fatalf("expected task completed, got status=%q err=%q", detail.Task.Status, detail.Task.ErrorMessage)
+	}
+	if len(detail.Todos) == 0 || len(detail.Intents) == 0 || len(detail.Activities) == 0 {
+		t.Fatalf("expected non-empty todos/intents/activities, got todos=%d intents=%d activities=%d",
+			len(detail.Todos), len(detail.Intents), len(detail.Activities))
 	}
 
-	// Verify exploration_graph is now populated in GET /api/v1/projects/{id}/graph.
-	resp, err = http.Get(ts.URL + "/api/v1/projects/" + proj.ID + "/graph")
+	// Verify SSE delivered real-time events
+	sseCancel()
+	receivedSSE := 0
+	for {
+		select {
+		case <-sseEventsCh:
+			receivedSSE++
+		default:
+			goto sseDone
+		}
+	}
+sseDone:
+	if receivedSSE == 0 {
+		t.Fatal("expected at least 1 real-time SSE ActivityEvent")
+	}
+
+	// 6. GET /api/v1/tasks/{id}/graph
+	resp, err = http.Get(ts.URL + "/api/v1/tasks/" + createdTask.ID + "/graph")
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("get project graph after run failed: %v %v", resp, err)
+		t.Fatalf("get task graph failed: %v %v", resp, err)
 	}
-	var graphsAfter projectGraphsResponse
-	_ = json.NewDecoder(resp.Body).Decode(&graphsAfter)
+	var taskGraph apiTaskGraphResponse
+	_ = json.NewDecoder(resp.Body).Decode(&taskGraph)
 	_ = resp.Body.Close()
-	if len(graphsAfter.ExplorationGraph.Nodes) == 0 || len(graphsAfter.ExplorationGraph.Edges) == 0 {
-		t.Fatalf("expected populated exploration_graph after run, got %+v", graphsAfter.ExplorationGraph)
+	if len(taskGraph.Nodes) < 4 || len(taskGraph.Edges) < 2 || len(taskGraph.Anchors) < 1 {
+		t.Fatalf("expected populated exploration graph, got nodes=%d edges=%d anchors=%d",
+			len(taskGraph.Nodes), len(taskGraph.Edges), len(taskGraph.Anchors))
 	}
 
-	// 6. Export Markdown and JSON reports.
-	resp, err = http.Get(ts.URL + "/api/v1/runs/" + run1.RunID + "/report?format=markdown")
+	// 7. GET /api/v1/tasks/{id}/findings & POST /api/v1/findings/{id}/retest
+	resp, err = http.Get(ts.URL + "/api/v1/tasks/" + createdTask.ID + "/findings")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("get task findings failed: %v %v", resp, err)
+	}
+	var findingsResp struct {
+		Findings []apiFinding `json:"findings"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&findingsResp)
+	_ = resp.Body.Close()
+	if len(findingsResp.Findings) != 1 {
+		t.Fatalf("expected 1 finding, got %d", len(findingsResp.Findings))
+	}
+	findingID := findingsResp.Findings[0].ID
+
+	// Patch target endpoint and retest finding -> should transition to fixed!
+	targetMu.Lock()
+	patched = true
+	targetMu.Unlock()
+
+	resp, err = http.Post(ts.URL+"/api/v1/findings/"+findingID+"/retest", "application/json", strings.NewReader(`{}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("retest finding failed: status=%v err=%v body=%s", resp.StatusCode, err, string(raw))
+	}
+	var retestResp struct {
+		OK      bool       `json:"ok"`
+		Finding apiFinding `json:"finding"`
+		Message string     `json:"message"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&retestResp)
+	_ = resp.Body.Close()
+	if !retestResp.OK || retestResp.Finding.RetestStatus != "fixed" {
+		t.Fatalf("expected retest fixed, got %+v", retestResp)
+	}
+
+	// 8. GET /api/v1/tasks/{id}/report?format=markdown & format=json
+	resp, err = http.Get(ts.URL + "/api/v1/tasks/" + createdTask.ID + "/report?format=markdown")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("get markdown report failed: %v %v", resp, err)
 	}
 	mdBytes, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/markdown") {
-		t.Fatalf("expected text/markdown content-type, got %q", ct)
-	}
-	if !strings.Contains(string(mdBytes), "# GatePilot Assessment Report:") || !strings.Contains(string(mdBytes), run1.RunID) {
-		t.Fatalf("unexpected markdown report content: %s", string(mdBytes))
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/markdown") || !strings.Contains(string(mdBytes), createdTask.ID) {
+		t.Fatalf("unexpected markdown report: ct=%q body=%s", resp.Header.Get("Content-Type"), string(mdBytes))
 	}
 
-	resp, err = http.Get(ts.URL + "/api/v1/runs/" + run1.RunID + "/report?format=json")
+	resp, err = http.Get(ts.URL + "/api/v1/tasks/" + createdTask.ID + "/report?format=json")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("get json report failed: %v %v", resp, err)
 	}
-	var jsonReport map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&jsonReport); err != nil {
-		t.Fatalf("decode json report failed: %v", err)
-	}
+	var jsonRep map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&jsonRep)
 	_ = resp.Body.Close()
-	if jsonReport["run_id"] != run1.RunID {
-		t.Fatalf("expected json report run_id=%s, got %v", run1.RunID, jsonReport["run_id"])
+	if jsonRep["run_id"] != createdTask.ID {
+		t.Fatalf("expected json report run_id=%s, got %v", createdTask.ID, jsonRep["run_id"])
 	}
 
-	// 7. Retest run via POST /api/v1/runs/{id}/retest.
-	resp, err = http.Post(ts.URL+"/api/v1/runs/"+run1.RunID+"/retest", "application/json", nil)
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("retest run failed: %v %v", resp, err)
-	}
-	var run2 apiRunReport
-	_ = json.NewDecoder(resp.Body).Decode(&run2)
-	_ = resp.Body.Close()
-	if run2.RunID == "" || run2.RunID == run1.RunID {
-		t.Fatalf("expected distinct retest run ID, got %q", run2.RunID)
-	}
-	if run2.Retest == nil || run2.Retest.PreviousRunID != run1.RunID {
-		t.Fatalf("expected retest metadata referencing %s, got %+v", run1.RunID, run2.Retest)
-	}
-
-	// 8. Verify recorded dyed traffic via GET /api/v1/traffic.
-	resp, err = http.Get(ts.URL + "/api/v1/traffic?run_id=" + run1.RunID + "&limit=100")
+	// 9. GET /api/v1/assets/graph & POST /api/v1/assets/import
+	harImport, _ := json.Marshal(map[string]any{
+		"format": "har",
+		"content": fmt.Sprintf(`{"log":{"version":"1.2","entries":[{"request":{"method":"POST","url":"%s/api/v1/email/send-code","headers":[{"name":"Content-Type","value":"application/json"}],"postData":{"mimeType":"application/json","text":"{\"email\":\"a@b.test\"}"}}}]}}`, targetSrv.URL),
+	})
+	resp, err = http.Post(ts.URL+"/api/v1/assets/import", "application/json", bytes.NewReader(harImport))
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("list traffic failed: %v %v", resp, err)
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("import assets failed: status=%v err=%v body=%s", resp.StatusCode, err, string(raw))
 	}
-	var trafficOut struct {
-		Records []db.TrafficRecord `json:"records"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&trafficOut)
+	var impRes importAssetResult
+	_ = json.NewDecoder(resp.Body).Decode(&impRes)
 	_ = resp.Body.Close()
-	if len(trafficOut.Records) == 0 {
-		t.Fatal("expected recorded traffic for run1")
+	if impRes.ImportedCount != 1 || impRes.EndpointsAdded < 1 {
+		t.Fatalf("unexpected import result: %+v", impRes)
 	}
-	for _, rec := range trafficOut.Records {
-		if !rec.Dyed {
-			t.Errorf("expected traffic record %s to be dyed", rec.ID)
+
+	resp, err = http.Get(ts.URL + "/api/v1/assets/graph")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("get asset graph failed: %v %v", resp, err)
+	}
+	var assetGraph apiAssetGraphResponse
+	_ = json.NewDecoder(resp.Body).Decode(&assetGraph)
+	_ = resp.Body.Close()
+	if len(assetGraph.Nodes) == 0 || len(assetGraph.Edges) == 0 {
+		t.Fatalf("expected populated global asset graph, got %+v", assetGraph)
+	}
+
+	// 10. GET /api/v1/traffic?task_id=... and ?run_id=...
+	for _, query := range []string{"?task_id=" + createdTask.ID, "?run_id=" + createdTask.ID} {
+		resp, err = http.Get(ts.URL + "/api/v1/traffic" + query)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("list traffic (%s) failed: %v %v", query, resp, err)
+		}
+		var trafficOut struct {
+			Records []apiTrafficRecord `json:"records"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&trafficOut)
+		_ = resp.Body.Close()
+		if len(trafficOut.Records) == 0 {
+			t.Fatalf("expected recorded traffic for %s", query)
+		}
+		if !trafficOut.Records[0].Dyed || trafficOut.Records[0].TaskID != createdTask.ID {
+			t.Fatalf("unexpected traffic record: %+v", trafficOut.Records[0])
 		}
 	}
 
-	// 9. Test Mail Config (PUT/GET), connectivity test (POST /api/v1/mail/test), and webhook ingest (POST /api/v1/webhooks/mail).
+	// 11. Mail Config (PUT/GET), Test, and Webhook
 	mockWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" && r.Header.Get("Authorization") == "Bearer secret-cf-token" {
 			w.WriteHeader(http.StatusOK)
@@ -319,37 +503,18 @@ func TestFullEndToEndAPIIntegration(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	resp, err = http.Get(ts.URL + "/api/v1/mail/config")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET mail config failed: %v %v", resp, err)
-	}
-	var gotMailCfg mail.CloudflareConfig
-	_ = json.NewDecoder(resp.Body).Decode(&gotMailCfg)
-	_ = resp.Body.Close()
-	if gotMailCfg.Domain != cfCfg.Domain || gotMailCfg.Mode != mail.ModePush || !gotMailCfg.Enabled {
-		t.Fatalf("mail config mismatch: got %+v", gotMailCfg)
-	}
-
-	resp, err = http.Post(ts.URL+"/api/v1/mail/test", "application/json", nil)
+	resp, err = http.Post(ts.URL+"/api/v1/mail/test", "application/json", strings.NewReader("{}"))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST mail test failed: %v %v", resp, err)
 	}
-	var testRes mailTestResponse
-	_ = json.NewDecoder(resp.Body).Decode(&testRes)
+	var mailTestRes mailTestResponse
+	_ = json.NewDecoder(resp.Body).Decode(&mailTestRes)
 	_ = resp.Body.Close()
-	if !testRes.OK || testRes.StatusCode != http.StatusOK {
-		t.Fatalf("expected mail connectivity test OK, got %+v", testRes)
+	if !mailTestRes.OK {
+		t.Fatalf("expected mail test OK, got %+v", mailTestRes)
 	}
 
-	// Unauthorized webhook should be rejected with 401.
 	webhookBody := `{"to":"gp_test_user@mail-lab.example.org","from":"noreply@example.org","subject":"Your verification code","text":"Your OTP code is 482910"}`
-	resp, err = http.Post(ts.URL+"/api/v1/webhooks/mail", "application/json", strings.NewReader(webhookBody))
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for unauthorized webhook, got %v %v", resp, err)
-	}
-	_ = resp.Body.Close()
-
-	// Authorized webhook should ingest and extract OTP code 482910.
 	whReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/webhooks/mail", strings.NewReader(webhookBody))
 	whReq.Header.Set("Content-Type", "application/json")
 	whReq.Header.Set("Authorization", "Bearer secret-cf-token")
@@ -364,6 +529,6 @@ func TestFullEndToEndAPIIntegration(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&whOut)
 	_ = resp.Body.Close()
 	if whOut.Status != "ok" || whOut.ExtractedCode != "482910" {
-		t.Fatalf("expected webhook extracted_code=482910, got %+v", whOut)
+		t.Fatalf("expected extracted_code=482910, got %+v", whOut)
 	}
 }

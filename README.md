@@ -3,37 +3,49 @@
 </p>
 
 <p align="center">
-  <strong>在羊毛党薅空拉新预算前，像黑产一样自动化测出你的注册短板</strong><br />
-  <em>Red-team your registration defenses before promo abusers drain your growth budget.</em>
+  <strong>在羊毛党薅空拉新预算前，用 AI 自主红队测出你的注册防线短板</strong><br />
+  <em>Template-guided autonomous AI red-teaming for registration abuse defenses.</em>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Stage-MVP--1%20Active%20Build-06B6D4?style=flat-square" alt="Stage" />
-  <img src="https://img.shields.io/badge/Stack-Go%20%7C%20Eino%20%7C%20PostgreSQL%20%7C%20Vue%203-10B981?style=flat-square" alt="Stack" />
+  <img src="https://img.shields.io/badge/Architecture-Autonomous%20Agent%20%2B%20Dual%20Graph-06B6D4?style=flat-square" alt="Architecture" />
+  <img src="https://img.shields.io/badge/Stack-Go%20%7C%20Vue%203%20%7C%20PostgreSQL%20%7C%20SSE-10B981?style=flat-square" alt="Stack" />
   <img src="https://img.shields.io/badge/License-Apache--2.0-0F172A?style=flat-square" alt="License" />
 </p>
 
 ---
 
-> **项目状态**：已完成 **M1 – M4 开源 MVP-1 全链路闭环**（核心安全护栏与仿真靶场、PB-01 ~ PB-07 七大攻防剧本与 Cloudflare 邮箱二次校验、HAR/cURL 导入与资产/探索双图谱、AI 报告综合研判与 Vue 3 暗黑风控制台）。
+> **项目状态**：已完成 **模板驱动 + AI 自主探索（Planner / Worker Pool + 资产/探索双图谱 + SSE 实时追踪）** 全链路闭环与 100% 中文 Vue 3 安全控制台。
 
-## Quick Start
+## 快速开始（Quick Start）
 
 ```bash
 # 1. 启动本地 PostgreSQL（可选；不配置 GATEPILOT_DATABASE_URL 时默认使用零依赖内存模式）
 docker compose up -d postgres
 
-# 2. 启动 Go 后端服务（默认开启内置 Target Lab 仿真靶场，监听 127.0.0.1:8080）
+# 2. 启动 Go 后端服务（默认监听 127.0.0.1:8080；可通过环境变量或在控制台页面配置 LLM API Key）
 mise run dev-backend
 
-# 3. 启动 Vue 3 控制台（监听 http://localhost:5173，自动代理后端 API）
+# 3. 启动中文 Vue 3 控制台（监听 http://localhost:5173，自动代理后端 REST 与 SSE）
 mise run dev-web
 
 # 4. 运行全量 Go 单元测试与端到端集成测试
-go test ./...
+go test -race ./...
 ```
 
-> 后端启动后在 `GATEPILOT_ENABLE_TARGET_LAB=true`（默认）模式下会自动初始化已授权的 **Built-in Target Lab** 示例项目，打开控制台即可一键运行 PB-01 ~ PB-07 评估、查看短板热力图与双图谱并回放全链路染色流量。
+### 可选环境变量
+
+| 变量名 | 说明 | 默认值 |
+| --- | --- | --- |
+| `GATEPILOT_ADDR` | 后端监听地址 | `127.0.0.1:8080` |
+| `GATEPILOT_DATABASE_URL` | PostgreSQL 连接串（留空使用内存模式） | 空 |
+| `GATEPILOT_LLM_PROVIDER` | 模型提供商：`openai` 或 `anthropic` | `openai` |
+| `GATEPILOT_LLM_BASE_URL` | OpenAI 兼容或 Anthropic 接口地址 | 提供商默认地址 |
+| `GATEPILOT_LLM_API_KEY` | 模型 API Key（也可在控制台「LLM 配置」页动态配置） | 空 |
+| `GATEPILOT_LLM_MODEL` | 模型名称（如 `gpt-4o-mini` / `claude-3-5-sonnet-latest`） | 提供商默认模型 |
+| `GATEPILOT_ENABLE_TARGET_LAB` | 是否挂载内置仿真靶场 `/lab/*` 便于本地演练 | `true` |
+
+---
 
 ## 为什么做 GatePilot？
 
@@ -43,77 +55,58 @@ App 在拉新引流阶段普遍发放丰厚福利（新人金币/钻石、邀请
 - **无意义的广告与福利消耗**：CPA/oCPM 预算与新人补贴被批量薅空；
 - **运营数据与生态失真**：大量假号拉低留存、破坏社交生态或抢空电商补贴。
 
-更重要的是，现代 App 往往存在**多注册口**（iOS/Android 客户端、H5 落地页、小程序、Web、旧版 API）与**多注册方式**（短信、邮箱、一键登录、三方 OAuth），黑灰产专挑**最薄弱的环节（木桶短板）**集中突破。
+更重要的是，现代应用往往存在**多注册入口**（iOS/Android 客户端、H5 落地页、小程序、Web、旧版 API）与**多认证方式**（短信、邮箱、密码、三方 OAuth），黑灰产专挑**最薄弱的环节（木桶短板）**集中突破。
 
-**GatePilot** 是一个开源、单机自托管的 **AI 驱动 App 注册防御强度主动攻击评估工具（Registration Red-Teaming）**。它通过授权、无害化、带全链路流量染色的自动化评估，在投放与活动上线前主动暴露注册防线的真实短板，并输出可复现的流量证据链与修复建议。
+**GatePilot** 是一个开源、单机自托管的 **模板引导 + AI 自主探索注册防御评估工具**。无需编写固定接口脚本，只需填入目标地址并勾选中文测试模板（可选导入 HAR/cURL 线索），AI Planner 与并发 Worker 将自动测绘页面与同源 JS、执行带全链路流量染色的安全探测、实时绘制资产/探索双图谱，并支持修复后一键证据回放复测。
 
 ---
 
-## 开源版核心能力规划
+## 核心能力
 
-### 1. 七大注册攻防评估维度（Playbooks）
+### 1. 7 项内置中文测试模板 & 一键场景预设
 
-| 编号 | 评估剧本 | 核心测试内容 |
+用户可在「新建测试任务」向导中按需勾选单个模板，或使用 **上线前全面体检 / 快速冒烟排查 / 邮箱注册专项** 一键预设：
+
+| 模板 ID | 模板名称 | 测试目标 |
 | --- | --- | --- |
-| **PB-01** | **IP 频控与 IP 伪造绕过** | 探测单 IP 并发与时间窗频控阈值；测试 `X-Forwarded-For`、`X-Real-IP`、`True-Client-IP`、`CF-Connecting-IP`、`Forwarded` 等代理头伪造能否重置计数 |
-| **PB-02** | **设备频控与设备伪造绕过** | 探测单设备注册上限；测试设备参数剥离、同格式随机伪造（UUID/MD5/AndroidID）、画像矛盾伪造（如 iOS UA 配 Android 参数） |
-| **PB-03** | **脚本类自动化注册对抗** | 覆盖**纯协议脚本**（跳过前端直调 API、毫秒级极速提交）、**裸奔无头浏览器（Playwright Headless）** 与 **轻度伪装脚本（Stealth）** 三档拦截率测试 |
-| **PB-04** | **短信 / 发码机制缺陷** | 探测发码频控与轰炸风险、图形/滑块校验参数跳过或置空、验证码复用/并发竞争与会话绑定 |
-| **PB-05** | **邮箱注册二次校验与泛域名绕过** | 依托 Cloudflare Email Routing + Worker（免费泛域名）或内置靶场 SMTP 自动收信提码/点链接，检测同域名无限前缀、Plus/点号别名绕过、一次性邮箱拦截与发码频控 |
-| **PB-06** | **账号枚举探测** | 对比“已注册 vs 未注册”账号的响应码、报错文案与耗时差异，识别批量扫号风险 |
-| **PB-07** | **多入口 × 多方式木桶短板对比** | 横向对所有已录入注册入口与方式执行对比评估，生成短板热力图，一键定位防护落差最大的“漏水口” |
+| `multi_entry_discovery` | **注册面测绘与多入口木桶短板对比** | 自动抓取页面与同源 JS，动态发现 Web/H5/API 注册与发码入口，对比不同入口的风控强度差异 |
+| `ip_ratelimit_spoof` | **IP 频控与代理头伪造绕过** | 探测单 IP 限流阈值，验证服务端是否错误信任 `X-Forwarded-For`、`X-Real-IP`、`CF-Connecting-IP` 等代理头 |
+| `device_spoof` | **设备频控与设备伪造对抗** | 识别设备指纹与 `Device-ID` 字段，验证缺失或随机伪造设备标识能否绕过设备风控 |
+| `script_automation` | **脚本类自动化注册对抗** | 检测是否可跳过前端直调注册接口、篡改/移除前端风控参数或绕过人机校验 |
+| `code_captcha_bypass` | **短信/发码与验证码机制缺陷** | 检测发码冷却频控、空值/错码校验缺陷、复用与账号绑定漏洞 |
+| `email_verification_bypass` | **邮箱二次校验与泛域名/别名绕过** | 结合 Cloudflare Email Routing 或内置 SMTP 通道，检测未验证激活、`+alias` 别名与一次性域名绕过 |
+| `account_enumeration` | **账号枚举探测** | 对比已存在与不存在账号的状态码、报错文案与响应延迟，识别批量扫号风险 |
 
-### 2. 安全护栏、全链路流量染色与双图谱
+### 2. ARTEX 风格自主探索引擎 & 实时可观测性
 
-- **Guardrails 安全护栏**：强制目标域名/接口白名单授权校验、单任务 QPS 与总请求预算硬上限，到达“可验证绕过”临界点即止损。
-- **全链路流量染色（Traffic Dyeing）**：支持自定义 HTTP Header / Cookie / Query / 测试凭证前缀染色及 HMAC 防冒用签名，方便业务侧过滤 BI 报表、隔离真实资金与事后清理测试账号，同时**绝不绕过目标风控校验**。
-- **资产 / 探索双图谱 + 流量回放**：基于 **CloudWeGo Eino SDK** 编排 Planner/Worker，全量留存脱敏请求/响应证据，支持修复后一键回归复测。
-
----
-
-## 开源开发计划（MVP-1 Roadmap）
-
-- [x] **Phase 0：品牌视觉与开源规划**
-  - 完成 GatePilot 品牌定位、Logo 资产（[assets/logo.svg](assets/logo.svg) / [assets/logo-wordmark.svg](assets/logo-wordmark.svg)）、Apache-2.0 协议、安全合规声明与 MVP-1 开源路线图。
-- [x] **M1：核心骨架、安全护栏与仿真靶场**
-  - 初始化 `mise`（Go 1.25 / Node 22）、Go 工程骨架、Docker Compose + PostgreSQL 迁移；
-  - 实现 Guardrails 安全护栏（Scope / Budget / 止损）、全链路流量染色层（含 HMAC-SHA256 签名）与 Traffic Recorder（流量录制与脱敏落库）；
-  - 内置「多入口发福利」仿真靶场（Target Lab：包含主 App 强口、H5 弱口、邮箱弱口），用于本地零门槛联调与演示。
-  - **验收标准**：`docker compose up` 一键起库，后端启动并能对内置靶场发出带染色标识的可录制评估流量。
-- [x] **M2：7 大攻防剧本与邮箱二次校验闭环**
-  - 实现 PB-01 ~ PB-07 确定性执行器（Protocol Worker + Playwright Headless/Stealth Worker）；
-  - 实现内置 Go Catch-all SMTP（靶场/内网直连）与 **Cloudflare Email Routing + Worker 配置接入**（支持本地无公网 KV 轮询与公网 Webhook 推送），完成自动收信提码/点激活链接；
-  - **验收标准**：通过 CLI / API 对内置靶场跑完全套 7 大剧本，自动定位 H5 弱口与邮箱泛域名绕过漏洞。
-- [x] **M3：资产 / 探索双图谱与 Eino AI 研判**
-  - 实现注册资产图谱（Asset Graph）与探索图谱（Exploration Graph）PostgreSQL 持久化；
-  - 支持导入 HAR / cURL 自动解析注册入口与步骤；
-  - 基于 CloudWeGo Eino Graph 编排 Planner/Worker（支持 OpenAI 兼容模型），输出防御强度综合评分、可复现证据链、修复建议并支持一键回归复测。
-  - **验收标准**：导入抓包即可自动建图、完成评估并生成结构化短板报告。
-- [x] **M4：Vue 3 控制台与 v0.1.0 公开首发**
-  - 基于 `Vue 3 + Vite + TypeScript + shadcn-vue + Tailwind CSS + ECharts + Vue Flow` 构建暗黑风安全控制台；
-  - 核心视图：项目与多入口管理、Cloudflare 邮箱配置页、任务实时进度、**入口 × 方式短板热力图**、资产/探索双图谱、流量证据回放抽屉与报告导出；
-  - 完善中英文 Quick Start 文档与 Demo 演示，发布 **`v0.1.0`**。
+- **事件驱动 Planner + 并发 Worker Pool**：Planner 读取双图谱摘要与跨轮共享 `TodoList`，动态派发高优先级探索意图（`Intent`）；并发 Worker 通过 `fetch_page_and_js`、`http_probe`、`mail_allocate`、`mail_wait_code`、`record_asset`、`record_fact`、`record_finding` 与 `search_worker_traces` 协作探测。
+- **人机协同（Human-in-the-Loop）**：任务运行期间支持随时暂停、恢复、停止，并通过人工提示（`/api/v1/tasks/{id}/hint`）动态引导 Planner 聚焦特定入口或假设。
+- **实时 SSE 事件流**：通过 `GET /api/v1/tasks/{id}/events` 实时推送 Planner 思考、工具调用、图谱更新、缺陷发现与任务状态变更。
+- **安全护栏与全链路流量染色**：所有出站探测强制经由 `guardrails.Guard`（域名白名单、QPS/总请求预算、止损）与 `recorder.Transport`（染色 Header + HMAC 签名 + 敏感字段脱敏落库）。
+- **一键缺陷复测与报告导出**：支持针对单条 Finding 回放原始染色证据流量验证修复状态（`POST /api/v1/findings/{id}/retest`），并导出 Markdown / JSON 评估报告。
 
 ---
 
 ## 技术栈与架构概览
 
 - **环境管理**：`mise`（Go 1.25 / Node 22）
-- **后端引擎**：`Go` + `CloudWeGo Eino SDK` + `PostgreSQL` + `Docker Compose`
-- **前端控制台**：`Vue 3` + `Vite` + `TypeScript` + `shadcn-vue` + `Tailwind CSS` + `ECharts` + `Vue Flow`
+- **后端引擎**：`Go 1.25` + 自主探索引擎（OpenAI 兼容 / Anthropic 原生 Tool Calling）+ `PostgreSQL`
+- **前端控制台**：`Vue 3` + `Vite` + `TypeScript` + `Tailwind CSS` + `Vue Flow` + `SSE`
 
 ```text
-Web Console (Vue 3 / shadcn-vue / ECharts / Vue Flow)
-        │  REST / SSE
+Web Console (100% 中文 · Vue 3 / Vue Flow / SSE 实时活动流)
+        │  REST + Server-Sent Events (/api/v1/tasks/{id}/events)
         ▼
-GatePilot Core (Go + CloudWeGo Eino SDK)
-  ├── Guardrails + Traffic Dyeing（授权范围 / QPS 预算 / 流量染色）
-  ├── Planner & Worker Orchestrator（Protocol / Playwright 执行器）
-  ├── MailReceiver（Cloudflare Email Worker / 内置 Catch-all SMTP）
-  └── Traffic Recorder（脱敏流量录制与证据锚点）
+GatePilot Core (Go)
+  ├── Templates & Presets（7 项中文模板 -> 初始 Goals + 安全约束）
+  ├── Autonomous Engine（事件驱动 Planner + 共享 TodoList + 并发 Worker Pool）
+  ├── Guardrails + Traffic Dyeing（白名单 / QPS & 请求预算 / 全链路染色）
+  ├── ToolBox（fetch_page_and_js / http_probe / mail_* / record_*）
+  ├── MailChannel（Cloudflare Email Routing Pull/Push / Catch-all SMTP）
+  └── Traffic Recorder（脱敏流量录制与复测回放）
         │
         ▼
-PostgreSQL（Asset Graph · Exploration Graph · Traffic Logs · Findings）
+Storage（Asset Graph · Exploration Graph · Findings · Traffic Logs）
 ```
 
 ---

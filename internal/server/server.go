@@ -1,52 +1,41 @@
 package server
 
 import (
-	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/smileboywtu/gatepilot/internal/ai"
+	"github.com/smileboywtu/gatepilot/internal/agent"
 	"github.com/smileboywtu/gatepilot/internal/config"
 	"github.com/smileboywtu/gatepilot/internal/db"
+	"github.com/smileboywtu/gatepilot/internal/engine"
 	"github.com/smileboywtu/gatepilot/internal/graph"
-	"github.com/smileboywtu/gatepilot/internal/guardrails"
-	"github.com/smileboywtu/gatepilot/internal/importer"
 	"github.com/smileboywtu/gatepilot/internal/mail"
-	"github.com/smileboywtu/gatepilot/internal/recorder"
 	"github.com/smileboywtu/gatepilot/internal/targetlab"
 )
 
-const defaultTargetLabProjectID = "proj_target_lab"
+const serverVersion = "0.2.0"
 
-var allowedCORSOrigins = map[string]bool{
-	"http://localhost:5173": true,
-	"http://127.0.0.1:5173": true,
-}
-
-// Server wires GatePilot REST APIs, M2/M3/M4 subsystems, and the optional built-in Target Lab.
+// Server wires GatePilot REST/SSE APIs backed by the autonomous exploration engine.
 type Server struct {
 	cfg          config.Config
 	store        db.Store
 	graphStore   graph.GraphStore
+	engine       *engine.Manager
 	lab          *targetlab.Lab
 	mailProvider *mail.CloudflareProvider
-	synthesizer  *ai.Synthesizer
 	mux          *http.ServeMux
 
-	mu   sync.RWMutex
-	runs map[string]*storedRun
+	metaMu    sync.RWMutex
+	taskNames map[string]string
 }
 
-// New constructs a configured HTTP Server.
+// New constructs a configured HTTP Server using the provided db.Store.
 func New(cfg config.Config, store db.Store) *Server {
 	var gs graph.GraphStore
 	if pg, ok := store.(*db.PostgresStore); ok && pg != nil && pg.Pool() != nil {
@@ -59,21 +48,46 @@ func New(cfg config.Config, store db.Store) *Server {
 
 // NewWithGraphStore constructs a configured HTTP Server with an explicit GraphStore.
 func NewWithGraphStore(cfg config.Config, store db.Store, gs graph.GraphStore) *Server {
+	if store == nil {
+		store = db.NewMemStore()
+	}
 	if gs == nil {
 		gs = graph.NewMemGraphStore()
+	}
+	mgr := engine.NewManager(engine.ManagerConfig{
+		LLMConfig:  agent.LoadLLMConfigFromEnv(),
+		Store:      store,
+		GraphStore: gs,
+	})
+	return NewWithManager(cfg, store, gs, mgr)
+}
+
+// NewWithManager constructs a configured HTTP Server with an explicit engine.Manager (e.g. for tests).
+func NewWithManager(cfg config.Config, store db.Store, gs graph.GraphStore, mgr *engine.Manager) *Server {
+	if store == nil {
+		store = db.NewMemStore()
+	}
+	if gs == nil {
+		gs = graph.NewMemGraphStore()
+	}
+	if mgr == nil {
+		mgr = engine.NewManager(engine.ManagerConfig{
+			LLMConfig:  agent.LoadLLMConfigFromEnv(),
+			Store:      store,
+			GraphStore: gs,
+		})
 	}
 	s := &Server{
 		cfg:          cfg,
 		store:        store,
 		graphStore:   gs,
+		engine:       mgr,
 		mailProvider: mail.NewCloudflareProvider(mail.CloudflareConfig{Mode: mail.ModePull}),
-		synthesizer:  ai.NewSynthesizer(ai.LoadConfig(), nil),
 		mux:          http.NewServeMux(),
-		runs:         make(map[string]*storedRun),
+		taskNames:    make(map[string]string),
 	}
 	if cfg.EnableTargetLab {
 		s.lab = targetlab.New()
-		s.seedDefaultTargetLabProject()
 	}
 	s.routes()
 	return s
@@ -81,6 +95,10 @@ func NewWithGraphStore(cfg config.Config, store db.Store, gs graph.GraphStore) *
 
 func (s *Server) Handler() http.Handler {
 	return s.withCORS(s.mux)
+}
+
+func (s *Server) Engine() *engine.Manager {
+	return s.engine
 }
 
 func (s *Server) Lab() *targetlab.Lab {
@@ -98,12 +116,12 @@ func (s *Server) MailProvider() *mail.CloudflareProvider {
 func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		if allowedCORSOrigins[origin] {
+		if origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GatePilot-Dye")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GatePilot-Dye, Cache-Control, Last-Event-ID")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -114,314 +132,149 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 }
 
 func (s *Server) routes() {
-	// Health & M1 endpoints
+	// Health
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
-	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
-	s.mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
+
+	// Templates & Presets
+	s.mux.HandleFunc("GET /api/v1/templates", s.handleGetTemplates)
+
+	// Autonomous Exploration Tasks & Real-Time SSE
+	s.mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
+	s.mux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}", s.handleGetTask)
+	s.mux.HandleFunc("POST /api/v1/tasks/{id}/start", s.handleStartTask)
+	s.mux.HandleFunc("POST /api/v1/tasks/{id}/pause", s.handlePauseTask)
+	s.mux.HandleFunc("POST /api/v1/tasks/{id}/resume", s.handleResumeTask)
+	s.mux.HandleFunc("POST /api/v1/tasks/{id}/stop", s.handleStopTask)
+	s.mux.HandleFunc("POST /api/v1/tasks/{id}/hint", s.handleTaskHint)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.handleTaskEventsSSE)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/graph", s.handleGetTaskGraph)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/findings", s.handleGetTaskFindings)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/report", s.handleGetTaskReport)
+
+	// Finding Retest
+	s.mux.HandleFunc("POST /api/v1/findings/{id}/retest", s.handleRetestFinding)
+
+	// Global Asset Graph & HAR/cURL Import
+	s.mux.HandleFunc("GET /api/v1/assets/graph", s.handleGetAssetGraph)
+	s.mux.HandleFunc("POST /api/v1/assets/import", s.handleImportAssets)
+
+	// Recorded Traffic Replay (supports ?task_id= and ?run_id=)
 	s.mux.HandleFunc("GET /api/v1/traffic", s.handleListTraffic)
-	s.mux.HandleFunc("POST /api/v1/probe", s.handleProbe)
 
-	// M3 Asset / Exploration Graph & Traffic Import endpoints
-	s.mux.HandleFunc("POST /api/v1/projects/{id}/import", s.handleImportProject)
-	s.mux.HandleFunc("GET /api/v1/projects/{id}/graph", s.handleGetProjectGraph)
+	// LLM Configuration & Connectivity Test
+	s.mux.HandleFunc("GET /api/v1/llm/config", s.handleGetLLMConfig)
+	s.mux.HandleFunc("PUT /api/v1/llm/config", s.handleUpdateLLMConfig)
+	s.mux.HandleFunc("POST /api/v1/llm/test", s.handleTestLLMConfig)
 
-	// M2/M3 Assessment Run, Retest & Report endpoints
-	s.mux.HandleFunc("POST /api/v1/runs", s.handleStartRun)
-	s.mux.HandleFunc("GET /api/v1/runs", s.handleListRuns)
-	s.mux.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
-	s.mux.HandleFunc("POST /api/v1/runs/{id}/retest", s.handleRetestRun)
-	s.mux.HandleFunc("GET /api/v1/runs/{id}/report", s.handleRunReport)
-
-	// M2 Cloudflare Mail Config, Test & Webhook endpoints
+	// Mail Verification Channel Config, Test & Webhook
 	s.mux.HandleFunc("GET /api/v1/mail/config", s.handleGetMailConfig)
 	s.mux.HandleFunc("PUT /api/v1/mail/config", s.handleUpdateMailConfig)
 	s.mux.HandleFunc("POST /api/v1/mail/test", s.handleTestMailConfig)
 	s.mux.HandleFunc("POST /api/v1/webhooks/mail", s.handleMailWebhook)
 
+	// Optional Built-in Target Lab (available when GATEPILOT_ENABLE_TARGET_LAB=true)
 	if s.lab != nil {
 		s.mux.Handle("/lab/", s.lab.Handler())
 	}
 }
 
-func (s *Server) seedDefaultTargetLabProject() {
-	ctx := context.Background()
-	if _, err := s.store.GetProject(ctx, defaultTargetLabProjectID); err == nil {
-		return
-	}
-
-	hosts := []string{"127.0.0.1:8080", "localhost:8080"}
-	if addr := strings.TrimSpace(s.cfg.Addr); addr != "" {
-		found := false
-		for _, h := range hosts {
-			if strings.EqualFold(h, addr) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			hosts = append(hosts, addr)
-		}
-	}
-
-	proj := db.Project{
-		ID:             defaultTargetLabProjectID,
-		Name:           "Built-in Target Lab",
-		Description:    "Built-in multi-entry registration simulator comparing strong Main App v2 against weak H5 promo landing and Email v1 registration flows.",
-		Authorized:     true,
-		AllowedHosts:   hosts,
-		AllowedPaths:   []string{"/lab/"},
-		MaxQPS:         100,
-		MaxRequests:    200,
-		DyeHeader:      guardrails.DefaultDyeHeader,
-		DyeValue:       "authorized-eval",
-		CredentialPref: "gp_test_",
-	}
-	_ = s.store.CreateProject(ctx, proj)
-
-	// Seed baseline Asset Graph for the built-in Target Lab so the Dual Graph view works immediately.
-	baseAddr := strings.TrimSpace(s.cfg.Addr)
-	if baseAddr == "" {
-		baseAddr = "127.0.0.1:8080"
-	}
-	baseURL := "http://" + baseAddr
-	seedEndpoints := []importer.ImportedEndpoint{
-		{
-			ID:               "ep_app_v2_register",
-			Name:             "POST /lab/api/v2/app/register",
-			EntryType:        "app",
-			AuthMethod:       "sms",
-			Role:             "register",
-			Method:           http.MethodPost,
-			URL:              baseURL + "/lab/api/v2/app/register",
-			Host:             baseAddr,
-			Path:             "/lab/api/v2/app/register",
-			DeviceHeader:     "X-Device-ID",
-			CaptchaField:     "captcha_token",
-			ObservedDefenses: []string{"captcha", "device_fingerprint"},
-		},
-		{
-			ID:               "ep_h5_promo_register",
-			Name:             "POST /lab/h5/register",
-			EntryType:        "h5",
-			AuthMethod:       "sms",
-			Role:             "register",
-			Method:           http.MethodPost,
-			URL:              baseURL + "/lab/h5/register",
-			Host:             baseAddr,
-			Path:             "/lab/h5/register",
-			ObservedDefenses: []string{},
-		},
-		{
-			ID:               "ep_email_v1_send_code",
-			Name:             "POST /lab/api/v1/email/send-code",
-			EntryType:        "web",
-			AuthMethod:       "email",
-			Role:             "send_code",
-			Method:           http.MethodPost,
-			URL:              baseURL + "/lab/api/v1/email/send-code",
-			Host:             baseAddr,
-			Path:             "/lab/api/v1/email/send-code",
-			ObservedDefenses: []string{},
-		},
-		{
-			ID:               "ep_email_v1_register",
-			Name:             "POST /lab/api/v1/email/register",
-			EntryType:        "web",
-			AuthMethod:       "email",
-			Role:             "register",
-			Method:           http.MethodPost,
-			URL:              baseURL + "/lab/api/v1/email/register",
-			Host:             baseAddr,
-			Path:             "/lab/api/v1/email/register",
-			ObservedDefenses: []string{},
-		},
-	}
-	ag := importer.BuildAssetGraph(defaultTargetLabProjectID, seedEndpoints)
-	_ = s.graphStore.SaveAssetGraph(ctx, ag)
-}
-
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	llmCfg := s.engine.GetLLMConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":     "ok",
-		"service":    "gatepilot-oss",
-		"target_lab": s.lab != nil,
-		"timestamp":  time.Now().UTC().Format(time.RFC3339),
+		"status":             "ok",
+		"service":            "gatepilot-oss",
+		"version":            serverVersion,
+		"target_lab":         s.lab != nil,
+		"target_lab_enabled": s.lab != nil,
+		"llm_configured":     llmCfg.Configured,
+		"timestamp":          time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
-func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := s.store.ListProjects(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if projects == nil {
-		projects = []db.Project{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
-}
-
-func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
-	var p db.Project
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json payload"})
-		return
-	}
-	if strings.TrimSpace(p.Name) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
-		return
-	}
-	if strings.TrimSpace(p.ID) == "" {
-		p.ID = newID("proj")
-	}
-	if p.MaxQPS <= 0 {
-		p.MaxQPS = 5
-	}
-	if p.MaxRequests <= 0 {
-		p.MaxRequests = 100
-	}
-	if strings.TrimSpace(p.DyeHeader) == "" {
-		p.DyeHeader = guardrails.DefaultDyeHeader
-	}
-	if strings.TrimSpace(p.DyeValue) == "" {
-		p.DyeValue = "authorized-eval"
-	}
-	if strings.TrimSpace(p.CredentialPref) == "" {
-		p.CredentialPref = "gp_test_"
-	}
-
-	if err := s.store.CreateProject(r.Context(), p); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusCreated, p)
+type apiTrafficRecord struct {
+	ID              string            `json:"id"`
+	TaskID          string            `json:"task_id,omitempty"`
+	ProjectID       string            `json:"project_id,omitempty"`
+	Method          string            `json:"method"`
+	URL             string            `json:"url"`
+	RequestHeaders  map[string]string `json:"request_headers"`
+	RequestBody     string            `json:"request_body"`
+	StatusCode      int               `json:"status_code"`
+	ResponseHeaders map[string]string `json:"response_headers"`
+	ResponseBody    string            `json:"response_body"`
+	LatencyMs       int64             `json:"latency_ms"`
+	DyeHeader       string            `json:"dye_header,omitempty"`
+	DyeValue        string            `json:"dye_value,omitempty"`
+	Dyed            bool              `json:"dyed"`
+	Redacted        bool              `json:"redacted"`
+	CreatedAt       string            `json:"created_at"`
 }
 
 func (s *Server) handleListTraffic(w http.ResponseWriter, r *http.Request) {
-	runID := strings.TrimSpace(r.URL.Query().Get("run_id"))
-	limit := 50
+	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskID == "" {
+		taskID = strings.TrimSpace(r.URL.Query().Get("run_id"))
+	}
+	limit := 100
 	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
 		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 && n <= 500 {
 			limit = n
 		}
 	}
-	records, err := s.store.ListTraffic(r.Context(), runID, limit)
+	records, err := s.store.ListTraffic(r.Context(), taskID, limit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if records == nil {
-		records = []db.TrafficRecord{}
+	out := make([]apiTrafficRecord, 0, len(records))
+	for _, rec := range records {
+		out = append(out, toAPITrafficRecord(rec))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"records": records})
+	writeJSON(w, http.StatusOK, map[string]any{"records": out})
 }
 
-type probeRequest struct {
-	ProjectID string            `json:"project_id"`
-	RunID     string            `json:"run_id"`
-	StepID    string            `json:"step_id"`
-	Method    string            `json:"method"`
-	URL       string            `json:"url"`
-	Headers   map[string]string `json:"headers"`
-	Body      string            `json:"body"`
+func toAPITrafficRecord(rec db.TrafficRecord) apiTrafficRecord {
+	reqHdrs, reqRedacted, dyeHdr, dyeVal := flattenTrafficHeaders(rec.ReqHeaders)
+	respHdrs, respRedacted, _, _ := flattenTrafficHeaders(rec.RespHeaders)
+	redacted := reqRedacted || respRedacted ||
+		strings.Contains(rec.ReqBody, "[REDACTED]") ||
+		strings.Contains(rec.RespBody, "[REDACTED]")
+
+	return apiTrafficRecord{
+		ID:              rec.ID,
+		TaskID:          rec.RunID,
+		ProjectID:       rec.ProjectID,
+		Method:          rec.Method,
+		URL:             rec.URL,
+		RequestHeaders:  reqHdrs,
+		RequestBody:     rec.ReqBody,
+		StatusCode:      rec.StatusCode,
+		ResponseHeaders: respHdrs,
+		ResponseBody:    rec.RespBody,
+		LatencyMs:       rec.DurationMs,
+		DyeHeader:       dyeHdr,
+		DyeValue:        dyeVal,
+		Dyed:            rec.Dyed,
+		Redacted:        redacted,
+		CreatedAt:       rec.CreatedAt.UTC().Format(time.RFC3339),
+	}
 }
 
-func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
-	var in probeRequest
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json payload"})
-		return
-	}
-	if strings.TrimSpace(in.ProjectID) == "" || strings.TrimSpace(in.URL) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "project_id and url are required"})
-		return
-	}
-
-	proj, err := s.store.GetProject(r.Context(), in.ProjectID)
-	if errors.Is(err, db.ErrNotFound) {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "project not found"})
-		return
-	}
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-
-	method := strings.ToUpper(strings.TrimSpace(in.Method))
-	if method == "" {
-		method = http.MethodPost
-	}
-	runID := strings.TrimSpace(in.RunID)
-	if runID == "" {
-		runID = newID("run")
-	}
-
-	guard := guardrails.New(guardrails.Policy{
-		Authorized:   proj.Authorized,
-		AllowedHosts: proj.AllowedHosts,
-		AllowedPaths: proj.AllowedPaths,
-		MaxRequests:  proj.MaxRequests,
-		MaxQPS:       proj.MaxQPS,
-		Dye: guardrails.DyeConfig{
-			Enabled:          true,
-			HeaderName:       proj.DyeHeader,
-			HeaderValue:      proj.DyeValue,
-			RunID:            runID,
-			CredentialPrefix: proj.CredentialPref,
-			HMACSecret:       s.cfg.DyeHMACSecret,
-		},
-	})
-
-	client := &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &recorder.Transport{
-			Guard: guard,
-			Store: s.store,
-			Meta: recorder.Meta{
-				ProjectID: proj.ID,
-				RunID:     runID,
-				StepID:    in.StepID,
-			},
-		},
-	}
-
-	req, err := http.NewRequestWithContext(r.Context(), method, in.URL, bytes.NewBufferString(in.Body))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	for k, v := range in.Headers {
-		req.Header.Set(k, v)
-	}
-	if in.Body != "" && req.Header.Get("Content-Type") == "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		status := http.StatusBadGateway
-		if errors.Is(err, guardrails.ErrUnauthorizedTarget) ||
-			errors.Is(err, guardrails.ErrEmptyScope) ||
-			errors.Is(err, guardrails.ErrOutOfScopeHost) ||
-			errors.Is(err, guardrails.ErrOutOfScopePath) ||
-			errors.Is(err, guardrails.ErrBudgetExceeded) ||
-			errors.Is(err, guardrails.ErrStopLossTriggered) {
-			status = http.StatusForbidden
+func flattenTrafficHeaders(in map[string][]string) (flat map[string]string, redacted bool, dyeHeader string, dyeValue string) {
+	flat = make(map[string]string, len(in))
+	for k, vals := range in {
+		joined := strings.Join(vals, ", ")
+		flat[k] = joined
+		if strings.Contains(joined, "[REDACTED]") {
+			redacted = true
 		}
-		writeJSON(w, status, map[string]any{
-			"run_id": runID,
-			"error":  err.Error(),
-		})
-		return
+		if strings.HasPrefix(strings.ToLower(k), "x-gatepilot-dye") {
+			dyeHeader = k
+			dyeValue = joined
+		}
 	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"run_id":      runID,
-		"status_code": resp.StatusCode,
-		"body":        string(respBody),
-	})
+	return flat, redacted, dyeHeader, dyeValue
 }
 
 func newID(prefix string) string {

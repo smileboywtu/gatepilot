@@ -11,22 +11,47 @@ import (
 	"github.com/smileboywtu/gatepilot/internal/mail"
 )
 
+type apiMailConfig struct {
+	Domain      string `json:"domain"`
+	Mode        string `json:"mode"`
+	WorkerURL   string `json:"worker_url"`
+	WebhookURL  string `json:"webhook_url"`
+	SecretToken string `json:"secret_token"`
+	Enabled     bool   `json:"enabled"`
+	Configured  bool   `json:"configured"`
+}
+
 type mailTestResponse struct {
 	OK         bool   `json:"ok"`
+	Status     string `json:"status,omitempty"`
 	StatusCode int    `json:"status_code,omitempty"`
 	LatencyMs  int64  `json:"latency_ms,omitempty"`
 	Message    string `json:"message"`
 	CheckedAt  string `json:"checked_at"`
 }
 
+func toAPIMailConfig(cfg mail.CloudflareConfig) apiMailConfig {
+	configured := cfg.Enabled && strings.TrimSpace(cfg.Domain) != "" &&
+		(strings.TrimSpace(cfg.WorkerURL) != "" || strings.EqualFold(cfg.Mode, mail.ModePush))
+	return apiMailConfig{
+		Domain:      cfg.Domain,
+		Mode:        cfg.Mode,
+		WorkerURL:   cfg.WorkerURL,
+		WebhookURL:  cfg.WebhookURL,
+		SecretToken: cfg.SecretToken,
+		Enabled:     cfg.Enabled,
+		Configured:  configured,
+	}
+}
+
 func (s *Server) handleGetMailConfig(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.mailProvider.Config())
+	writeJSON(w, http.StatusOK, toAPIMailConfig(s.mailProvider.Config()))
 }
 
 func (s *Server) handleUpdateMailConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg mail.CloudflareConfig
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json payload"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
 		return
 	}
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
@@ -34,21 +59,27 @@ func (s *Server) handleUpdateMailConfig(w http.ResponseWriter, r *http.Request) 
 		cfg.Mode = mail.ModePull
 	}
 	if cfg.Mode != mail.ModePull && cfg.Mode != mail.ModePush {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode must be pull or push"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode 仅支持 pull 或 push"})
 		return
 	}
 	s.mailProvider.UpdateConfig(cfg)
-	writeJSON(w, http.StatusOK, s.mailProvider.Config())
+	if cfg.Enabled && strings.TrimSpace(cfg.Domain) != "" {
+		s.engine.SetMailChannel(s.mailProvider)
+	} else {
+		s.engine.SetMailChannel(nil)
+	}
+	writeJSON(w, http.StatusOK, toAPIMailConfig(s.mailProvider.Config()))
 }
 
 func (s *Server) handleTestMailConfig(w http.ResponseWriter, r *http.Request) {
 	provider := s.mailProvider
 
 	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if strings.TrimSpace(string(raw)) != "" {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed != "" && trimmed != "{}" {
 		var override mail.CloudflareConfig
 		if err := json.Unmarshal(raw, &override); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json payload"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
 			return
 		}
 		provider = mail.NewCloudflareProvider(override)
@@ -67,6 +98,7 @@ func (s *Server) handleTestMailConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, mailTestResponse{
 			OK:         false,
+			Status:     "error",
 			StatusCode: statusCode,
 			LatencyMs:  latency,
 			Message:    err.Error(),
@@ -77,9 +109,10 @@ func (s *Server) handleTestMailConfig(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, mailTestResponse{
 		OK:         true,
+		Status:     "ok",
 		StatusCode: http.StatusOK,
 		LatencyMs:  latency,
-		Message:    "Cloudflare Email Worker health check passed.",
+		Message:    "Cloudflare Email Worker 连通性检查通过。",
 		CheckedAt:  time.Now().UTC().Format(time.RFC3339),
 	})
 }
