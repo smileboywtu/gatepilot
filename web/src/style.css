@@ -1,0 +1,86 @@
+@import "tailwindcss";
+@import "@vue-flow/core/dist/style.css";
+@import "@vue-flow/core/dist/theme-default.css";
+@import "@vue-flow/controls/dist/style.css";
+
+@theme {
+  --color-obsidian-950: #020617;
+  --color-obsidian-900: #0f172a;
+  --color-obsidian-800: #1e293b;
+  --color-obsidian-700: #334155;
+  --color-pilot-cyan: #06b6d4;
+  --color-guard-emerald: #10b981;
+  --color-weak-amber: #f59e0b;
+  --color-breach-coral: #ef4444;
+  --color-slate-muted: #64748b;
+
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: #020617;
+  color: #f1f5f9;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+}
+
+/* Custom dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #020617;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* Vue Flow dark obsidian overrides */
+.vue-flow__background {
+  background-color: #020617;
+}
+
+.vue-flow__controls {
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 0.5rem;
+  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.7);
+  overflow: hidden;
+}
+
+.vue-flow__controls-button {
+  background: #0f172a;
+  border-bottom: 1px solid #1e293b;
+  fill: #94a3b8;
+}
+
+.vue-flow__controls-button:hover {
+  background: #1e293b;
+  fill: #06b6d4;
+}
+
+.vue-flow__edge-textbg {
+  fill: #0f172a;
+}
+
+.vue-flow__edge-text {
+  fill: #94a3b8;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
