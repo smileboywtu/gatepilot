@@ -5,8 +5,14 @@
 
 # Env & secrets
 .env
-.env.local
+.env.*
+!.env.example
 *.local.json
+*.pem
+*.key
+*id_rsa*
+*id_ed25519*
+secrets/
 
 # Go
 /bin/
