@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Edit3,
+  Globe,
   Play,
   Plus,
   RefreshCw,
@@ -89,6 +90,7 @@ const formProvider = ref<LLMProvider>('openai')
 const formBaseUrl = ref('https://api.openai.com/v1')
 const formApiKey = ref('')
 const formMaskedKey = ref('')
+const formProxyUrl = ref('')
 const formModel = ref('gpt-4o')
 const formMaxTokens = ref(16384)
 const formThinkingEnabled = ref(false)
@@ -247,6 +249,7 @@ function openCreateModal() {
   formBaseUrl.value = 'https://api.openai.com/v1'
   formApiKey.value = ''
   formMaskedKey.value = ''
+  formProxyUrl.value = ''
   formModel.value = 'gpt-4o'
   formMaxTokens.value = 16384
   formThinkingEnabled.value = false
@@ -264,6 +267,7 @@ function openEditModal(profile: LLMProfile) {
   formBaseUrl.value = profile.base_url
   formApiKey.value = ''
   formMaskedKey.value = profile.masked_key || ''
+  formProxyUrl.value = profile.proxy_url || ''
   formModel.value = profile.model
   formMaxTokens.value = profile.max_tokens || 16384
   formThinkingEnabled.value = Boolean(profile.thinking_enabled)
@@ -287,6 +291,7 @@ async function handleFetchModels() {
       base_url: formBaseUrl.value.trim(),
       api_key: formApiKey.value.trim() || undefined,
       profile_id: editingId.value || undefined,
+      proxy_url: formProxyUrl.value.trim(),
     })
     fetchedModels.value = list
     modelSearchQuery.value = ''
@@ -348,6 +353,7 @@ async function handleSaveProfile() {
       name: formName.value.trim(),
       provider: formProvider.value,
       base_url: formBaseUrl.value.trim(),
+      proxy_url: formProxyUrl.value.trim(),
       model: formModel.value.trim(),
       max_tokens: Math.max(512, Number(formMaxTokens.value) || 16384),
       thinking_enabled: formThinkingEnabled.value && formReasoningEffort.value !== 'off',
@@ -650,6 +656,15 @@ onMounted(() => {
                       }}
                     </span>
                   </Badge>
+                  <Badge
+                    v-if="profile.proxy_url"
+                    variant="slate"
+                    class="text-[10px]"
+                    :title="`代理：${profile.proxy_url}`"
+                  >
+                    <Globe class="h-3 w-3 text-cyan-400" />
+                    <span>独立代理</span>
+                  </Badge>
                 </div>
               </div>
 
@@ -702,6 +717,12 @@ onMounted(() => {
                   :class="profile.masked_key ? 'text-emerald-400' : 'text-amber-400'"
                 >
                   {{ profile.masked_key || '未填写' }}
+                </span>
+              </div>
+              <div v-if="profile.proxy_url" class="flex items-center justify-between gap-2">
+                <span class="text-slate-500">代理地址</span>
+                <span class="max-w-[180px] truncate font-mono-code text-cyan-300/90" :title="profile.proxy_url">
+                  {{ profile.proxy_url }}
                 </span>
               </div>
             </div>
@@ -877,6 +898,17 @@ onMounted(() => {
               v-model="formApiKey"
               type="password"
               :placeholder="formMaskedKey ? '留空保留已有密钥，输入新值则覆盖更新' : '请输入模型 API Key（如 sk-...）'"
+            />
+          </div>
+
+          <div class="sm:col-span-2">
+            <label class="mb-1.5 block text-xs font-medium text-slate-200">
+              代理地址（可选，如 http://127.0.0.1:7890 或 socks5://...）
+            </label>
+            <Input
+              v-model="formProxyUrl"
+              placeholder="留空直连；仅对该模型配置生效（支持 http://、https://、socks5://）"
+              class="font-mono-code text-xs"
             />
           </div>
 

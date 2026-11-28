@@ -33,6 +33,7 @@ type LLMProfile struct {
 	BaseURL         string     `json:"base_url"`
 	APIKey          string     `json:"-"`
 	MaskedKey       string     `json:"masked_key"`
+	ProxyURL        string     `json:"proxy_url,omitempty"`
 	Model           string     `json:"model"`
 	MaxTokens       int        `json:"max_tokens"`
 	ThinkingEnabled bool       `json:"thinking_enabled"`
@@ -50,6 +51,7 @@ func (p LLMProfile) ToLLMConfig() LLMConfig {
 		Provider:        p.Provider,
 		BaseURL:         p.BaseURL,
 		APIKey:          p.APIKey,
+		ProxyURL:        p.ProxyURL,
 		Model:           p.Model,
 		MaxTokens:       p.MaxTokens,
 		ThinkingEnabled: p.ThinkingEnabled,
@@ -67,6 +69,7 @@ func (p LLMProfile) Normalize() LLMProfile {
 	out.BaseURL = cfg.BaseURL
 	out.APIKey = cfg.APIKey
 	out.MaskedKey = MaskAPIKey(cfg.APIKey)
+	out.ProxyURL = cfg.ProxyURL
 	out.Model = cfg.Model
 	out.MaxTokens = cfg.MaxTokens
 	out.ThinkingEnabled = cfg.ThinkingEnabled
@@ -152,8 +155,6 @@ type LLMPool struct {
 	routing          LLMRouting
 	cooldownDuration time.Duration
 	httpClient       *http.Client
-	proxyHTTPClient  *http.Client
-	proxyURL         string
 	noProxy          string
 	clientFactory    func(LLMProfile) (LLMClient, error)
 	nowFn            func() time.Time
@@ -181,11 +182,12 @@ func NewLLMPool() *LLMPool {
 	p.clientFactory = func(prof LLMProfile) (LLMClient, error) {
 		p.mu.RLock()
 		hc := p.httpClient
-		if hc == nil {
-			hc = p.proxyHTTPClient
-		}
+		noProxy := p.noProxy
 		p.mu.RUnlock()
-		return NewLLMClient(prof.ToLLMConfig(), hc)
+		if hc != nil {
+			return NewLLMClient(prof.ToLLMConfig(), hc)
+		}
+		return NewLLMClientWithProxy(prof.ToLLMConfig(), prof.ProxyURL, noProxy)
 	}
 	return p
 }
@@ -201,6 +203,7 @@ func NewLLMPoolFromConfig(cfg LLMConfig) *LLMPool {
 			Provider:        norm.Provider,
 			BaseURL:         norm.BaseURL,
 			APIKey:          norm.APIKey,
+			ProxyURL:        norm.ProxyURL,
 			Model:           norm.Model,
 			MaxTokens:       norm.MaxTokens,
 			ThinkingEnabled: norm.ThinkingEnabled,
@@ -220,28 +223,18 @@ func (p *LLMPool) SetHTTPClient(hc *http.Client) {
 	p.mu.Unlock()
 }
 
-// SetProxy configures the outbound HTTP proxy and NO_PROXY rules for LLM API calls.
-func (p *LLMPool) SetProxy(proxyURL, noProxy string) error {
-	tr, err := netproxy.NewHTTPTransport(proxyURL, noProxy)
-	if err != nil {
-		return err
-	}
+// SetNoProxy configures the NO_PROXY bypass rules respected by per-profile proxies.
+func (p *LLMPool) SetNoProxy(noProxy string) {
 	p.mu.Lock()
-	p.proxyURL = strings.TrimSpace(proxyURL)
 	p.noProxy = strings.TrimSpace(noProxy)
-	p.proxyHTTPClient = &http.Client{
-		Transport: tr,
-		Timeout:   DefaultLLMTimeout,
-	}
 	p.mu.Unlock()
-	return nil
 }
 
-// GetProxy returns the currently configured proxy URL and NO_PROXY list.
-func (p *LLMPool) GetProxy() (proxyURL, noProxy string) {
+// GetNoProxy returns the currently configured NO_PROXY list.
+func (p *LLMPool) GetNoProxy() string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.proxyURL, p.noProxy
+	return p.noProxy
 }
 
 // SetCooldownDuration overrides the cooldown duration applied after a profile failure.
@@ -288,6 +281,11 @@ func (p *LLMPool) UpsertProfile(in LLMProfile) (LLMProfile, error) {
 	provider := strings.ToLower(strings.TrimSpace(in.Provider))
 	if provider != "" && provider != ProviderOpenAI && provider != ProviderAnthropic {
 		return LLMProfile{}, fmt.Errorf("不支持的模型提供商: %s（仅支持 openai 或 anthropic）", provider)
+	}
+	if rawProxy := strings.TrimSpace(in.ProxyURL); rawProxy != "" {
+		if _, err := netproxy.ValidateProxyURL(rawProxy); err != nil {
+			return LLMProfile{}, fmt.Errorf("proxy_url: %w", err)
+		}
 	}
 
 	p.mu.Lock()
@@ -544,6 +542,7 @@ func (p *LLMPool) SetDefaultConfig(cfg LLMConfig) {
 		Provider:        norm.Provider,
 		BaseURL:         norm.BaseURL,
 		APIKey:          norm.APIKey,
+		ProxyURL:        norm.ProxyURL,
 		Model:           norm.Model,
 		MaxTokens:       norm.MaxTokens,
 		ThinkingEnabled: norm.ThinkingEnabled,

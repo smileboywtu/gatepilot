@@ -17,19 +17,28 @@ import (
 	"github.com/smileboywtu/gatepilot/internal/engine"
 )
 
-func TestSettingsDualProxyWebSearchAndToolCatalog(t *testing.T) {
+func TestSettingsTrafficAndSearchProxyIsolationAndToolCatalog(t *testing.T) {
 	t.Setenv("GATEPILOT_LLM_API_KEY", "")
 
-	// Mock Tavily search server
-	var sawAuth string
-	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sawAuth = r.Header.Get("Authorization")
+	// Mock SerpAPI search server
+	var sawAPIKey string
+	serpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAPIKey = r.URL.Query().Get("api_key")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"results":[{"title":"GatePilot Docs","url":"https://gatepilot.example/docs","content":"Registration security guide"}]}`))
+		_, _ = w.Write([]byte(`{"organic_results":[{"title":"GatePilot Docs","link":"https://gatepilot.example/docs","snippet":"Registration security guide"}]}`))
 	}))
-	defer tavilySrv.Close()
+	defer serpSrv.Close()
 
-	// Live TCP listener for test-proxy
+	// Dedicated search proxy server (separate from request_proxy_url)
+	var searchProxyHits atomic.Int32
+	searchProxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		searchProxyHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"organic_results":[{"title":"Via Search Proxy","link":"https://proxied.example/docs","snippet":"routed solely through web_search.search_proxy_url"}]}`))
+	}))
+	defer searchProxySrv.Close()
+
+	// Live TCP listener for test-proxy / request_proxy_url
 	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen failed: %v", err)
@@ -49,18 +58,17 @@ func TestSettingsDualProxyWebSearchAndToolCatalog(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. PUT /api/v1/settings sets dual proxies + web_search with api_key; masks api_key in response
+	// 1. PUT /api/v1/settings sets request_proxy_url + web_search (with api_key & search_proxy_url); masks api_key
 	putBody, _ := json.Marshal(map[string]any{
-		"global_proxy_url":  "http://" + proxyLn.Addr().String(),
 		"request_proxy_url": "http://" + proxyLn.Addr().String(),
-		"search_proxy_url":  "http://" + proxyLn.Addr().String(),
 		"no_proxy":          "127.0.0.1,localhost,.internal",
 		"web_search": map[string]any{
-			"enabled":     true,
-			"provider":    "tavily",
-			"api_key":     "tvly-super-secret-9876",
-			"base_url":    tavilySrv.URL,
-			"max_results": 7,
+			"enabled":          true,
+			"provider":         "serpapi",
+			"api_key":          "serp-super-secret-9876",
+			"base_url":         serpSrv.URL,
+			"max_results":      7,
+			"search_proxy_url": searchProxySrv.URL,
 		},
 	})
 	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/settings", bytes.NewReader(putBody))
@@ -71,13 +79,16 @@ func TestSettingsDualProxyWebSearchAndToolCatalog(t *testing.T) {
 	}
 	rawSettings, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if strings.Contains(string(rawSettings), "tvly-super-secret") {
+	if strings.Contains(string(rawSettings), "serp-super-secret") {
 		t.Fatalf("raw web_search api_key leaked in settings response: %s", string(rawSettings))
 	}
 	var updated engine.SystemSettings
 	_ = json.Unmarshal(rawSettings, &updated)
-	if updated.WebSearch.MaskedKey != "tvly...9876" || !updated.WebSearch.Enabled || updated.WebSearch.Provider != "tavily" || updated.WebSearch.MaxResults != 7 {
+	if updated.WebSearch.MaskedKey != "serp...9876" || !updated.WebSearch.Enabled || updated.WebSearch.Provider != "serpapi" || updated.WebSearch.MaxResults != 7 {
 		t.Fatalf("unexpected updated settings: %+v", updated)
+	}
+	if updated.WebSearch.SearchProxyURL != searchProxySrv.URL {
+		t.Fatalf("unexpected web_search.search_proxy_url: %q", updated.WebSearch.SearchProxyURL)
 	}
 	if updated.NoProxy != "127.0.0.1,localhost,.internal" {
 		t.Fatalf("unexpected no_proxy: %q", updated.NoProxy)
@@ -98,7 +109,7 @@ func TestSettingsDualProxyWebSearchAndToolCatalog(t *testing.T) {
 	var updated2 engine.SystemSettings
 	_ = json.NewDecoder(resp2.Body).Decode(&updated2)
 	_ = resp2.Body.Close()
-	if updated2.WebSearch.MaskedKey != "tvly...9876" || updated2.WebSearch.MaxResults != 6 {
+	if updated2.WebSearch.MaskedKey != "serp...9876" || updated2.WebSearch.MaxResults != 6 {
 		t.Fatalf("expected api_key preserved & max_results updated, got %+v", updated2.WebSearch)
 	}
 
@@ -109,7 +120,7 @@ func TestSettingsDualProxyWebSearchAndToolCatalog(t *testing.T) {
 	}
 	rawGet, _ := io.ReadAll(getResp.Body)
 	_ = getResp.Body.Close()
-	if strings.Contains(string(rawGet), "tvly-super-secret") {
+	if strings.Contains(string(rawGet), "serp-super-secret") {
 		t.Fatalf("raw api_key leaked in GET /api/v1/settings: %s", string(rawGet))
 	}
 
@@ -154,8 +165,28 @@ func TestSettingsDualProxyWebSearchAndToolCatalog(t *testing.T) {
 	if !searchRes.OK || len(searchRes.Results) != 1 || searchRes.Results[0].Title != "GatePilot Docs" {
 		t.Fatalf("unexpected test-search result: %+v", searchRes)
 	}
-	if sawAuth != "Bearer tvly-super-secret-9876" {
-		t.Fatalf("expected preserved Tavily API key, got auth=%q", sawAuth)
+	if sawAPIKey != "serp-super-secret-9876" {
+		t.Fatalf("expected preserved SerpAPI key, got api_key=%q", sawAPIKey)
+	}
+
+	// 5b. Verify web_search.search_proxy_url routes remote search independently of request_proxy_url
+	tsRemoteBody, _ := json.Marshal(map[string]any{
+		"query":    "remote search proxy check",
+		"base_url": "http://remote-serp.example.test/search.json",
+	})
+	tsRemoteResp, err := http.Post(ts.URL+"/api/v1/settings/test-search", "application/json", bytes.NewReader(tsRemoteBody))
+	if err != nil || tsRemoteResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/settings/test-search (remote) failed: %v %v", tsRemoteResp, err)
+	}
+	var remoteSearchRes struct {
+		OK      bool                 `json:"ok"`
+		Results []agent.SearchResult `json:"results"`
+		Error   string               `json:"error"`
+	}
+	_ = json.NewDecoder(tsRemoteResp.Body).Decode(&remoteSearchRes)
+	_ = tsRemoteResp.Body.Close()
+	if !remoteSearchRes.OK || searchProxyHits.Load() != 1 || len(remoteSearchRes.Results) != 1 || remoteSearchRes.Results[0].Title != "Via Search Proxy" {
+		t.Fatalf("expected remote search routed via web_search.search_proxy_url, hits=%d res=%+v", searchProxyHits.Load(), remoteSearchRes)
 	}
 
 	// 6. GET /api/v1/tools includes web_search
@@ -268,7 +299,7 @@ func TestPostLLMModelsOpenAIAnthropicProfileLookupAndProxy(t *testing.T) {
 		t.Fatalf("unexpected anthropic models: %+v", anthOut.Models)
 	}
 
-	// 3. POST /api/v1/llm/models routes through GlobalProxyURL when configured
+	// 3. POST /api/v1/llm/models routes through explicit proxy_url in request payload (not global/request proxy)
 	var proxyHits atomic.Int32
 	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyHits.Add(1)
@@ -277,18 +308,21 @@ func TestPostLLMModelsOpenAIAnthropicProfileLookupAndProxy(t *testing.T) {
 	}))
 	defer proxySrv.Close()
 
+	// Set an unreachable request_proxy_url to prove /api/v1/llm/models ignores traffic proxy.
 	srv.Engine().SetSettings(engine.SystemSettings{
-		GlobalProxyURL: proxySrv.URL,
-		NoProxy:        "localhost",
+		RequestProxyURL: "http://127.0.0.1:1",
+		NoProxy:         "localhost",
 	})
+
 	proxiedBody, _ := json.Marshal(map[string]any{
-		"provider": "openai",
-		"base_url": "http://remote-llm.example.test/v1",
-		"api_key":  "sk-proxy-test",
+		"provider":  "openai",
+		"base_url":  "http://remote-llm.example.test/v1",
+		"api_key":   "sk-proxy-test",
+		"proxy_url": proxySrv.URL,
 	})
 	resp3, err := http.Post(ts.URL+"/api/v1/llm/models", "application/json", bytes.NewReader(proxiedBody))
 	if err != nil || resp3.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/v1/llm/models (via global proxy) failed: %v %v", resp3, err)
+		t.Fatalf("POST /api/v1/llm/models (via request proxy_url) failed: %v %v", resp3, err)
 	}
 	var proxiedOut struct {
 		Models []agent.ModelInfo `json:"models"`
@@ -296,6 +330,36 @@ func TestPostLLMModelsOpenAIAnthropicProfileLookupAndProxy(t *testing.T) {
 	_ = json.NewDecoder(resp3.Body).Decode(&proxiedOut)
 	_ = resp3.Body.Close()
 	if proxyHits.Load() != 1 || len(proxiedOut.Models) != 1 || proxiedOut.Models[0].ID != "proxied-model" {
-		t.Fatalf("expected /llm/models routed through GlobalProxyURL, hits=%d out=%+v", proxyHits.Load(), proxiedOut)
+		t.Fatalf("expected /llm/models routed through request proxy_url, hits=%d out=%+v", proxyHits.Load(), proxiedOut)
+	}
+
+	// 4. POST /api/v1/llm/models with profile_id (omitting proxy_url) resolves stored LLMProfile.ProxyURL
+	proxiedProf, err := srv.Engine().LLMPool().UpsertProfile(agent.LLMProfile{
+		ID:       "prof_proxied_1",
+		Name:     "Proxied Profile",
+		Provider: agent.ProviderOpenAI,
+		BaseURL:  "http://remote-llm.example.test/v1",
+		APIKey:   "sk-stored-proxied-key",
+		ProxyURL: proxySrv.URL,
+		Model:    "proxied-model",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile proxied failed: %v", err)
+	}
+	profReqBody, _ := json.Marshal(map[string]any{
+		"profile_id": proxiedProf.ID,
+	})
+	resp4, err := http.Post(ts.URL+"/api/v1/llm/models", "application/json", bytes.NewReader(profReqBody))
+	if err != nil || resp4.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/llm/models (via profile proxy_url) failed: %v %v", resp4, err)
+	}
+	var profProxiedOut struct {
+		Models []agent.ModelInfo `json:"models"`
+	}
+	_ = json.NewDecoder(resp4.Body).Decode(&profProxiedOut)
+	_ = resp4.Body.Close()
+	if proxyHits.Load() != 2 || len(profProxiedOut.Models) != 1 || profProxiedOut.Models[0].ID != "proxied-model" {
+		t.Fatalf("expected /llm/models routed through stored profile proxy_url, hits=%d out=%+v", proxyHits.Load(), profProxiedOut)
 	}
 }

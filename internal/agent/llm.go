@@ -45,6 +45,7 @@ type LLMConfig struct {
 	Provider        string `json:"provider"` // "openai" | "anthropic"
 	BaseURL         string `json:"base_url"`
 	APIKey          string `json:"-"`
+	ProxyURL        string `json:"proxy_url,omitempty"`
 	Model           string `json:"model"`
 	MaxTokens       int    `json:"max_tokens"`
 	ThinkingEnabled bool   `json:"thinking_enabled"`
@@ -92,6 +93,7 @@ func (c LLMConfig) Normalize() LLMConfig {
 	}
 	out.APIKey = strings.TrimSpace(out.APIKey)
 	out.BaseURL = strings.TrimRight(strings.TrimSpace(out.BaseURL), "/")
+	out.ProxyURL = strings.TrimSpace(out.ProxyURL)
 	out.Model = strings.TrimSpace(out.Model)
 
 	switch out.Provider {
@@ -191,13 +193,25 @@ type LLMClient interface {
 }
 
 // NewLLMClient constructs an OpenAI-compatible or Anthropic native LLMClient for cfg.
+// When hc is nil and cfg.ProxyURL is set, an HTTP client routed through cfg.ProxyURL is created.
 func NewLLMClient(cfg LLMConfig, hc *http.Client) (LLMClient, error) {
 	norm := cfg.Normalize()
 	if norm.APIKey == "" {
 		return nil, ErrLLMNotConfigured
 	}
 	if hc == nil {
-		hc = &http.Client{Timeout: DefaultLLMTimeout}
+		if norm.ProxyURL != "" {
+			tr, err := netproxy.NewHTTPTransport(norm.ProxyURL, "")
+			if err != nil {
+				return nil, fmt.Errorf("configure llm proxy: %w", err)
+			}
+			hc = &http.Client{
+				Transport: tr,
+				Timeout:   DefaultLLMTimeout,
+			}
+		} else {
+			hc = &http.Client{Timeout: DefaultLLMTimeout}
+		}
 	}
 	switch norm.Provider {
 	case ProviderOpenAI:
@@ -209,9 +223,13 @@ func NewLLMClient(cfg LLMConfig, hc *http.Client) (LLMClient, error) {
 	}
 }
 
-// NewLLMClientWithProxy constructs an LLMClient routed through proxyURL (respecting noProxy).
+// NewLLMClientWithProxy constructs an LLMClient routed through proxyURL (or cfg.ProxyURL when proxyURL is empty), respecting noProxy.
 func NewLLMClientWithProxy(cfg LLMConfig, proxyURL, noProxy string) (LLMClient, error) {
-	tr, err := netproxy.NewHTTPTransport(proxyURL, noProxy)
+	effectiveProxy := strings.TrimSpace(proxyURL)
+	if effectiveProxy == "" {
+		effectiveProxy = strings.TrimSpace(cfg.ProxyURL)
+	}
+	tr, err := netproxy.NewHTTPTransport(effectiveProxy, noProxy)
 	if err != nil {
 		return nil, fmt.Errorf("configure llm proxy: %w", err)
 	}
@@ -227,13 +245,17 @@ type ModelInfo struct {
 	Name string `json:"name"`
 }
 
-// ListProviderModels queries the provider's model listing API using optional GlobalProxyURL and NoProxy.
+// ListProviderModels queries the provider's model listing API using optional per-profile proxyURL (or cfg.ProxyURL) and noProxy.
 func ListProviderModels(ctx context.Context, cfg LLMConfig, proxyURL, noProxy string) ([]ModelInfo, error) {
 	norm := cfg.Normalize()
 	if norm.APIKey == "" {
 		return nil, ErrLLMNotConfigured
 	}
-	tr, err := netproxy.NewHTTPTransport(proxyURL, noProxy)
+	effectiveProxy := strings.TrimSpace(proxyURL)
+	if effectiveProxy == "" {
+		effectiveProxy = norm.ProxyURL
+	}
+	tr, err := netproxy.NewHTTPTransport(effectiveProxy, noProxy)
 	if err != nil {
 		return nil, fmt.Errorf("configure llm proxy: %w", err)
 	}

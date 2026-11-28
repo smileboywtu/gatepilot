@@ -385,9 +385,7 @@ export async function getSystemSettings(): Promise<SystemSettings> {
     default_worker_concurrency: data.default_worker_concurrency ?? 3,
     default_timeout_minutes: data.default_timeout_minutes ?? 30,
     wrapup_grace_seconds: data.wrapup_grace_seconds ?? 15,
-    global_proxy_url: data.global_proxy_url ?? '',
     request_proxy_url: data.request_proxy_url ?? '',
-    search_proxy_url: data.search_proxy_url ?? '',
     no_proxy: data.no_proxy ?? '127.0.0.1,localhost',
     web_search: {
       enabled: data.web_search?.enabled ?? false,

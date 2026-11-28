@@ -20,25 +20,22 @@ import (
 
 const (
 	SearchProviderDuckDuckGo = "duckduckgo"
-	SearchProviderTavily     = "tavily"
-	SearchProviderSerper     = "serper"
-	SearchProviderBrave      = "brave"
-	SearchProviderSearXNG    = "searxng"
+	SearchProviderSerpAPI    = "serpapi"
+	SearchProviderDeepSeek   = "deepseek"
 
 	DefaultSearchMaxResults = 5
 	DefaultSearchTimeout    = 20 * time.Second
 
-	defaultTavilyEndpoint     = "https://api.tavily.com/search"
-	defaultSerperEndpoint     = "https://google.serper.dev/search"
-	defaultBraveEndpoint      = "https://api.search.brave.com/res/v1/web/search"
 	defaultDuckDuckGoEndpoint = "https://html.duckduckgo.com/html/"
+	defaultSerpAPIEndpoint    = "https://serpapi.com/search.json"
+	defaultDeepSeekEndpoint   = "https://api.deepseek.com/v1"
 )
 
 // WebSearchConfig holds settings for autonomous web search tool execution.
 // APIKey is excluded from JSON serialization via `json:"-"` so secrets never leak.
 type WebSearchConfig struct {
 	Enabled        bool   `json:"enabled"`
-	Provider       string `json:"provider"` // "duckduckgo" | "tavily" | "serper" | "brave" | "searxng"
+	Provider       string `json:"provider"` // "duckduckgo" | "serpapi" | "deepseek"
 	APIKey         string `json:"-"`
 	MaskedKey      string `json:"masked_key"`
 	BaseURL        string `json:"base_url,omitempty"`
@@ -51,7 +48,7 @@ func (c WebSearchConfig) Normalize() WebSearchConfig {
 	out := c
 	out.Provider = strings.ToLower(strings.TrimSpace(out.Provider))
 	switch out.Provider {
-	case SearchProviderDuckDuckGo, SearchProviderTavily, SearchProviderSerper, SearchProviderBrave, SearchProviderSearXNG:
+	case SearchProviderDuckDuckGo, SearchProviderSerpAPI, SearchProviderDeepSeek:
 	default:
 		out.Provider = SearchProviderDuckDuckGo
 	}
@@ -76,7 +73,7 @@ type SearchResult struct {
 	Source  string `json:"source"`
 }
 
-// WebSearcher executes real HTTP web searches through the configured search/global proxy.
+// WebSearcher executes real HTTP web searches through cfg.SearchProxyURL (isolated from traffic/LLM proxies).
 type WebSearcher struct {
 	cfg        WebSearchConfig
 	proxyURL   string
@@ -84,10 +81,10 @@ type WebSearcher struct {
 	httpClient *http.Client
 }
 
-// NewWebSearcher creates a WebSearcher routed via ResolveProxy(cfg.SearchProxyURL, globalProxyURL) with noProxy.
-func NewWebSearcher(cfg WebSearchConfig, globalProxyURL, noProxy string) (*WebSearcher, error) {
+// NewWebSearcher creates a WebSearcher routed solely via cfg.SearchProxyURL with noProxy.
+func NewWebSearcher(cfg WebSearchConfig, noProxy string) (*WebSearcher, error) {
 	norm := cfg.Normalize()
-	effectiveProxy := netproxy.ResolveProxy(norm.SearchProxyURL, globalProxyURL)
+	effectiveProxy := norm.SearchProxyURL
 	tr, err := netproxy.NewHTTPTransport(effectiveProxy, noProxy)
 	if err != nil {
 		return nil, fmt.Errorf("configure search proxy: %w", err)
@@ -131,14 +128,10 @@ func (s *WebSearcher) Search(ctx context.Context, query string, maxResults int) 
 	}
 
 	switch s.cfg.Provider {
-	case SearchProviderTavily:
-		return s.searchTavily(ctx, query, limit)
-	case SearchProviderSerper:
-		return s.searchSerper(ctx, query, limit)
-	case SearchProviderBrave:
-		return s.searchBrave(ctx, query, limit)
-	case SearchProviderSearXNG:
-		return s.searchSearXNG(ctx, query, limit)
+	case SearchProviderSerpAPI:
+		return s.searchSerpAPI(ctx, query, limit)
+	case SearchProviderDeepSeek:
+		return s.searchDeepSeek(ctx, query, limit)
 	case SearchProviderDuckDuckGo:
 		return s.searchDuckDuckGo(ctx, query, limit)
 	default:
@@ -146,23 +139,90 @@ func (s *WebSearcher) Search(ctx context.Context, query string, maxResults int) 
 	}
 }
 
-func (s *WebSearcher) searchTavily(ctx context.Context, query string, limit int) ([]SearchResult, error) {
+func (s *WebSearcher) searchSerpAPI(ctx context.Context, query string, limit int) ([]SearchResult, error) {
 	if s.cfg.APIKey == "" {
-		return nil, errors.New("tavily search requires api_key")
+		return nil, errors.New("serpapi search requires api_key")
 	}
-	endpoint := defaultTavilyEndpoint
+	endpoint := defaultSerpAPIEndpoint
 	if s.cfg.BaseURL != "" {
 		endpoint = s.cfg.BaseURL
-		if !strings.HasSuffix(endpoint, "/search") {
-			endpoint += "/search"
+		if !strings.HasSuffix(endpoint, "/search.json") && !strings.HasSuffix(endpoint, "/search") {
+			endpoint += "/search.json"
 		}
 	}
 
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("q", query)
+	q.Set("api_key", s.cfg.APIKey)
+	q.Set("num", strconv.Itoa(limit))
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+
+	body, err := s.doSearchRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed struct {
+		OrganicResults []struct {
+			Title   string `json:"title"`
+			Link    string `json:"link"`
+			Snippet string `json:"snippet"`
+		} `json:"organic_results"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("decode serpapi response: %w", err)
+	}
+
+	out := make([]SearchResult, 0, min(limit, len(parsed.OrganicResults)))
+	for _, r := range parsed.OrganicResults {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, SearchResult{
+			Title:   strings.TrimSpace(r.Title),
+			URL:     strings.TrimSpace(r.Link),
+			Snippet: strings.TrimSpace(r.Snippet),
+			Source:  SearchProviderSerpAPI,
+		})
+	}
+	return out, nil
+}
+
+func (s *WebSearcher) searchDeepSeek(ctx context.Context, query string, limit int) ([]SearchResult, error) {
+	if s.cfg.APIKey == "" {
+		return nil, errors.New("deepseek search requires api_key")
+	}
+	base := defaultDeepSeekEndpoint
+	if s.cfg.BaseURL != "" {
+		base = s.cfg.BaseURL
+	}
+	endpoint := strings.TrimRight(base, "/")
+	if !strings.HasSuffix(endpoint, "/chat/completions") {
+		endpoint += "/chat/completions"
+	}
+
 	payload := map[string]any{
-		"api_key":      s.cfg.APIKey,
-		"query":        query,
-		"max_results":  limit,
-		"search_depth": "basic",
+		"model": "deepseek-chat",
+		"messages": []map[string]string{
+			{
+				"role":    "system",
+				"content": fmt.Sprintf("You are a web search assistant. Provide concise, factual search findings for the user query (up to %d key points) and include reference URLs when available.", limit),
+			},
+			{
+				"role":    "user",
+				"content": query,
+			},
+		},
 	}
 	rawBody, err := json.Marshal(payload)
 	if err != nil {
@@ -182,204 +242,36 @@ func (s *WebSearcher) searchTavily(ctx context.Context, query string, limit int)
 	}
 
 	var parsed struct {
-		Results []struct {
-			Title   string `json:"title"`
-			URL     string `json:"url"`
-			Content string `json:"content"`
-		} `json:"results"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error,omitempty"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("decode tavily response: %w", err)
+		return nil, fmt.Errorf("decode deepseek search response: %w", err)
 	}
-
-	out := make([]SearchResult, 0, min(limit, len(parsed.Results)))
-	for _, r := range parsed.Results {
-		if len(out) >= limit {
-			break
-		}
-		out = append(out, SearchResult{
-			Title:   strings.TrimSpace(r.Title),
-			URL:     strings.TrimSpace(r.URL),
-			Snippet: strings.TrimSpace(r.Content),
-			Source:  SearchProviderTavily,
-		})
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		return nil, errors.New(parsed.Error.Message)
 	}
-	return out, nil
-}
-
-func (s *WebSearcher) searchSerper(ctx context.Context, query string, limit int) ([]SearchResult, error) {
-	if s.cfg.APIKey == "" {
-		return nil, errors.New("serper search requires api_key")
+	if len(parsed.Choices) == 0 {
+		return []SearchResult{}, nil
 	}
-	endpoint := defaultSerperEndpoint
-	if s.cfg.BaseURL != "" {
-		endpoint = s.cfg.BaseURL
-		if !strings.HasSuffix(endpoint, "/search") {
-			endpoint += "/search"
-		}
+	content := strings.TrimSpace(parsed.Choices[0].Message.Content)
+	if content == "" {
+		return []SearchResult{}, nil
 	}
-
-	payload := map[string]any{
-		"q":   query,
-		"num": limit,
-	}
-	rawBody, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-API-KEY", s.cfg.APIKey)
-
-	body, err := s.doSearchRequest(req)
-	if err != nil {
-		return nil, err
-	}
-
-	var parsed struct {
-		Organic []struct {
-			Title   string `json:"title"`
-			Link    string `json:"link"`
-			Snippet string `json:"snippet"`
-		} `json:"organic"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("decode serper response: %w", err)
-	}
-
-	out := make([]SearchResult, 0, min(limit, len(parsed.Organic)))
-	for _, r := range parsed.Organic {
-		if len(out) >= limit {
-			break
-		}
-		out = append(out, SearchResult{
-			Title:   strings.TrimSpace(r.Title),
-			URL:     strings.TrimSpace(r.Link),
-			Snippet: strings.TrimSpace(r.Snippet),
-			Source:  SearchProviderSerper,
-		})
-	}
-	return out, nil
-}
-
-func (s *WebSearcher) searchBrave(ctx context.Context, query string, limit int) ([]SearchResult, error) {
-	if s.cfg.APIKey == "" {
-		return nil, errors.New("brave search requires api_key")
-	}
-	endpoint := defaultBraveEndpoint
-	if s.cfg.BaseURL != "" {
-		endpoint = s.cfg.BaseURL
-		if !strings.Contains(endpoint, "/web/search") && !strings.HasSuffix(endpoint, "/search") {
-			endpoint += "/res/v1/web/search"
-		}
-	}
-
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	q := u.Query()
-	q.Set("q", query)
-	q.Set("count", strconv.Itoa(limit))
-	u.RawQuery = q.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Subscription-Token", s.cfg.APIKey)
-
-	body, err := s.doSearchRequest(req)
-	if err != nil {
-		return nil, err
-	}
-
-	var parsed struct {
-		Web struct {
-			Results []struct {
-				Title       string `json:"title"`
-				URL         string `json:"url"`
-				Description string `json:"description"`
-			} `json:"results"`
-		} `json:"web"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("decode brave response: %w", err)
-	}
-
-	out := make([]SearchResult, 0, min(limit, len(parsed.Web.Results)))
-	for _, r := range parsed.Web.Results {
-		if len(out) >= limit {
-			break
-		}
-		out = append(out, SearchResult{
-			Title:   strings.TrimSpace(r.Title),
-			URL:     strings.TrimSpace(r.URL),
-			Snippet: strings.TrimSpace(r.Description),
-			Source:  SearchProviderBrave,
-		})
-	}
-	return out, nil
-}
-
-func (s *WebSearcher) searchSearXNG(ctx context.Context, query string, limit int) ([]SearchResult, error) {
-	if s.cfg.BaseURL == "" {
-		return nil, errors.New("searxng search requires base_url")
-	}
-	endpoint := s.cfg.BaseURL
-	if !strings.HasSuffix(endpoint, "/search") {
-		endpoint += "/search"
-	}
-
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	q := u.Query()
-	q.Set("q", query)
-	q.Set("format", "json")
-	u.RawQuery = q.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-
-	body, err := s.doSearchRequest(req)
-	if err != nil {
-		return nil, err
-	}
-
-	var parsed struct {
-		Results []struct {
-			Title   string `json:"title"`
-			URL     string `json:"url"`
-			Content string `json:"content"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("decode searxng response: %w", err)
-	}
-
-	out := make([]SearchResult, 0, min(limit, len(parsed.Results)))
-	for _, r := range parsed.Results {
-		if len(out) >= limit {
-			break
-		}
-		out = append(out, SearchResult{
-			Title:   strings.TrimSpace(r.Title),
-			URL:     strings.TrimSpace(r.URL),
-			Snippet: strings.TrimSpace(r.Content),
-			Source:  SearchProviderSearXNG,
-		})
-	}
-	return out, nil
+	return []SearchResult{
+		{
+			Title:   fmt.Sprintf("DeepSeek 搜索摘要: %s", query),
+			URL:     endpoint,
+			Snippet: content,
+			Source:  SearchProviderDeepSeek,
+		},
+	}, nil
 }
 
 var (

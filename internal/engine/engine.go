@@ -105,10 +105,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.Settings != nil {
 		settings = cfg.Settings.Normalize()
 	}
-	if settings.GlobalProxyURL != "" {
-		_ = pool.SetProxy(settings.GlobalProxyURL, settings.NoProxy)
-		_ = mcpMgr.SetProxy(settings.GlobalProxyURL, settings.NoProxy)
-	}
+	pool.SetNoProxy(settings.NoProxy)
 	return &Manager{
 		llmPool:          pool,
 		llmOverride:      cfg.LLMClient,
@@ -173,7 +170,7 @@ func (m *Manager) GetSettings() SystemSettings {
 }
 
 // SetSettings updates and normalizes SystemSettings, preserving existing WebSearch.APIKey when omitted
-// and propagating GlobalProxyURL + NoProxy to LLMPool.
+// and propagating NoProxy to LLMPool.
 func (m *Manager) SetSettings(in SystemSettings) SystemSettings {
 	m.mu.Lock()
 	if strings.TrimSpace(in.WebSearch.APIKey) == "" && m.settings.WebSearch.APIKey != "" {
@@ -183,10 +180,7 @@ func (m *Manager) SetSettings(in SystemSettings) SystemSettings {
 	m.settings = norm
 	m.mu.Unlock()
 
-	_ = m.llmPool.SetProxy(norm.GlobalProxyURL, norm.NoProxy)
-	if m.mcpManager != nil {
-		_ = m.mcpManager.SetProxy(norm.GlobalProxyURL, norm.NoProxy)
-	}
+	m.llmPool.SetNoProxy(norm.NoProxy)
 	return norm
 }
 
@@ -289,7 +283,7 @@ func (m *Manager) resolveLLMClient() (agent.LLMClient, error) {
 		return nil, agent.ErrLLMNotConfigured
 	}
 	settings := m.GetSettings()
-	return agent.NewLLMClientWithProxy(cfg, settings.GlobalProxyURL, settings.NoProxy)
+	return agent.NewLLMClientWithProxy(cfg, cfg.ProxyURL, settings.NoProxy)
 }
 
 // CreateTask initializes a new autonomous exploration task from templates and a target URL.
@@ -840,8 +834,7 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 
 	var webSearcher *agent.WebSearcher
 	if settings.WebSearch.Enabled {
-		searchFallback := netproxy.ResolveProxy(settings.SearchProxyURL, settings.GlobalProxyURL)
-		if ws, wsErr := agent.NewWebSearcher(settings.WebSearch, searchFallback, settings.NoProxy); wsErr == nil {
+		if ws, wsErr := agent.NewWebSearcher(settings.WebSearch, settings.NoProxy); wsErr == nil {
 			webSearcher = ws
 		}
 	}

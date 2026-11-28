@@ -56,17 +56,14 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if in.WrapupGraceSeconds != nil {
 		merged.WrapupGraceSeconds = *in.WrapupGraceSeconds
 	}
-	if in.GlobalProxyURL != nil {
-		merged.GlobalProxyURL = strings.TrimSpace(*in.GlobalProxyURL)
-	}
 	if in.RequestProxyURL != nil {
 		merged.RequestProxyURL = strings.TrimSpace(*in.RequestProxyURL)
 	}
-	if in.SearchProxyURL != nil {
-		merged.SearchProxyURL = strings.TrimSpace(*in.SearchProxyURL)
-	}
 	if in.NoProxy != nil {
 		merged.NoProxy = strings.TrimSpace(*in.NoProxy)
+	}
+	if in.SearchProxyURL != nil && (in.WebSearch == nil || in.WebSearch.SearchProxyURL == nil) {
+		merged.WebSearch.SearchProxyURL = strings.TrimSpace(*in.SearchProxyURL)
 	}
 	if in.WebSearch != nil {
 		if in.WebSearch.Enabled != nil {
@@ -90,9 +87,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for field, rawProxy := range map[string]string{
-		"global_proxy_url":            merged.GlobalProxyURL,
 		"request_proxy_url":           merged.RequestProxyURL,
-		"search_proxy_url":            merged.SearchProxyURL,
 		"web_search.search_proxy_url": merged.WebSearch.SearchProxyURL,
 	} {
 		if rawProxy != "" {
@@ -177,8 +172,7 @@ func (s *Server) handleTestSearch(w http.ResponseWriter, r *http.Request) {
 		query = "gatepilot"
 	}
 
-	fallbackProxy := netproxy.ResolveProxy(settings.SearchProxyURL, settings.GlobalProxyURL)
-	searcher, err := agent.NewWebSearcher(wsCfg, fallbackProxy, settings.NoProxy)
+	searcher, err := agent.NewWebSearcher(wsCfg, settings.NoProxy)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      false,

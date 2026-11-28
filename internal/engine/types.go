@@ -64,14 +64,12 @@ const (
 	EventBroadcast        = "broadcast"
 )
 
-// SystemSettings holds runtime-configurable engine defaults, dual-proxy routing, and web search settings.
+// SystemSettings holds runtime-configurable engine defaults, traffic proxy routing, and web search settings.
 type SystemSettings struct {
 	DefaultWorkerConcurrency int                   `json:"default_worker_concurrency"` // default 3, clamped 1..8
 	DefaultTimeoutMinutes    int                   `json:"default_timeout_minutes"`    // default 30, clamped 1..240
 	WrapupGraceSeconds       int                   `json:"wrapup_grace_seconds"`       // default 15, clamped 3..120
-	GlobalProxyURL           string                `json:"global_proxy_url"`
 	RequestProxyURL          string                `json:"request_proxy_url"`
-	SearchProxyURL           string                `json:"search_proxy_url"`
 	NoProxy                  string                `json:"no_proxy"`
 	WebSearch                agent.WebSearchConfig `json:"web_search"`
 }
@@ -124,9 +122,7 @@ func (s SystemSettings) Normalize() SystemSettings {
 		out.WrapupGraceSeconds = 120
 	}
 
-	out.GlobalProxyURL = strings.TrimSpace(out.GlobalProxyURL)
 	out.RequestProxyURL = strings.TrimSpace(out.RequestProxyURL)
-	out.SearchProxyURL = strings.TrimSpace(out.SearchProxyURL)
 	out.NoProxy = strings.TrimSpace(out.NoProxy)
 	if out.NoProxy == "" {
 		out.NoProxy = "127.0.0.1,localhost"

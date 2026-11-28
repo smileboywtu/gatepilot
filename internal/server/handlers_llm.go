@@ -15,6 +15,7 @@ type apiLLMConfig struct {
 	Provider        string `json:"provider"`
 	BaseURL         string `json:"base_url"`
 	MaskedKey       string `json:"masked_key"`
+	ProxyURL        string `json:"proxy_url,omitempty"`
 	Model           string `json:"model"`
 	MaxTokens       int    `json:"max_tokens"`
 	ThinkingEnabled bool   `json:"thinking_enabled"`
@@ -23,27 +24,29 @@ type apiLLMConfig struct {
 }
 
 type updateLLMConfigPayload struct {
-	Provider        string `json:"provider"`
-	BaseURL         string `json:"base_url"`
-	APIKey          string `json:"api_key"`
-	Model           string `json:"model"`
-	MaxTokens       int    `json:"max_tokens"`
-	ThinkingEnabled *bool  `json:"thinking_enabled,omitempty"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	Provider        string  `json:"provider"`
+	BaseURL         string  `json:"base_url"`
+	APIKey          string  `json:"api_key"`
+	ProxyURL        *string `json:"proxy_url,omitempty"`
+	Model           string  `json:"model"`
+	MaxTokens       int     `json:"max_tokens"`
+	ThinkingEnabled *bool   `json:"thinking_enabled,omitempty"`
+	ReasoningEffort string  `json:"reasoning_effort,omitempty"`
 }
 
 type upsertLLMProfilePayload struct {
-	ID              string `json:"id,omitempty"`
-	Name            string `json:"name"`
-	Provider        string `json:"provider"`
-	BaseURL         string `json:"base_url"`
-	APIKey          string `json:"api_key"`
-	Model           string `json:"model"`
-	MaxTokens       int    `json:"max_tokens"`
-	ThinkingEnabled *bool  `json:"thinking_enabled,omitempty"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	Enabled         *bool  `json:"enabled,omitempty"`
-	Priority        int    `json:"priority,omitempty"`
+	ID              string  `json:"id,omitempty"`
+	Name            string  `json:"name"`
+	Provider        string  `json:"provider"`
+	BaseURL         string  `json:"base_url"`
+	APIKey          string  `json:"api_key"`
+	ProxyURL        *string `json:"proxy_url,omitempty"`
+	Model           string  `json:"model"`
+	MaxTokens       int     `json:"max_tokens"`
+	ThinkingEnabled *bool   `json:"thinking_enabled,omitempty"`
+	ReasoningEffort string  `json:"reasoning_effort,omitempty"`
+	Enabled         *bool   `json:"enabled,omitempty"`
+	Priority        int     `json:"priority,omitempty"`
 }
 
 type apiLLMTestResult struct {
@@ -59,6 +62,7 @@ func toAPILLMConfig(cfg agent.LLMConfig) apiLLMConfig {
 		Provider:        norm.Provider,
 		BaseURL:         norm.BaseURL,
 		MaskedKey:       norm.MaskedKey(),
+		ProxyURL:        norm.ProxyURL,
 		Model:           norm.Model,
 		MaxTokens:       norm.MaxTokens,
 		ThinkingEnabled: norm.ThinkingEnabled,
@@ -111,11 +115,16 @@ func (s *Server) handleUpdateLLMConfig(w http.ResponseWriter, r *http.Request) {
 	if apiKey == "" {
 		apiKey = existing.APIKey
 	}
+	proxyURL := existing.ProxyURL
+	if in.ProxyURL != nil {
+		proxyURL = strings.TrimSpace(*in.ProxyURL)
+	}
 
 	updated := agent.LLMConfig{
 		Provider:        provider,
 		BaseURL:         baseURL,
 		APIKey:          apiKey,
+		ProxyURL:        proxyURL,
 		Model:           model,
 		MaxTokens:       maxTokens,
 		ThinkingEnabled: thinkingEnabled,
@@ -145,10 +154,15 @@ func (s *Server) handleTestLLMConfig(w http.ResponseWriter, r *http.Request) {
 		if in.ThinkingEnabled != nil {
 			thinkingEnabled = *in.ThinkingEnabled
 		}
+		proxyURL := existing.ProxyURL
+		if in.ProxyURL != nil {
+			proxyURL = strings.TrimSpace(*in.ProxyURL)
+		}
 		merged := agent.LLMConfig{
 			Provider:        nonEmptyStr(in.Provider, existing.Provider),
 			BaseURL:         nonEmptyStr(in.BaseURL, existing.BaseURL),
 			APIKey:          nonEmptyStr(in.APIKey, existing.APIKey),
+			ProxyURL:        proxyURL,
 			Model:           nonEmptyStr(in.Model, existing.Model),
 			MaxTokens:       in.MaxTokens,
 			ThinkingEnabled: thinkingEnabled,
@@ -157,7 +171,7 @@ func (s *Server) handleTestLLMConfig(w http.ResponseWriter, r *http.Request) {
 		testedModel = merged.Model
 		settings := s.engine.GetSettings()
 		var client agent.LLMClient
-		client, err = agent.NewLLMClientWithProxy(merged, settings.GlobalProxyURL, settings.NoProxy)
+		client, err = agent.NewLLMClientWithProxy(merged, merged.ProxyURL, settings.NoProxy)
 		if err == nil {
 			err = client.TestConnection(r.Context())
 		}
@@ -224,12 +238,18 @@ func (s *Server) handleCreateLLMProfile(w http.ResponseWriter, r *http.Request) 
 		thinking = *in.ThinkingEnabled
 	}
 
+	proxyURL := ""
+	if in.ProxyURL != nil {
+		proxyURL = strings.TrimSpace(*in.ProxyURL)
+	}
+
 	prof, err := s.engine.LLMPool().UpsertProfile(agent.LLMProfile{
 		ID:              strings.TrimSpace(in.ID),
 		Name:            strings.TrimSpace(in.Name),
 		Provider:        in.Provider,
 		BaseURL:         in.BaseURL,
 		APIKey:          in.APIKey,
+		ProxyURL:        proxyURL,
 		Model:           in.Model,
 		MaxTokens:       in.MaxTokens,
 		ThinkingEnabled: thinking,
@@ -272,12 +292,18 @@ func (s *Server) handleUpdateLLMProfile(w http.ResponseWriter, r *http.Request) 
 		effort = in.ReasoningEffort
 	}
 
+	proxyURL := existing.ProxyURL
+	if in.ProxyURL != nil {
+		proxyURL = strings.TrimSpace(*in.ProxyURL)
+	}
+
 	updated, err := pool.UpsertProfile(agent.LLMProfile{
 		ID:              id,
 		Name:            nonEmptyStr(in.Name, existing.Name),
 		Provider:        nonEmptyStr(in.Provider, existing.Provider),
 		BaseURL:         in.BaseURL,
 		APIKey:          in.APIKey, // Empty string preserves existing key inside UpsertProfile
+		ProxyURL:        proxyURL,
 		Model:           in.Model,
 		MaxTokens:       in.MaxTokens,
 		ThinkingEnabled: thinking,
@@ -347,10 +373,11 @@ func (s *Server) handleGetLLMUsage(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleListLLMModels(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Provider  string `json:"provider"`
-		BaseURL   string `json:"base_url"`
-		APIKey    string `json:"api_key"`
-		ProfileID string `json:"profile_id"`
+		Provider  string  `json:"provider"`
+		BaseURL   string  `json:"base_url"`
+		APIKey    string  `json:"api_key"`
+		ProfileID string  `json:"profile_id"`
+		ProxyURL  *string `json:"proxy_url,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
@@ -360,6 +387,10 @@ func (s *Server) handleListLLMModels(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSpace(in.Provider)
 	baseURL := strings.TrimSpace(in.BaseURL)
 	apiKey := strings.TrimSpace(in.APIKey)
+	proxyURL := ""
+	if in.ProxyURL != nil {
+		proxyURL = strings.TrimSpace(*in.ProxyURL)
+	}
 
 	if pid := strings.TrimSpace(in.ProfileID); pid != "" {
 		if prof, ok := s.engine.LLMPool().GetProfile(pid); ok {
@@ -372,6 +403,9 @@ func (s *Server) handleListLLMModels(w http.ResponseWriter, r *http.Request) {
 			if baseURL == "" {
 				baseURL = prof.BaseURL
 			}
+			if in.ProxyURL == nil {
+				proxyURL = prof.ProxyURL
+			}
 		}
 	}
 
@@ -379,6 +413,7 @@ func (s *Server) handleListLLMModels(w http.ResponseWriter, r *http.Request) {
 		Provider: provider,
 		BaseURL:  baseURL,
 		APIKey:   apiKey,
+		ProxyURL: proxyURL,
 	}.Normalize()
 
 	if cfg.APIKey == "" {
@@ -387,7 +422,7 @@ func (s *Server) handleListLLMModels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	settings := s.engine.GetSettings()
-	models, err := agent.ListProviderModels(r.Context(), cfg, settings.GlobalProxyURL, settings.NoProxy)
+	models, err := agent.ListProviderModels(r.Context(), cfg, cfg.ProxyURL, settings.NoProxy)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

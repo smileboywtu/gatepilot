@@ -40,23 +40,22 @@ const baseRuntimeSettings = ref({
   wrapup_grace_seconds: 15,
 })
 
-// 代理配置
-const globalProxyUrl = ref('')
+// 流量代理配置（专用于目标探测请求）
 const requestProxyUrl = ref('')
-const searchProxyUrl = ref('')
 const noProxy = ref('127.0.0.1,localhost')
 
-type ProxyFieldKey = 'global' | 'request' | 'search'
+type ProxyFieldKey = 'request' | 'search'
 const testingProxyKey = ref<ProxyFieldKey | null>(null)
 const proxyTestResults = ref<Partial<Record<ProxyFieldKey, ProxyTestResult>>>({})
 
-// 网络搜索配置
+// 网络搜索配置（含独立搜索代理）
 const searchEnabled = ref(false)
 const searchProvider = ref<WebSearchProvider>('duckduckgo')
 const searchApiKey = ref('')
 const searchMaskedKey = ref('')
 const searchBaseUrl = ref('')
 const searchMaxResults = ref(5)
+const searchProxyUrl = ref('')
 
 // 测试搜索状态
 const testQuery = ref('OWASP registration rate limit bypass')
@@ -78,32 +77,18 @@ const SEARCH_PROVIDERS: Array<{
     baseUrlPlaceholder: '可选：留空使用官方默认地址',
   },
   {
-    value: 'tavily',
-    label: 'Tavily',
-    desc: '专为 AI Agent 优化的搜索 API',
+    value: 'serpapi',
+    label: 'SerpAPI',
+    desc: 'Google / 多引擎结构化搜索 API',
     needsKey: true,
-    baseUrlPlaceholder: '默认：https://api.tavily.com/search',
+    baseUrlPlaceholder: '默认：https://serpapi.com/search.json',
   },
   {
-    value: 'serper',
-    label: 'Serper',
-    desc: 'Google 搜索结果 API',
+    value: 'deepseek',
+    label: 'DeepSeek',
+    desc: 'DeepSeek 联网/搜索中转',
     needsKey: true,
-    baseUrlPlaceholder: '默认：https://google.serper.dev/search',
-  },
-  {
-    value: 'brave',
-    label: 'Brave',
-    desc: 'Brave Search API',
-    needsKey: true,
-    baseUrlPlaceholder: '默认：https://api.search.brave.com/res/v1/web/search',
-  },
-  {
-    value: 'searxng',
-    label: 'SearXNG',
-    desc: '自建开源聚合搜索实例',
-    needsKey: false,
-    baseUrlPlaceholder: '必填：如 http://127.0.0.1:8888',
+    baseUrlPlaceholder: '默认：https://api.deepseek.com/v1',
   },
 ]
 
@@ -121,17 +106,18 @@ async function loadSettings() {
       default_timeout_minutes: data.default_timeout_minutes ?? 30,
       wrapup_grace_seconds: data.wrapup_grace_seconds ?? 15,
     }
-    globalProxyUrl.value = data.global_proxy_url || ''
     requestProxyUrl.value = data.request_proxy_url || ''
-    searchProxyUrl.value = data.search_proxy_url || data.web_search?.search_proxy_url || ''
     noProxy.value = data.no_proxy ?? '127.0.0.1,localhost'
 
     searchEnabled.value = Boolean(data.web_search?.enabled)
-    searchProvider.value = data.web_search?.provider || 'duckduckgo'
+    const provider = data.web_search?.provider
+    searchProvider.value =
+      provider === 'serpapi' || provider === 'deepseek' ? provider : 'duckduckgo'
     searchApiKey.value = ''
     searchMaskedKey.value = data.web_search?.masked_key || ''
     searchBaseUrl.value = data.web_search?.base_url || ''
     searchMaxResults.value = data.web_search?.max_results || 5
+    searchProxyUrl.value = data.web_search?.search_proxy_url || ''
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '加载系统设置失败'
   } finally {
@@ -146,9 +132,7 @@ async function handleSaveSettings() {
   try {
     const payload: SystemSettings = {
       ...baseRuntimeSettings.value,
-      global_proxy_url: globalProxyUrl.value.trim(),
       request_proxy_url: requestProxyUrl.value.trim(),
-      search_proxy_url: searchProxyUrl.value.trim(),
       no_proxy: noProxy.value.trim() || '127.0.0.1,localhost',
       web_search: {
         enabled: searchEnabled.value,
@@ -164,7 +148,7 @@ async function handleSaveSettings() {
     if (saved.web_search?.masked_key !== undefined) {
       searchMaskedKey.value = saved.web_search.masked_key
     }
-    feedbackMsg.value = '系统设置（代理与网络搜索配置）已保存生效'
+    feedbackMsg.value = '系统设置（流量代理与网络搜索配置）已保存生效'
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '保存系统设置失败'
   } finally {
@@ -173,12 +157,7 @@ async function handleSaveSettings() {
 }
 
 async function handleTestProxy(key: ProxyFieldKey) {
-  const url =
-    key === 'global'
-      ? globalProxyUrl.value.trim()
-      : key === 'request'
-        ? requestProxyUrl.value.trim()
-        : (searchProxyUrl.value.trim() || globalProxyUrl.value.trim())
+  const url = key === 'request' ? requestProxyUrl.value.trim() : searchProxyUrl.value.trim()
 
   if (!url) {
     proxyTestResults.value = {
@@ -234,7 +213,7 @@ onMounted(() => {
       <div>
         <h1 class="text-xl font-semibold text-slate-100">系统设置</h1>
         <p class="mt-0.5 text-xs text-slate-400">
-          集中管理出站代理分流（全局 / 目标探测 / 网络搜索）与 Worker 自主网络搜索能力
+          独立管理目标探测流量代理与 Worker 自主网络搜索能力；LLM 代理请在「LLM 配置」中按模型单独设置
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -263,67 +242,24 @@ onMounted(() => {
     </div>
 
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      <!-- 卡片 1：代理配置 -->
+      <!-- 卡片 1：流量代理（目标探测请求） -->
       <Card class="space-y-5 lg:col-span-6">
         <div class="flex items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
           <div class="flex items-center gap-2">
             <Globe class="h-4 w-4 text-cyan-400" />
             <div>
-              <h2 class="text-sm font-semibold text-slate-100">代理配置（Proxy）</h2>
-              <p class="text-[11px] text-slate-400">支持 http://、https://、socks5://，按流量用途独立分流</p>
+              <h2 class="text-sm font-semibold text-slate-100">流量代理（目标探测请求）</h2>
+              <p class="text-[11px] text-slate-400">仅作用于 Worker 发起的目标探测与复测 HTTP 请求，与 LLM / 搜索代理完全隔离</p>
             </div>
           </div>
-          <Badge variant="slate" class="font-mono-code text-[10px]">多路代理</Badge>
+          <Badge variant="slate" class="font-mono-code text-[10px]">目标流量</Badge>
         </div>
 
-        <!-- 全局默认代理 -->
+        <!-- 流量代理地址 -->
         <div class="space-y-1.5">
           <label class="flex items-center justify-between text-xs font-medium text-slate-200">
-            <span>全局默认代理（Global Proxy）</span>
-            <span class="text-[11px] font-normal text-slate-400">用于 LLM API 与 MCP 远端连接</span>
-          </label>
-          <div class="flex items-center gap-2">
-            <Input
-              v-model="globalProxyUrl"
-              placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
-              class="flex-1 font-mono-code text-xs"
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              class="shrink-0"
-              :disabled="testingProxyKey === 'global'"
-              @click="handleTestProxy('global')"
-            >
-              <Play class="h-3 w-3" />
-              <span>{{ testingProxyKey === 'global' ? '测试中...' : '测试连通' }}</span>
-            </Button>
-          </div>
-          <div
-            v-if="proxyTestResults.global"
-            class="flex items-center gap-1.5 text-[11px]"
-            :class="proxyTestResults.global.ok ? 'text-emerald-400' : 'text-red-400'"
-          >
-            <CheckCircle2 v-if="proxyTestResults.global.ok" class="h-3.5 w-3.5 shrink-0" />
-            <XCircle v-else class="h-3.5 w-3.5 shrink-0" />
-            <span>
-              {{
-                proxyTestResults.global.message ||
-                proxyTestResults.global.error ||
-                (proxyTestResults.global.ok ? '代理连通正常' : '代理连接失败')
-              }}
-              <template v-if="proxyTestResults.global.latency_ms">
-                ({{ proxyTestResults.global.latency_ms }}ms)
-              </template>
-            </span>
-          </div>
-        </div>
-
-        <!-- 网络请求代理 -->
-        <div class="space-y-1.5 border-t border-[#1E293B] pt-4">
-          <label class="flex items-center justify-between text-xs font-medium text-slate-200">
-            <span>网络请求代理（Request Proxy）</span>
-            <span class="text-[11px] font-normal text-cyan-400">专用于 Worker 目标探测（留空直连）</span>
+            <span>探测代理地址（Request Proxy）</span>
+            <span class="text-[11px] font-normal text-cyan-400">留空直连，支持 http://、https://、socks5://</span>
           </label>
           <div class="flex items-center gap-2">
             <Input
@@ -357,49 +293,6 @@ onMounted(() => {
               }}
               <template v-if="proxyTestResults.request.latency_ms">
                 ({{ proxyTestResults.request.latency_ms }}ms)
-              </template>
-            </span>
-          </div>
-        </div>
-
-        <!-- 网络搜索代理 -->
-        <div class="space-y-1.5 border-t border-[#1E293B] pt-4">
-          <label class="flex items-center justify-between text-xs font-medium text-slate-200">
-            <span>网络搜索代理（Search Proxy）</span>
-            <span class="text-[11px] font-normal text-slate-400">专用于 web_search，留空回退全局代理</span>
-          </label>
-          <div class="flex items-center gap-2">
-            <Input
-              v-model="searchProxyUrl"
-              placeholder="留空则自动回退至上方全局默认代理"
-              class="flex-1 font-mono-code text-xs"
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              class="shrink-0"
-              :disabled="testingProxyKey === 'search'"
-              @click="handleTestProxy('search')"
-            >
-              <Play class="h-3 w-3" />
-              <span>{{ testingProxyKey === 'search' ? '测试中...' : '测试连通' }}</span>
-            </Button>
-          </div>
-          <div
-            v-if="proxyTestResults.search"
-            class="flex items-center gap-1.5 text-[11px]"
-            :class="proxyTestResults.search.ok ? 'text-emerald-400' : 'text-red-400'"
-          >
-            <CheckCircle2 v-if="proxyTestResults.search.ok" class="h-3.5 w-3.5 shrink-0" />
-            <XCircle v-else class="h-3.5 w-3.5 shrink-0" />
-            <span>
-              {{
-                proxyTestResults.search.message ||
-                proxyTestResults.search.error ||
-                (proxyTestResults.search.ok ? '代理连通正常' : '代理连接失败')
-              }}
-              <template v-if="proxyTestResults.search.latency_ms">
-                ({{ proxyTestResults.search.latency_ms }}ms)
               </template>
             </span>
           </div>
@@ -464,7 +357,7 @@ onMounted(() => {
         <!-- 搜索引擎选择 -->
         <div class="space-y-2">
           <label class="block text-xs font-medium text-slate-200">搜索引擎</label>
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <button
               v-for="item in SEARCH_PROVIDERS"
               :key="item.value"
@@ -519,6 +412,49 @@ onMounted(() => {
               class="font-mono-code"
               @update:model-value="(v) => (searchMaxResults = Math.min(20, Math.max(1, Number(v) || 5)))"
             />
+          </div>
+        </div>
+
+        <!-- 搜索代理（专用于网络搜索） -->
+        <div class="space-y-1.5 border-t border-[#1E293B] pt-4">
+          <label class="flex items-center justify-between text-xs font-medium text-slate-200">
+            <span>搜索代理（可选，专用于网络搜索）</span>
+            <span class="text-[11px] font-normal text-slate-400">留空直连，不与流量代理混用</span>
+          </label>
+          <div class="flex items-center gap-2">
+            <Input
+              v-model="searchProxyUrl"
+              placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+              class="flex-1 font-mono-code text-xs"
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              class="shrink-0"
+              :disabled="testingProxyKey === 'search'"
+              @click="handleTestProxy('search')"
+            >
+              <Play class="h-3 w-3" />
+              <span>{{ testingProxyKey === 'search' ? '测试中...' : '测试代理' }}</span>
+            </Button>
+          </div>
+          <div
+            v-if="proxyTestResults.search"
+            class="flex items-center gap-1.5 text-[11px]"
+            :class="proxyTestResults.search.ok ? 'text-emerald-400' : 'text-red-400'"
+          >
+            <CheckCircle2 v-if="proxyTestResults.search.ok" class="h-3.5 w-3.5 shrink-0" />
+            <XCircle v-else class="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {{
+                proxyTestResults.search.message ||
+                proxyTestResults.search.error ||
+                (proxyTestResults.search.ok ? '代理连通正常' : '代理连接失败')
+              }}
+              <template v-if="proxyTestResults.search.latency_ms">
+                ({{ proxyTestResults.search.latency_ms }}ms)
+              </template>
+            </span>
           </div>
         </div>
 

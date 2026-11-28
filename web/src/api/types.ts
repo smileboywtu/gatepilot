@@ -347,6 +347,7 @@ export interface LLMConfig {
   base_url: string
   api_key?: string
   masked_key?: string
+  proxy_url?: string
   model: string
   max_tokens: number
   configured: boolean
@@ -359,6 +360,7 @@ export interface LLMProfile {
   base_url: string
   api_key?: string
   masked_key?: string
+  proxy_url?: string
   model: string
   max_tokens: number
   thinking_enabled: boolean
@@ -394,6 +396,7 @@ export interface FetchLLMModelsInput {
   base_url: string
   api_key?: string
   profile_id?: string
+  proxy_url?: string
 }
 
 export interface FetchLLMModelsResponse {
@@ -407,7 +410,7 @@ export interface LLMTestResult {
   latency_ms?: number
 }
 
-export type WebSearchProvider = 'duckduckgo' | 'tavily' | 'serper' | 'brave' | 'searxng'
+export type WebSearchProvider = 'duckduckgo' | 'serpapi' | 'deepseek'
 
 export interface WebSearchConfig {
   enabled: boolean
@@ -445,9 +448,7 @@ export interface SystemSettings {
   default_worker_concurrency: number
   default_timeout_minutes: number
   wrapup_grace_seconds: number
-  global_proxy_url?: string
   request_proxy_url?: string
-  search_proxy_url?: string
   no_proxy?: string
   web_search?: WebSearchConfig
 }

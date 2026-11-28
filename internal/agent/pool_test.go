@@ -332,3 +332,91 @@ func TestAgentToolAndSkillRegistries(t *testing.T) {
 		t.Fatalf("DeleteSkill custom failed: %v", err)
 	}
 }
+
+func TestLLMProfilePerProfileProxyRouting(t *testing.T) {
+	var proxyHits int
+	var mu sync.Mutex
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		proxyHits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "via-profile-proxy"}}],
+			"usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18}
+		}`))
+	}))
+	defer proxySrv.Close()
+
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "via-direct"}}],
+			"usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}
+		}`))
+	}))
+	defer directSrv.Close()
+
+	pool := NewLLMPool()
+	pool.SetNoProxy("localhost")
+
+	_, err := pool.UpsertProfile(LLMProfile{
+		ID:       "proxied-llm",
+		Name:     "Proxied LLM",
+		Provider: ProviderOpenAI,
+		BaseURL:  "http://remote-llm.example.test/v1",
+		APIKey:   "sk-proxied-1234567890",
+		ProxyURL: proxySrv.URL,
+		Model:    "gpt-4o",
+		Enabled:  true,
+		Priority: 1,
+	})
+	if err != nil {
+		t.Fatalf("upsert proxied-llm: %v", err)
+	}
+	_, err = pool.UpsertProfile(LLMProfile{
+		ID:       "direct-llm",
+		Name:     "Direct LLM",
+		Provider: ProviderOpenAI,
+		BaseURL:  directSrv.URL,
+		APIKey:   "sk-direct-1234567890",
+		Model:    "gpt-4o-mini",
+		Enabled:  true,
+		Priority: 2,
+	})
+	if err != nil {
+		t.Fatalf("upsert direct-llm: %v", err)
+	}
+
+	// TestProfile uses the profile's own ProxyURL
+	if err := pool.TestProfile(context.Background(), "proxied-llm"); err != nil {
+		t.Fatalf("TestProfile proxied-llm failed: %v", err)
+	}
+	// ChatForRole targeting proxied-llm also routes through its own ProxyURL
+	resp, used, err := pool.ChatForRole(context.Background(), RolePlanner, nil, "proxied-llm", ChatRequest{
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("ChatForRole proxied-llm failed: %v", err)
+	}
+	if resp.Content != "via-profile-proxy" || used.ID != "proxied-llm" {
+		t.Fatalf("unexpected proxied response: content=%q used=%q", resp.Content, used.ID)
+	}
+	mu.Lock()
+	hits := proxyHits
+	mu.Unlock()
+	if hits != 2 {
+		t.Fatalf("expected 2 proxy hits (TestProfile + ChatForRole), got %d", hits)
+	}
+
+	// ChatForRole targeting direct-llm connects directly without using proxied-llm's proxy
+	resp2, used2, err := pool.ChatForRole(context.Background(), RoleWorker, nil, "direct-llm", ChatRequest{
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("ChatForRole direct-llm failed: %v", err)
+	}
+	if resp2.Content != "via-direct" || used2.ID != "direct-llm" {
+		t.Fatalf("unexpected direct response: content=%q used=%q", resp2.Content, used2.ID)
+	}
+}
