@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 128" fill="none">
+  <defs>
+    <linearGradient id="gpw-grad" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="gpw-bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+  </defs>
+  <!-- Icon -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#gpw-bg)" stroke="#1E293B" stroke-width="2"/>
+  <path d="M34 94V54C34 37.4315 47.4315 24 64 24C80.5685 24 94 37.4315 94 54V94" stroke="url(#gpw-grad)" stroke-width="9" stroke-linecap="round"/>
+  <path d="M49 94V57C49 48.7157 55.7157 42 64 42C72.2843 42 79 48.7157 79 57V71" stroke="#94A3B8" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round"/>
+  <path d="M64 56L84 88L64 80L44 88L64 56Z" fill="url(#gpw-grad)"/>
+  <circle cx="64" cy="40" r="4" fill="#34D399"/>
+  <!-- Wordmark -->
+  <text x="152" y="68" fill="#0F172A" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="48" font-weight="800" letter-spacing="-1.5">Gate<tspan fill="#059669">Pilot</tspan></text>
+  <text x="154" y="98" fill="#64748B" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="500" letter-spacing="0.4">AI-Driven Registration Defense Assessment</text>
+</svg>

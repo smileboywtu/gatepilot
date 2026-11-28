@@ -1,0 +1,25 @@
+# OS & IDE
+.DS_Store
+.idea/
+.vscode/
+
+# Env & secrets
+.env
+.env.local
+*.local.json
+
+# Go
+/bin/
+/dist/
+*.exe
+*.out
+coverage.txt
+
+# Node / Web
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Runtime / Docker data
+data/
+logs/
