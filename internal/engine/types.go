@@ -64,17 +64,45 @@ const (
 	EventHumanHint        = "human_hint"
 	EventTaskStatus       = "task_status"
 	EventBroadcast        = "broadcast"
+	EventApprovalRequired = "approval_required"
+	EventApprovalDecided  = "approval_decided"
+	EventMainAgentChat    = "mainagent_chat"
 )
 
 // TriggerEvent kinds for the Planner's dual wake-up scheduler (event-driven debounce + periodic ticker).
 const (
-	TriggerInit          = "init"
-	TriggerIntentDone    = "intent_done"
-	TriggerFinding       = "finding"
-	TriggerAsset         = "asset"
-	TriggerHumanHint     = "human_hint"
-	TriggerPeriodicCheck = "periodic_check"
+	TriggerInit              = "init"
+	TriggerIntentDone        = "intent_done"
+	TriggerFinding           = "finding"
+	TriggerAsset             = "asset"
+	TriggerHumanHint         = "human_hint"
+	TriggerPeriodicCheck     = "periodic_check"
+	TriggerGoalAdded         = "goal_added"
+	TriggerGoalEdited        = "goal_edited"
+	TriggerGoalDeleted       = "goal_deleted"
+	TriggerConstraintChanged = "constraint_changed"
 )
+
+// InterceptMode controls how high-risk Worker tool calls are gated.
+type InterceptMode string
+
+const (
+	InterceptModeOff     InterceptMode = "off"
+	InterceptModeManual  InterceptMode = "manual"
+	InterceptModeCustody InterceptMode = "custody"
+)
+
+// NormalizeInterceptMode returns a valid InterceptMode, defaulting to "off".
+func NormalizeInterceptMode(raw string) InterceptMode {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(InterceptModeManual):
+		return InterceptModeManual
+	case string(InterceptModeCustody):
+		return InterceptModeCustody
+	default:
+		return InterceptModeOff
+	}
+}
 
 // TriggerEvent describes why the Planner was woken up for a planning round.
 type TriggerEvent struct {
@@ -281,6 +309,8 @@ type Task struct {
 	ProjectID         string               `json:"project_id"`
 	Company           string               `json:"company,omitempty"`
 	TargetURL         string               `json:"target_url"`
+	PrimaryObjective  string               `json:"primary_objective,omitempty"`
+	InterceptMode     InterceptMode        `json:"intercept_mode,omitempty"`
 	TemplateIDs       []string             `json:"template_ids"`
 	Note              string               `json:"note,omitempty"`
 	Status            TaskStatus           `json:"status"`
@@ -319,6 +349,8 @@ type CreateTaskRequest struct {
 	ProjectID         string               `json:"project_id,omitempty"`
 	Company           string               `json:"company,omitempty"`
 	TargetURL         string               `json:"target_url"`
+	PrimaryObjective  string               `json:"primary_objective,omitempty"`
+	InterceptMode     InterceptMode        `json:"intercept_mode,omitempty"`
 	TemplateIDs       []string             `json:"template_ids,omitempty"`
 	PresetID          string               `json:"preset_id,omitempty"`
 	Note              string               `json:"note,omitempty"`
@@ -342,6 +374,34 @@ type CreateTaskRequest struct {
 	WrapupGraceOverride     time.Duration `json:"-"`
 	PlannerDebounceOverride time.Duration `json:"-"`
 	PlannerIntervalOverride time.Duration `json:"-"`
+}
+
+// ChatMessage represents a single turn in the interactive MainAgent command conversation.
+type ChatMessage struct {
+	ID           string    `json:"id"`
+	TaskID       string    `json:"task_id"`
+	Role         string    `json:"role"` // "user" | "assistant"
+	Content      string    `json:"content"`
+	ActionsTaken []string  `json:"actions_taken,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// ApprovalRecord tracks a high-risk Worker tool call intercepted by manual approval or Agent Custody.
+type ApprovalRecord struct {
+	ID           string     `json:"id"`
+	TaskID       string     `json:"task_id"`
+	IntentID     string     `json:"intent_id,omitempty"`
+	Worker       string     `json:"worker,omitempty"`
+	ToolName     string     `json:"tool_name"`
+	Arguments    string     `json:"arguments"`
+	RiskReason   string     `json:"risk_reason"`
+	RuleKey      string     `json:"rule_key"`
+	Mode         string     `json:"mode"`   // "manual" | "custody"
+	Status       string     `json:"status"` // "pending" | "approved" | "rejected" | "auto_approved" | "auto_rejected"
+	DecisionBy   string     `json:"decision_by,omitempty"`
+	DecisionNote string     `json:"decision_note,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	DecidedAt    *time.Time `json:"decided_at,omitempty"`
 }
 
 // SideQAItem represents a read-only side-channel Q&A record for an autonomous exploration task.

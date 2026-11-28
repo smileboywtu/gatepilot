@@ -608,9 +608,9 @@ func TestDomainToolsSetGoalsAndSetConstraintsLive(t *testing.T) {
 		t.Fatalf("expected task completed, got status=%s err=%s", snap.Status, snap.Error)
 	}
 
-	// Verify dynamic goal was added to Task.Goals and Exploration Graph.
-	if len(snap.Goals) != 2 {
-		t.Fatalf("expected 2 goals (1 initial + 1 dynamic), got %d: %+v", len(snap.Goals), snap.Goals)
+	// Verify dynamic goal was added to Task.Goals and Exploration Graph (1 primary + 1 initial template + 1 dynamic).
+	if len(snap.Goals) != 3 {
+		t.Fatalf("expected 3 goals (1 primary + 1 initial + 1 dynamic), got %d: %+v", len(snap.Goals), snap.Goals)
 	}
 	tg, _ := mgr.GetTaskGraph(task.ID)
 	goalNodes := 0
@@ -619,8 +619,8 @@ func TestDomainToolsSetGoalsAndSetConstraintsLive(t *testing.T) {
 			goalNodes++
 		}
 	}
-	if goalNodes != 2 {
-		t.Fatalf("expected 2 goal nodes in Exploration Graph, got %d", goalNodes)
+	if goalNodes != 3 {
+		t.Fatalf("expected 3 goal nodes in Exploration Graph, got %d", goalNodes)
 	}
 
 	// Verify dynamic constraints were injected into BOTH Worker prompt and subsequent Planner digest.

@@ -26,14 +26,21 @@ type TemplatePreset struct {
 	TemplateIDs []string `json:"template_ids"`
 }
 
+// DefaultPrimaryObjective is the overarching red-team breach mission when the user does not specify a custom primary_objective.
+const DefaultPrimaryObjective = "在授权范围与安全预算内，寻找至少一条可复现的注册防线突破路径（绕过频控/设备/验证码/邮箱校验），并定位全站最薄弱入口（木桶短板）"
+
 // GoalSpec is an instantiated exploration goal derived from a TestTemplate and a target URL.
 type GoalSpec struct {
-	ID          string `json:"id"`
-	TemplateID  string `json:"template_id"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Methodology string `json:"methodology"`
-	Priority    string `json:"priority"`
+	ID           string `json:"id"`
+	TemplateID   string `json:"template_id,omitempty"`
+	Title        string `json:"title"`
+	Description  string `json:"description"`
+	Methodology  string `json:"methodology,omitempty"`
+	Priority     string `json:"priority"`
+	IsPrimary    bool   `json:"is_primary,omitempty"`
+	ParentGoalID string `json:"parent_goal_id,omitempty"`
+	Category     string `json:"category,omitempty"`
+	Status       string `json:"status,omitempty"` // "pending" | "proven" | "cancelled"
 }
 
 // Constraint captures a safety or operational guardrail enforced during autonomous exploration.

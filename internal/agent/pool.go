@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	RolePlanner  = "planner"
-	RoleWorker   = "worker"
-	RoleRetester = "retester"
+	RoleMainAgent = "mainagent"
+	RoleGoals     = "goals"
+	RolePlanner   = "planner"
+	RoleWorker    = "worker"
+	RoleRetester  = "retester"
 
 	DefaultProfileCooldown = 60 * time.Second
 )

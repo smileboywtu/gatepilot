@@ -179,8 +179,8 @@ func TestUpgradeRESTEndpointsProfilesSettingsCatalogAndAssets(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&agentsResp)
 	_ = resp.Body.Close()
-	if len(agentsResp.Agents) != 3 {
-		t.Fatalf("expected 3 agents, got %d", len(agentsResp.Agents))
+	if len(agentsResp.Agents) != 5 {
+		t.Fatalf("expected 5 agents, got %d", len(agentsResp.Agents))
 	}
 
 	// 10. GET/PUT /api/v1/tools
@@ -193,8 +193,8 @@ func TestUpgradeRESTEndpointsProfilesSettingsCatalogAndAssets(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&toolsResp)
 	_ = resp.Body.Close()
-	if len(toolsResp.Tools) != 28 {
-		t.Fatalf("expected 28 tools (9 worker + 8 planner + 11 shared domain), got %d", len(toolsResp.Tools))
+	if len(toolsResp.Tools) != 32 {
+		t.Fatalf("expected 32 tools (9 worker + 8 planner + 4 mainagent + 11 shared domain), got %d", len(toolsResp.Tools))
 	}
 
 	toggleToolReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/tools/mail_allocate", strings.NewReader(`{"enabled":false}`))

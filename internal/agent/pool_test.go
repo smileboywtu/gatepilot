@@ -296,13 +296,13 @@ func TestLLMPoolRoleOverrideFailoverAndUsage(t *testing.T) {
 
 func TestAgentToolAndSkillRegistries(t *testing.T) {
 	agents := NewAgentRegistry()
-	if len(agents.ListAgents()) != 3 {
-		t.Fatalf("expected 3 built-in agents, got %d", len(agents.ListAgents()))
+	if len(agents.ListAgents()) != 5 {
+		t.Fatalf("expected 5 built-in agents, got %d", len(agents.ListAgents()))
 	}
 
 	tools := NewToolRegistry()
-	if len(tools.ListTools()) != 28 {
-		t.Fatalf("expected 28 built-in tools (9 worker + 8 planner + 11 shared domain), got %d", len(tools.ListTools()))
+	if len(tools.ListTools()) != 32 {
+		t.Fatalf("expected 32 built-in tools (9 worker + 8 planner + 4 mainagent + 11 shared domain), got %d", len(tools.ListTools()))
 	}
 	tools.SetToolEnabled("mail_allocate", false)
 	tb := NewToolBox(ToolBoxConfig{ToolRegistry: tools})

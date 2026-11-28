@@ -926,6 +926,13 @@ func (r *TaskRunner) applySetGoals(rawArgs string) string {
 
 	r.mu.Lock()
 	taskID := r.task.ID
+	primaryID := ""
+	for _, existing := range r.task.Goals {
+		if existing.IsPrimary {
+			primaryID = existing.ID
+			break
+		}
+	}
 	for _, g := range args.Goals {
 		text := strings.TrimSpace(g.Text)
 		if text == "" {
@@ -947,27 +954,44 @@ func (r *TaskRunner) applySetGoals(rawArgs string) string {
 		}
 		goalID := newID("goal")
 		r.task.Goals = append(r.task.Goals, agent.GoalSpec{
-			ID:          goalID,
-			TemplateID:  cat,
-			Title:       title,
-			Description: text,
-			Priority:    "high",
+			ID:           goalID,
+			TemplateID:   cat,
+			Title:        title,
+			Description:  text,
+			Priority:     "high",
+			IsPrimary:    false,
+			ParentGoalID: primaryID,
+			Category:     cat,
+			Status:       "pending",
 		})
 		r.goalProven[goalID] = false
+		meta := map[string]any{
+			"category":   cat,
+			"dynamic":    true,
+			"priority":   "high",
+			"is_primary": false,
+		}
+		if primaryID != "" {
+			meta["parent_goal_id"] = primaryID
+		}
 		r.nodes = append(r.nodes, ExplorationNode{
-			ID:       goalID,
-			TaskID:   taskID,
-			NodeType: NodeTypeGoal,
-			Label:    title,
-			Summary:  text,
-			Status:   "pending",
-			Metadata: map[string]any{
-				"category": cat,
-				"dynamic":  true,
-				"priority": "high",
-			},
+			ID:        goalID,
+			TaskID:    taskID,
+			NodeType:  NodeTypeGoal,
+			Label:     title,
+			Summary:   text,
+			Status:    "pending",
+			Metadata:  meta,
 			CreatedAt: now,
 		})
+		if primaryID != "" {
+			r.edges = append(r.edges, ExplorationEdge{
+				ID:       newID("edge"),
+				Source:   primaryID,
+				Target:   goalID,
+				Relation: EdgeSpawns,
+			})
+		}
 		addedIDs = append(addedIDs, goalID)
 	}
 	totalGoals := len(r.task.Goals)

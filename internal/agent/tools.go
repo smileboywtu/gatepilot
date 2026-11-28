@@ -79,30 +79,32 @@ type DomainToolHandler interface {
 
 // ToolBoxConfig configures a worker ToolBox.
 type ToolBoxConfig struct {
-	Guard         *guardrails.Guard
-	Store         db.Store
-	BaseTransport http.RoundTripper
-	Meta          recorder.Meta
-	MailChannel   mail.VerificationChannel
-	WebSearch     *WebSearcher
-	MCPManager    *mcp.Manager
-	Sink          GraphSink
-	HTTPTimeout   time.Duration
-	ToolRegistry  *ToolRegistry
-	AllowedTools  []string
+	Guard          *guardrails.Guard
+	Store          db.Store
+	BaseTransport  http.RoundTripper
+	Meta           recorder.Meta
+	MailChannel    mail.VerificationChannel
+	WebSearch      *WebSearcher
+	MCPManager     *mcp.Manager
+	Sink           GraphSink
+	HTTPTimeout    time.Duration
+	ToolRegistry   *ToolRegistry
+	AllowedTools   []string
+	PreExecuteHook func(ctx context.Context, intentID, toolName, rawArgs string) error
 }
 
 // ToolBox provides guarded HTTP, mail, web search, MCP, graph, and trace tools to autonomous worker agents.
 // ALL target-probing HTTP traffic is routed strictly through guardrails.Guard + recorder.Transport.
 type ToolBox struct {
-	httpClient   *http.Client
-	guard        *guardrails.Guard
-	mailChannel  mail.VerificationChannel
-	webSearcher  *WebSearcher
-	mcpManager   *mcp.Manager
-	sink         GraphSink
-	toolRegistry *ToolRegistry
-	allowedTools map[string]struct{}
+	httpClient     *http.Client
+	guard          *guardrails.Guard
+	mailChannel    mail.VerificationChannel
+	webSearcher    *WebSearcher
+	mcpManager     *mcp.Manager
+	sink           GraphSink
+	toolRegistry   *ToolRegistry
+	allowedTools   map[string]struct{}
+	preExecuteHook func(ctx context.Context, intentID, toolName, rawArgs string) error
 }
 
 type trafficCaptureKey struct{}
@@ -167,13 +169,14 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 			Transport: transport,
 			Timeout:   timeout,
 		},
-		guard:        cfg.Guard,
-		mailChannel:  cfg.MailChannel,
-		webSearcher:  cfg.WebSearch,
-		mcpManager:   cfg.MCPManager,
-		sink:         cfg.Sink,
-		toolRegistry: cfg.ToolRegistry,
-		allowedTools: allowed,
+		guard:          cfg.Guard,
+		mailChannel:    cfg.MailChannel,
+		webSearcher:    cfg.WebSearch,
+		mcpManager:     cfg.MCPManager,
+		sink:           cfg.Sink,
+		toolRegistry:   cfg.ToolRegistry,
+		allowedTools:   allowed,
+		preExecuteHook: cfg.PreExecuteHook,
 	}
 }
 
@@ -470,11 +473,16 @@ func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs stri
 	if !tb.isToolEnabled(toolName) {
 		return "", fmt.Errorf("tool %s is disabled", toolName)
 	}
-	if tb.toolRegistry != nil {
-		tb.toolRegistry.IncrementCallCount(toolName)
-	}
 	if strings.TrimSpace(rawArgs) == "" {
 		rawArgs = "{}"
+	}
+	if tb.preExecuteHook != nil {
+		if err := tb.preExecuteHook(ctx, intentID, toolName, rawArgs); err != nil {
+			return "", err
+		}
+	}
+	if tb.toolRegistry != nil {
+		tb.toolRegistry.IncrementCallCount(toolName)
 	}
 	switch toolName {
 	case "fetch_page_and_js":

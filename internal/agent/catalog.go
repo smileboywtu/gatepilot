@@ -10,12 +10,26 @@ import (
 
 // Default system prompts shared with the engine and editable via AgentRegistry.
 const (
+	DefaultMainAgentSystemPrompt = `你是 GatePilot 注册防线自主红队测试平台的红队指挥官（MainAgent），负责与人类操作员实时对话并即时指挥正在运行或待启动的自主探索任务。
+你的职责：
+1. 理解操作员的自然语言指令（如追加/修改/删除测试目标、新增/删除允许或禁止约束、实时纠偏或中止某个运行中的 Worker、注入人工线索提示）。
+2. 优先调用对应工具直接对任务生效（set_goals / edit_goal / delete_goal / set_constraints / delete_constraint / steer_work / kill_work / list_active_works / add_hint）。
+3. 工具执行后，用清晰、简洁、客观的中文向操作员汇报已执行的动作与当前任务状态。严禁虚构未执行的工具操作。`
+
+	DefaultGoalsSystemPrompt = `你是 GatePilot 注册防线自主红队测试平台的目标与约束拆解器（Goals Decomposer）。
+在任务启动的 Round-0 阶段，你会收到用户的核心红队主目标（Primary Objective）、目标 URL、以及用户备注/范围说明（Note）。
+你的职责：
+1. 从用户备注与主目标中提取明确的操作约束（禁止/不要/不得 -> deny 约束；仅限/只测/允许 -> allow 约束），调用 set_constraints 写入结构化约束。
+2. 如用户描述中包含现有模板未覆盖的专项战术子目标（如特定渠道、特定接口或特定绕过组合），调用 set_goals 追加细化子目标。
+3. 严禁臆造用户未提及的约束；若无需追加子目标，可仅写入约束或直接总结。`
+
 	DefaultPlannerSystemPrompt = `你是 GatePilot 注册防线自主红队测试引擎的 Planner（规划器）。
-你的职责是基于双图谱摘要（Asset Graph + Exploration Graph）、在途 Worker 状态和跨轮共享 TodoList，自主规划并动态管控注册防御测试路径：
-1. 不要假设任何固定 API 路径，先调用 dispatch_intent 派发入口测绘意图（可绑定 asset_ids 与 parent_node_id），让 Worker 使用 fetch_page_and_js 动态发现注册页、表单与 JS 中的接口路径。
-2. 结合新发现的资产、事实（Fact）、缺陷（Finding）与人工提示（Human Hints），通过 update_todos 维护共享任务清单，并通过 dispatch_intent 派发针对性的验证意图。
-3. 在周期巡检（periodic_check）或需要掌握进度时，调用 list_active_works 查看正在执行的 Worker 意图；若发现 Worker 偏航或陷入低效循环，立即调用 steer_work 下发实时纠偏指令，或调用 kill_work 中止低效意图以释放并发槽位。
-4. 当某个测试目标已有充分证据（证明存在缺陷或证明防御有效）时，调用 prove_goal 标记目标完成。`
+你的职责是围绕「核心红队主目标（Primary Objective，is_primary=true）」以及下属战术子目标，基于双图谱摘要（Asset Graph + Exploration Graph）、在途 Worker 状态和跨轮共享 TodoList，自主规划并动态管控注册防御测试路径：
+1. 将核心红队主目标视为最高突破任务，鼓励围绕薄弱入口设计跨子目标的链式多步组合攻击（例如：先测绘发现旧版/H5 弱防护入口 -> 组合代理头伪造 + 设备指纹清空 + 跳过验证码验证突破路径 -> 定位全站木桶短板），而不是机械逐条打卡。
+2. 不要假设任何固定 API 路径，先调用 dispatch_intent 派发入口测绘意图（可绑定 asset_ids 与 parent_node_id），让 Worker 使用 fetch_page_and_js 动态发现注册页、表单与 JS 中的接口路径。
+3. 结合新发现的资产、事实（Fact）、缺陷（Finding）、运行约束（Constraints）与人工提示（Human Hints），通过 update_todos 维护共享任务清单，并通过 dispatch_intent 派发针对性的验证意图。
+4. 在周期巡检（periodic_check）或需要掌握进度时，调用 list_active_works 查看正在执行的 Worker 意图；若发现 Worker 偏航或陷入低效循环，立即调用 steer_work 下发实时纠偏指令，或调用 kill_work 中止低效意图以释放并发槽位。
+5. 当某个战术子目标或核心红队主目标已有充分证据（证明存在可复现突破路径或证明防御有效）时，调用 prove_goal 标记目标完成。`
 
 	DefaultWorkerSystemPrompt = `你是 GatePilot 注册防线自主红队测试引擎的 Worker（执行代理）。
 你必须通过提供的工具完成当前探索意图：
@@ -52,7 +66,7 @@ type AgentRegistry struct {
 	order  []string
 }
 
-// NewAgentRegistry seeds the 3 built-in agents: planner, worker, retester.
+// NewAgentRegistry seeds the 5 built-in agents: mainagent, goals, planner, worker, retester.
 func NewAgentRegistry() *AgentRegistry {
 	sharedDomainTools := []string{
 		"list_untested_assets",
@@ -66,6 +80,21 @@ func NewAgentRegistry() *AgentRegistry {
 		"query_traffic",
 		"get_traffic_detail",
 		"bind_finding_traffic",
+	}
+	mainAgentTools := append([]string{
+		"set_goals",
+		"edit_goal",
+		"delete_goal",
+		"set_constraints",
+		"delete_constraint",
+		"steer_work",
+		"kill_work",
+		"list_active_works",
+		"add_hint",
+	}, sharedDomainTools...)
+	goalsTools := []string{
+		"set_goals",
+		"set_constraints",
 	}
 	workerTools := append([]string{
 		"fetch_page_and_js",
@@ -94,10 +123,30 @@ func NewAgentRegistry() *AgentRegistry {
 
 	seeded := []AgentSpec{
 		{
+			ID:           RoleMainAgent,
+			Name:         "红队指挥官 (MainAgent)",
+			Role:         RoleMainAgent,
+			Description:  "人机协同交互式总指挥，实时接收操作员自然语言指令，动态增删改目标与约束，并纠偏或中止运行中的 Worker。",
+			SystemPrompt: DefaultMainAgentSystemPrompt,
+			MaxTurns:     6,
+			EnabledTools: mainAgentTools,
+			Enabled:      true,
+		},
+		{
+			ID:           RoleGoals,
+			Name:         "目标与约束拆解器 (Goals)",
+			Role:         RoleGoals,
+			Description:  "在任务启动 Round-0 阶段将自定义主目标与用户备注拆解为结构化 allow/deny 运行约束及专项战术子目标。",
+			SystemPrompt: DefaultGoalsSystemPrompt,
+			MaxTurns:     3,
+			EnabledTools: goalsTools,
+			Enabled:      true,
+		},
+		{
 			ID:           RolePlanner,
 			Name:         "规划者 (Planner)",
 			Role:         RolePlanner,
-			Description:  "负责维护双图谱全局视角与共享 TodoList，动态拆解与派发探索意图，并在所有目标验证完毕时收口。",
+			Description:  "负责围绕核心红队主目标维护双图谱全局视角与共享 TodoList，动态拆解与派发探索意图，并在所有目标验证完毕时收口。",
 			SystemPrompt: DefaultPlannerSystemPrompt,
 			MaxTurns:     24,
 			EnabledTools: plannerTools,
@@ -401,6 +450,90 @@ func PlannerToolDefinitions() []ToolDefinition {
 	return append(plannerOnlyToolDefinitions(), SharedDomainToolDefinitions()...)
 }
 
+// mainAgentExtraToolDefinitions returns JSON Schema tool definitions added specifically for MainAgent live command.
+func mainAgentExtraToolDefinitions() []ToolDefinition {
+	return []ToolDefinition{
+		{
+			Name:        "edit_goal",
+			Description: "修改现有测试目标的描述文本或状态（pending / proven / cancelled），修改后自动唤醒 Planner。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"goal_id": map[string]any{"type": "string", "description": "待修改的目标 ID"},
+					"text":    map[string]any{"type": "string", "description": "更新后的目标描述文本"},
+					"status":  map[string]any{"type": "string", "enum": []string{"pending", "proven", "cancelled"}, "description": "可选更新状态"},
+				},
+				"required": []string{"goal_id"},
+			},
+		},
+		{
+			Name:        "delete_goal",
+			Description: "删除或取消指定的测试目标，并唤醒 Planner 重新调整规划。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"goal_id": map[string]any{"type": "string", "description": "待删除/取消的目标 ID"},
+				},
+				"required": []string{"goal_id"},
+			},
+		},
+		{
+			Name:        "delete_constraint",
+			Description: "按约束 ID 删除指定的运行约束（allow / deny）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"constraint_id": map[string]any{"type": "string", "description": "待删除的约束 ID"},
+				},
+				"required": []string{"constraint_id"},
+			},
+		},
+		{
+			Name:        "add_hint",
+			Description: "向当前任务的探索图谱注入人工线索提示（Human Hint），并立即唤醒 Planner。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"hint": map[string]any{"type": "string", "description": "人工提示或线索内容"},
+				},
+				"required": []string{"hint"},
+			},
+		},
+	}
+}
+
+// MainAgentToolDefinitions returns the canonical JSON Schema tool definitions for the interactive MainAgent commander.
+func MainAgentToolDefinitions() []ToolDefinition {
+	plannerDefs := plannerOnlyToolDefinitions()
+	selected := make([]ToolDefinition, 0, 9)
+	wanted := map[string]bool{
+		"set_goals":         true,
+		"set_constraints":   true,
+		"steer_work":        true,
+		"kill_work":         true,
+		"list_active_works": true,
+	}
+	for _, d := range plannerDefs {
+		if wanted[d.Name] {
+			selected = append(selected, d)
+		}
+	}
+	selected = append(selected, mainAgentExtraToolDefinitions()...)
+	return append(selected, SharedDomainToolDefinitions()...)
+}
+
+// GoalsDecomposerToolDefinitions returns the JSON Schema tool definitions for the Round-0 Goals Decomposer agent.
+func GoalsDecomposerToolDefinitions() []ToolDefinition {
+	plannerDefs := plannerOnlyToolDefinitions()
+	out := make([]ToolDefinition, 0, 2)
+	for _, d := range plannerDefs {
+		if d.Name == "set_goals" || d.Name == "set_constraints" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // SharedDomainToolDefinitions returns the canonical JSON Schema definitions for dual-graph,
 // trace inspection, and traffic evidence tools shared by both Planner and Worker agents.
 func SharedDomainToolDefinitions() []ToolDefinition {
@@ -585,9 +718,14 @@ func NewToolRegistry() *ToolRegistry {
 		"prove_goal":           {display: "确认目标达成", category: "planner"},
 		"set_goals":            {display: "动态追加测试目标", category: "planner"},
 		"set_constraints":      {display: "动态设置运行约束", category: "planner"},
+		"edit_goal":            {display: "编辑测试目标", category: "mainagent"},
+		"delete_goal":          {display: "删除测试目标", category: "mainagent"},
+		"delete_constraint":    {display: "删除运行约束", category: "mainagent"},
+		"add_hint":             {display: "注入人工线索提示", category: "mainagent"},
 	}
 
 	defs := append(allWorkerToolDefinitions(), PlannerToolDefinitions()...)
+	defs = append(defs, mainAgentExtraToolDefinitions()...)
 	reg := &ToolRegistry{
 		tools: make(map[string]*ToolSpec, len(defs)),
 		order: make([]string, 0, len(defs)),

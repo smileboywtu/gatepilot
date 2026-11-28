@@ -23,6 +23,8 @@ type apiTask struct {
 	Name              string   `json:"name"`
 	Company           string   `json:"company,omitempty"`
 	TargetURL         string   `json:"target_url"`
+	PrimaryObjective  string   `json:"primary_objective,omitempty"`
+	InterceptMode     string   `json:"intercept_mode,omitempty"`
 	TemplateIDs       []string `json:"template_ids"`
 	Note              string   `json:"note,omitempty"`
 	AllowedHosts      []string `json:"allowed_hosts,omitempty"`
@@ -154,6 +156,8 @@ type createTaskPayload struct {
 	Name              string   `json:"name"`
 	Company           string   `json:"company"`
 	TargetURL         string   `json:"target_url"`
+	PrimaryObjective  string   `json:"primary_objective,omitempty"`
+	InterceptMode     string   `json:"intercept_mode,omitempty"`
 	TemplateIDs       []string `json:"template_ids"`
 	PresetID          string   `json:"preset_id"`
 	Note              string   `json:"note"`
@@ -253,6 +257,8 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	created, err := s.engine.CreateTask(r.Context(), engine.CreateTaskRequest{
 		Company:           in.Company,
 		TargetURL:         targetURL,
+		PrimaryObjective:  in.PrimaryObjective,
+		InterceptMode:     engine.InterceptMode(in.InterceptMode),
 		TemplateIDs:       in.TemplateIDs,
 		PresetID:          in.PresetID,
 		Note:              note,
@@ -466,6 +472,190 @@ func (s *Server) handleListSideQA(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
+	})
+}
+
+func (s *Server) handleTaskChat(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+	msg := strings.TrimSpace(payload.Message)
+	if msg == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "消息内容不能为空"})
+		return
+	}
+
+	reply, err := s.engine.ChatWithMainAgent(r.Context(), taskID, msg)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, reply)
+}
+
+func (s *Server) handleListTaskChat(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if _, err := s.engine.GetTask(taskID); errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	msgs := s.engine.ListTaskChat(taskID)
+	if msgs == nil {
+		msgs = make([]engine.ChatMessage, 0)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"messages": msgs,
+	})
+}
+
+func (s *Server) handleGetTaskGoals(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	goals, constraints, err := s.engine.GetTaskGoalsAndConstraints(taskID)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"goals":       goals,
+		"constraints": constraints,
+	})
+}
+
+func (s *Server) handleAddTaskGoal(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	var payload struct {
+		Text      string `json:"text"`
+		IsPrimary bool   `json:"is_primary"`
+		Category  string `json:"category"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+	goal, err := s.engine.AddTaskGoal(taskID, payload.Text, payload.IsPrimary, payload.Category)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":   true,
+		"goal": goal,
+	})
+}
+
+func (s *Server) handleEditTaskGoal(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	goalID := strings.TrimSpace(r.PathValue("goalId"))
+	var payload struct {
+		Text   string `json:"text"`
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+	goal, err := s.engine.EditTaskGoal(taskID, goalID, payload.Text, payload.Status)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if errors.Is(err, engine.ErrGoalNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "测试目标不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"goal": goal,
+	})
+}
+
+func (s *Server) handleDeleteTaskGoal(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	goalID := strings.TrimSpace(r.PathValue("goalId"))
+	err := s.engine.DeleteTaskGoal(taskID, goalID)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if errors.Is(err, engine.ErrGoalNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "测试目标不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"goal_id": goalID,
+	})
+}
+
+func (s *Server) handleAddTaskConstraint(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	var payload struct {
+		Type        string `json:"type"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+	c, err := s.engine.AddTaskConstraint(taskID, payload.Type, payload.Description)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":         true,
+		"constraint": c,
+	})
+}
+
+func (s *Server) handleDeleteTaskConstraint(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	constraintID := strings.TrimSpace(r.PathValue("constraintId"))
+	err := s.engine.DeleteTaskConstraint(taskID, constraintID)
+	if errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	if errors.Is(err, engine.ErrConstraintNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "运行约束不存在"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"constraint_id": constraintID,
 	})
 }
 
@@ -755,6 +945,8 @@ func (s *Server) toAPITask(t engine.Task) apiTask {
 		Name:              s.getTaskName(t.ID, t.TargetURL),
 		Company:           t.Company,
 		TargetURL:         t.TargetURL,
+		PrimaryObjective:  t.PrimaryObjective,
+		InterceptMode:     string(t.InterceptMode),
 		TemplateIDs:       tpls,
 		Note:              t.Note,
 		AllowedHosts:      hosts,

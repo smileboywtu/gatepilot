@@ -37,12 +37,14 @@ const (
 )
 
 var (
-	ErrTaskNotFound    = errors.New("engine: task not found")
-	ErrFindingNotFound = errors.New("engine: finding not found")
-	ErrInvalidTarget   = errors.New("engine: valid http/https target_url is required")
-	ErrTaskRunning     = errors.New("engine: task is already running")
-	ErrTaskNotRunning  = errors.New("engine: task is not running")
-	ErrTaskNotPaused   = errors.New("engine: task is not paused")
+	ErrTaskNotFound       = errors.New("engine: task not found")
+	ErrFindingNotFound    = errors.New("engine: finding not found")
+	ErrGoalNotFound       = errors.New("engine: goal not found")
+	ErrConstraintNotFound = errors.New("engine: constraint not found")
+	ErrInvalidTarget      = errors.New("engine: valid http/https target_url is required")
+	ErrTaskRunning        = errors.New("engine: task is already running")
+	ErrTaskNotRunning     = errors.New("engine: task is not running")
+	ErrTaskNotPaused      = errors.New("engine: task is not paused")
 )
 
 // ManagerConfig configures an exploration engine Manager.
@@ -89,6 +91,11 @@ type Manager struct {
 
 	subMu       sync.RWMutex
 	subscribers map[string]map[chan ActivityEvent]struct{}
+
+	approvalMu       sync.RWMutex
+	pendingApprovals map[string]*pendingApproval
+	approvalRecords  map[string]ApprovalRecord
+	approvalOrder    []string
 }
 
 // NewManager creates a new autonomous exploration engine Manager.
@@ -146,6 +153,9 @@ func NewManager(cfg ManagerConfig) *Manager {
 		tasks:            make(map[string]*TaskRunner),
 		broadcasts:       make([]BroadcastItem, 0),
 		subscribers:      make(map[string]map[chan ActivityEvent]struct{}),
+		pendingApprovals: make(map[string]*pendingApproval),
+		approvalRecords:  make(map[string]ApprovalRecord),
+		approvalOrder:    make([]string, 0),
 	}
 }
 
@@ -407,21 +417,75 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 	}
 
 	now := time.Now().UTC()
+	primaryObj := strings.TrimSpace(req.PrimaryObjective)
+	if primaryObj == "" {
+		primaryObj = agent.DefaultPrimaryObjective
+	}
+	interceptMode := NormalizeInterceptMode(string(req.InterceptMode))
+
+	primaryGoal := agent.GoalSpec{
+		ID:          "goal_primary",
+		TemplateID:  "primary",
+		Title:       "核心红队主目标",
+		Description: primaryObj,
+		Priority:    "high",
+		IsPrimary:   true,
+		Category:    "primary",
+		Status:      "pending",
+	}
+
+	allGoals := make([]agent.GoalSpec, 0, len(goals)+1)
+	allGoals = append(allGoals, primaryGoal)
+
 	todos := make([]TodoItem, 0, len(goals))
-	nodes := make([]ExplorationNode, 0, len(goals))
-	goalProven := make(map[string]bool, len(goals))
+	nodes := make([]ExplorationNode, 0, len(goals)+1)
+	edges := make([]ExplorationEdge, 0, len(goals))
+	goalProven := make(map[string]bool, len(goals)+1)
+
+	goalProven[primaryGoal.ID] = false
+	nodes = append(nodes, ExplorationNode{
+		ID:       primaryGoal.ID,
+		TaskID:   taskID,
+		NodeType: NodeTypeGoal,
+		Label:    primaryGoal.Title,
+		Summary:  primaryGoal.Description,
+		Status:   "pending",
+		Metadata: map[string]any{
+			"is_primary": true,
+			"category":   "primary",
+			"priority":   "high",
+		},
+		CreatedAt: now,
+	})
 
 	for i, g := range goals {
+		g.IsPrimary = false
+		g.ParentGoalID = primaryGoal.ID
+		g.Category = g.TemplateID
+		g.Status = "pending"
+		allGoals = append(allGoals, g)
+
 		goalProven[g.ID] = false
 		nodes = append(nodes, ExplorationNode{
-			ID:        g.ID,
-			TaskID:    taskID,
-			NodeType:  NodeTypeGoal,
-			Label:     g.Title,
-			Summary:   g.Description,
-			Status:    "pending",
-			Metadata:  map[string]any{"template_id": g.TemplateID, "priority": g.Priority},
+			ID:       g.ID,
+			TaskID:   taskID,
+			NodeType: NodeTypeGoal,
+			Label:    g.Title,
+			Summary:  g.Description,
+			Status:   "pending",
+			Metadata: map[string]any{
+				"template_id":    g.TemplateID,
+				"priority":       g.Priority,
+				"is_primary":     false,
+				"parent_goal_id": primaryGoal.ID,
+			},
 			CreatedAt: now,
+		})
+		edges = append(edges, ExplorationEdge{
+			ID:       newID("edge"),
+			Source:   primaryGoal.ID,
+			Target:   g.ID,
+			Relation: EdgeSpawns,
 		})
 		todos = append(todos, TodoItem{
 			ID:        fmt.Sprintf("todo_%d", i+1),
@@ -434,18 +498,20 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 	}
 
 	task := Task{
-		ID:                taskID,
-		ProjectID:         projectID,
-		Company:           company,
-		TargetURL:         targetURL,
-		TemplateIDs:       resolvedTemplateIDs,
-		Note:              strings.TrimSpace(req.Note),
-		Status:            TaskStatusPending,
-		Authorized:        req.Authorized,
-		AllowedHosts:      allowedHosts,
-		AllowedPaths:      slices.Clone(req.AllowedPaths),
-		MaxRequests:       maxReq,
-		MaxQPS:            maxQPS,
+		ID:                 taskID,
+		ProjectID:          projectID,
+		Company:            company,
+		TargetURL:          targetURL,
+		PrimaryObjective:   primaryObj,
+		InterceptMode:      interceptMode,
+		TemplateIDs:        resolvedTemplateIDs,
+		Note:               strings.TrimSpace(req.Note),
+		Status:             TaskStatusPending,
+		Authorized:         req.Authorized,
+		AllowedHosts:       allowedHosts,
+		AllowedPaths:       slices.Clone(req.AllowedPaths),
+		MaxRequests:        maxReq,
+		MaxQPS:             maxQPS,
 		WorkerCount:        workers,
 		WorkerConcurrency:  workers,
 		TimeoutMinutes:     timeoutMin,
@@ -454,14 +520,14 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		PlannerProfileID:   strings.TrimSpace(req.PlannerProfileID),
 		WorkerProfileID:    strings.TrimSpace(req.WorkerProfileID),
 		RetesterProfileID:  strings.TrimSpace(req.RetesterProfileID),
-		Score:             100,
-		Goals:             goals,
-		Constraints:       constraints,
-		TodoList:          todos,
-		HumanHints:        make([]string, 0),
-		Broadcasts:        make([]BroadcastItem, 0),
-		CreatedAt:         now,
-		Dye:               dye,
+		Score:              100,
+		Goals:              allGoals,
+		Constraints:        constraints,
+		TodoList:           todos,
+		HumanHints:         make([]string, 0),
+		Broadcasts:         make([]BroadcastItem, 0),
+		CreatedAt:          now,
+		Dye:                dye,
 	}
 
 	debounceDur := req.PlannerDebounceOverride
@@ -474,28 +540,29 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 	}
 
 	runner := &TaskRunner{
-		manager:             m,
-		task:                task,
-		nodes:               nodes,
-		edges:               make([]ExplorationEdge, 0),
-		anchors:             make([]Anchor, 0),
-		assetNodes:          make(map[string]graph.AssetNode),
-		assetOrder:          make([]string, 0),
-		assetEdges:          make([]graph.AssetEdge, 0),
-		findings:            make([]Finding, 0),
-		frontier:            m.frontierStore,
-		activeWorks:         make(map[string]*activeWorkHandle),
-		goalProven:          goalProven,
-		traces:              make([]agent.TraceEntry, 0),
-		intentStepSeq:       make(map[string]int),
-		broadcasts:          make([]BroadcastItem, 0),
-		timeoutOverride:     req.TimeoutOverride,
-		wrapupGraceOverride: req.WrapupGraceOverride,
-		plannerDebounce:     debounceDur,
-		plannerInterval:     intervalDur,
-		triggerIn:           make(chan TriggerEvent, 64),
-		plannerTriggers:     make(chan []TriggerEvent, 1),
-		frontierWake:        make(chan struct{}, 16),
+		manager:              m,
+		task:                 task,
+		nodes:                nodes,
+		edges:                edges,
+		anchors:              make([]Anchor, 0),
+		assetNodes:           make(map[string]graph.AssetNode),
+		assetOrder:           make([]string, 0),
+		assetEdges:           make([]graph.AssetEdge, 0),
+		findings:             make([]Finding, 0),
+		frontier:             m.frontierStore,
+		activeWorks:          make(map[string]*activeWorkHandle),
+		goalProven:           goalProven,
+		traces:               make([]agent.TraceEntry, 0),
+		intentStepSeq:        make(map[string]int),
+		broadcasts:           make([]BroadcastItem, 0),
+		approvedSimilarRules: make(map[string]bool),
+		timeoutOverride:      req.TimeoutOverride,
+		wrapupGraceOverride:  req.WrapupGraceOverride,
+		plannerDebounce:      debounceDur,
+		plannerInterval:      intervalDur,
+		triggerIn:            make(chan TriggerEvent, 64),
+		plannerTriggers:      make(chan []TriggerEvent, 1),
+		frontierWake:         make(chan struct{}, 16),
 	}
 
 	// Seed 3-tier Asset Graph hierarchy (company -> domain -> url) for the target URL.
@@ -594,6 +661,391 @@ func (m *Manager) AddHumanHint(taskID, hint string) (ExplorationNode, error) {
 		return ExplorationNode{}, err
 	}
 	return runner.addHumanHint(hint), nil
+}
+
+// --- Live Goal & Constraint CRUD ---
+
+// GetTaskGoalsAndConstraints returns the current goals and constraints of a task.
+func (m *Manager) GetTaskGoalsAndConstraints(taskID string) ([]agent.GoalSpec, []agent.Constraint, error) {
+	runner, err := m.getRunner(taskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	runner.mu.RLock()
+	goals := slices.Clone(runner.task.Goals)
+	constraints := slices.Clone(runner.task.Constraints)
+	for i := range goals {
+		if goals[i].Status == "" {
+			if runner.goalProven[goals[i].ID] {
+				goals[i].Status = "proven"
+			} else {
+				goals[i].Status = "pending"
+			}
+		} else if runner.goalProven[goals[i].ID] && goals[i].Status != "cancelled" {
+			goals[i].Status = "proven"
+		}
+	}
+	runner.mu.RUnlock()
+	if goals == nil {
+		goals = []agent.GoalSpec{}
+	}
+	if constraints == nil {
+		constraints = []agent.Constraint{}
+	}
+	return goals, constraints, nil
+}
+
+// AddTaskGoal dynamically creates a new goal node (primary or tactical sub-goal) and wakes the Planner.
+func (m *Manager) AddTaskGoal(taskID, text string, isPrimary bool, category string) (agent.GoalSpec, error) {
+	runner, err := m.getRunner(taskID)
+	if err != nil {
+		return agent.GoalSpec{}, err
+	}
+	return runner.addGoalInternal(text, isPrimary, category, "operator")
+}
+
+// EditTaskGoal edits an existing goal's text and/or status and wakes the Planner.
+func (m *Manager) EditTaskGoal(taskID, goalID, text, status string) (agent.GoalSpec, error) {
+	runner, err := m.getRunner(taskID)
+	if err != nil {
+		return agent.GoalSpec{}, err
+	}
+	return runner.editGoalInternal(goalID, text, status, "operator")
+}
+
+// DeleteTaskGoal removes/cancels a goal from the task and wakes the Planner.
+func (m *Manager) DeleteTaskGoal(taskID, goalID string) error {
+	runner, err := m.getRunner(taskID)
+	if err != nil {
+		return err
+	}
+	return runner.deleteGoalInternal(goalID, "operator")
+}
+
+// AddTaskConstraint adds a live allow/deny constraint to the task and wakes the Planner.
+func (m *Manager) AddTaskConstraint(taskID, ctype, description string) (agent.Constraint, error) {
+	runner, err := m.getRunner(taskID)
+	if err != nil {
+		return agent.Constraint{}, err
+	}
+	return runner.addConstraintInternal(ctype, description, "operator", true)
+}
+
+// DeleteTaskConstraint removes a constraint from the task and wakes the Planner.
+func (m *Manager) DeleteTaskConstraint(taskID, constraintID string) error {
+	runner, err := m.getRunner(taskID)
+	if err != nil {
+		return err
+	}
+	return runner.deleteConstraintInternal(constraintID, "operator")
+}
+
+func (r *TaskRunner) addGoalInternal(text string, isPrimary bool, category, actor string) (agent.GoalSpec, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return agent.GoalSpec{}, errors.New("goal text cannot be empty")
+	}
+	cat := strings.TrimSpace(category)
+	if cat == "" {
+		if isPrimary {
+			cat = "primary"
+		} else {
+			cat = "custom"
+		}
+	}
+	now := time.Now().UTC()
+	goalID := newID("goal")
+	title := truncateSnippet(text, 64)
+	if isPrimary {
+		title = "核心红队主目标"
+	}
+
+	r.mu.Lock()
+	taskID := r.task.ID
+	primaryID := ""
+	for _, existing := range r.task.Goals {
+		if existing.IsPrimary {
+			primaryID = existing.ID
+			break
+		}
+	}
+	parentID := ""
+	if !isPrimary && primaryID != "" {
+		parentID = primaryID
+	}
+	if isPrimary {
+		r.task.PrimaryObjective = text
+	}
+	g := agent.GoalSpec{
+		ID:           goalID,
+		TemplateID:   cat,
+		Title:        title,
+		Description:  text,
+		Priority:     "high",
+		IsPrimary:    isPrimary,
+		ParentGoalID: parentID,
+		Category:     cat,
+		Status:       "pending",
+	}
+	r.task.Goals = append(r.task.Goals, g)
+	r.goalProven[goalID] = false
+
+	meta := map[string]any{
+		"is_primary": isPrimary,
+		"category":   cat,
+		"priority":   "high",
+		"dynamic":    true,
+	}
+	if parentID != "" {
+		meta["parent_goal_id"] = parentID
+	}
+	r.nodes = append(r.nodes, ExplorationNode{
+		ID:        goalID,
+		TaskID:    taskID,
+		NodeType:  NodeTypeGoal,
+		Label:     title,
+		Summary:   text,
+		Status:    "pending",
+		Metadata:  meta,
+		CreatedAt: now,
+	})
+	if parentID != "" {
+		r.edges = append(r.edges, ExplorationEdge{
+			ID:       newID("edge"),
+			Source:   parentID,
+			Target:   goalID,
+			Relation: EdgeSpawns,
+		})
+	}
+	r.mu.Unlock()
+
+	r.manager.publish(ActivityEvent{
+		ID:        newID("evt"),
+		TaskID:    taskID,
+		Type:      EventGraphUpdated,
+		Actor:     actor,
+		Message:   fmt.Sprintf("新增测试目标：%s", title),
+		Data:      map[string]any{"goal_id": goalID, "is_primary": isPrimary, "category": cat},
+		Timestamp: now,
+	})
+	r.emitTrigger(TriggerEvent{
+		Kind:   TriggerGoalAdded,
+		Detail: fmt.Sprintf("新增目标 [%s]: %s", goalID, text),
+		At:     now,
+	})
+	return g, nil
+}
+
+func (r *TaskRunner) editGoalInternal(goalID, text, status, actor string) (agent.GoalSpec, error) {
+	goalID = strings.TrimSpace(goalID)
+	text = strings.TrimSpace(text)
+	status = strings.ToLower(strings.TrimSpace(status))
+	if goalID == "" {
+		return agent.GoalSpec{}, ErrGoalNotFound
+	}
+	if status != "" && status != "pending" && status != "proven" && status != "cancelled" {
+		return agent.GoalSpec{}, fmt.Errorf("invalid goal status %q", status)
+	}
+
+	now := time.Now().UTC()
+	var updated agent.GoalSpec
+	found := false
+
+	r.mu.Lock()
+	taskID := r.task.ID
+	for i := range r.task.Goals {
+		if r.task.Goals[i].ID == goalID {
+			found = true
+			if text != "" {
+				r.task.Goals[i].Description = text
+				if !r.task.Goals[i].IsPrimary {
+					r.task.Goals[i].Title = truncateSnippet(text, 64)
+				} else {
+					r.task.PrimaryObjective = text
+				}
+			}
+			if status != "" {
+				r.task.Goals[i].Status = status
+				switch status {
+				case "proven":
+					r.goalProven[goalID] = true
+				case "pending":
+					r.goalProven[goalID] = false
+				case "cancelled":
+					delete(r.goalProven, goalID)
+				}
+			}
+			updated = r.task.Goals[i]
+			break
+		}
+	}
+	if found {
+		for i := range r.nodes {
+			if r.nodes[i].ID == goalID && r.nodes[i].NodeType == NodeTypeGoal {
+				if text != "" {
+					r.nodes[i].Summary = text
+					if !updated.IsPrimary {
+						r.nodes[i].Label = updated.Title
+					}
+				}
+				if status != "" {
+					r.nodes[i].Status = status
+				}
+				break
+			}
+		}
+	}
+	r.mu.Unlock()
+
+	if !found {
+		return agent.GoalSpec{}, ErrGoalNotFound
+	}
+
+	r.manager.publish(ActivityEvent{
+		ID:        newID("evt"),
+		TaskID:    taskID,
+		Type:      EventGraphUpdated,
+		Actor:     actor,
+		Message:   fmt.Sprintf("编辑测试目标：%s", updated.ID),
+		Data:      map[string]any{"goal_id": updated.ID, "status": updated.Status},
+		Timestamp: now,
+	})
+	r.emitTrigger(TriggerEvent{
+		Kind:   TriggerGoalEdited,
+		Detail: fmt.Sprintf("目标已更新 [%s]: %s", updated.ID, updated.Description),
+		At:     now,
+	})
+	return updated, nil
+}
+
+func (r *TaskRunner) deleteGoalInternal(goalID, actor string) error {
+	goalID = strings.TrimSpace(goalID)
+	if goalID == "" {
+		return ErrGoalNotFound
+	}
+	now := time.Now().UTC()
+	found := false
+
+	r.mu.Lock()
+	taskID := r.task.ID
+	for i := range r.task.Goals {
+		if r.task.Goals[i].ID == goalID {
+			found = true
+			r.task.Goals = append(r.task.Goals[:i], r.task.Goals[i+1:]...)
+			delete(r.goalProven, goalID)
+			break
+		}
+	}
+	if found {
+		for i := range r.nodes {
+			if r.nodes[i].ID == goalID && r.nodes[i].NodeType == NodeTypeGoal {
+				r.nodes[i].Status = "cancelled"
+				break
+			}
+		}
+	}
+	r.mu.Unlock()
+
+	if !found {
+		return ErrGoalNotFound
+	}
+
+	r.manager.publish(ActivityEvent{
+		ID:        newID("evt"),
+		TaskID:    taskID,
+		Type:      EventGraphUpdated,
+		Actor:     actor,
+		Message:   fmt.Sprintf("移除测试目标：%s", goalID),
+		Data:      map[string]any{"goal_id": goalID, "status": "cancelled"},
+		Timestamp: now,
+	})
+	r.emitTrigger(TriggerEvent{
+		Kind:   TriggerGoalDeleted,
+		Detail: fmt.Sprintf("已删除目标 [%s]", goalID),
+		At:     now,
+	})
+	return nil
+}
+
+func (r *TaskRunner) addConstraintInternal(ctype, description, actor string, wakePlanner bool) (agent.Constraint, error) {
+	desc := strings.TrimSpace(description)
+	if desc == "" {
+		return agent.Constraint{}, errors.New("constraint description cannot be empty")
+	}
+	typ := strings.ToLower(strings.TrimSpace(ctype))
+	if typ != "allow" && typ != "deny" {
+		typ = "deny"
+	}
+	now := time.Now().UTC()
+	c := agent.Constraint{
+		ID:       newID("c"),
+		Type:     typ,
+		Rule:     desc,
+		Severity: "runtime",
+	}
+
+	r.mu.Lock()
+	taskID := r.task.ID
+	r.task.Constraints = append(r.task.Constraints, c)
+	r.mu.Unlock()
+
+	r.manager.publish(ActivityEvent{
+		ID:        newID("evt"),
+		TaskID:    taskID,
+		Type:      EventGraphUpdated,
+		Actor:     actor,
+		Message:   fmt.Sprintf("新增运行约束 [%s]：%s", strings.ToUpper(typ), desc),
+		Data:      map[string]any{"constraint_id": c.ID, "type": typ},
+		Timestamp: now,
+	})
+	if wakePlanner {
+		r.emitTrigger(TriggerEvent{
+			Kind:   TriggerConstraintChanged,
+			Detail: fmt.Sprintf("新增约束 [%s]: %s", strings.ToUpper(typ), desc),
+			At:     now,
+		})
+	}
+	return c, nil
+}
+
+func (r *TaskRunner) deleteConstraintInternal(constraintID, actor string) error {
+	constraintID = strings.TrimSpace(constraintID)
+	if constraintID == "" {
+		return ErrConstraintNotFound
+	}
+	now := time.Now().UTC()
+	found := false
+
+	r.mu.Lock()
+	taskID := r.task.ID
+	for i := range r.task.Constraints {
+		if r.task.Constraints[i].ID == constraintID {
+			found = true
+			r.task.Constraints = append(r.task.Constraints[:i], r.task.Constraints[i+1:]...)
+			break
+		}
+	}
+	r.mu.Unlock()
+
+	if !found {
+		return ErrConstraintNotFound
+	}
+
+	r.manager.publish(ActivityEvent{
+		ID:        newID("evt"),
+		TaskID:    taskID,
+		Type:      EventGraphUpdated,
+		Actor:     actor,
+		Message:   fmt.Sprintf("删除运行约束：%s", constraintID),
+		Data:      map[string]any{"constraint_id": constraintID},
+		Timestamp: now,
+	})
+	r.emitTrigger(TriggerEvent{
+		Kind:   TriggerConstraintChanged,
+		Detail: fmt.Sprintf("已删除约束 [%s]", constraintID),
+		At:     now,
+	})
+	return nil
 }
 
 // RetestFinding replays recorded evidence traffic for a finding through guardrails+recorder to verify if it is fixed.
@@ -835,6 +1287,13 @@ type TaskRunner struct {
 	sideQAMu sync.RWMutex
 	sideQA   []SideQAItem
 
+	chatMu      sync.RWMutex
+	chatHistory []ChatMessage
+
+	approvalMu           sync.RWMutex
+	approvals            []ApprovalRecord
+	approvedSimilarRules map[string]bool
+
 	activeWorkers       int
 	paused              bool
 	wrappingUp          bool
@@ -938,12 +1397,13 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 			ProjectID: r.task.ProjectID,
 			RunID:     r.task.ID,
 		},
-		MailChannel:  mailCh,
-		WebSearch:    webSearcher,
-		MCPManager:   r.manager.mcpManager,
-		Sink:         r,
-		ToolRegistry: r.manager.tools,
-		AllowedTools: workerAllowedTools,
+		MailChannel:    mailCh,
+		WebSearch:      webSearcher,
+		MCPManager:     r.manager.mcpManager,
+		Sink:           r,
+		ToolRegistry:   r.manager.tools,
+		AllowedTools:   workerAllowedTools,
+		PreExecuteHook: r.interceptToolCall,
 	})
 
 	deadlineCtx, deadlineCancel := context.WithCancel(context.Background())
@@ -976,6 +1436,14 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 		Timestamp: now,
 	})
 	r.emitBroadcast("info", "lifecycle", "自主探索任务已启动", fmt.Sprintf("目标：%s，并发 Worker：%d，超时上限：%d 分钟", targetURL, workerCount, timeoutMin), "engine")
+
+	// Round-0 Goal & Constraint Decomposer: runs before Round 1 Planner wakes when user provided
+	// a custom PrimaryObjective or non-empty Note.
+	_, _ = DecomposeGoalsAndConstraints(plannerCtx, r)
+
+	r.mu.RLock()
+	goalsCount = len(r.task.Goals)
+	r.mu.RUnlock()
 	r.emitBroadcast("info", "lifecycle", fmt.Sprintf("测试目标已就绪（共 %d 项）", goalsCount), "Planner 已开始基于双图谱制定探索计划", "planner")
 
 	r.wg.Add(3 + workerCount)
@@ -2540,6 +3008,12 @@ func (r *TaskRunner) applyProveGoal(rawArgs string) string {
 
 	r.mu.Lock()
 	r.goalProven[args.GoalID] = true
+	for i := range r.task.Goals {
+		if r.task.Goals[i].ID == args.GoalID {
+			r.task.Goals[i].Status = "proven"
+			break
+		}
+	}
 	for i := range r.nodes {
 		if r.nodes[i].ID == args.GoalID && r.nodes[i].NodeType == NodeTypeGoal {
 			r.nodes[i].Status = "proven"
@@ -2547,6 +3021,21 @@ func (r *TaskRunner) applyProveGoal(rawArgs string) string {
 				r.nodes[i].Summary = summary
 			}
 			break
+		}
+	}
+	// If all tactical sub-goals are now proven, auto-mark the primary objective proven as well.
+	if r.allGoalsProvenLocked() {
+		for i := range r.task.Goals {
+			if r.task.Goals[i].IsPrimary {
+				r.goalProven[r.task.Goals[i].ID] = true
+				r.task.Goals[i].Status = "proven"
+				for j := range r.nodes {
+					if r.nodes[j].ID == r.task.Goals[i].ID {
+						r.nodes[j].Status = "proven"
+						break
+					}
+				}
+			}
 		}
 	}
 	for _, evID := range args.EvidenceIDs {
@@ -2866,7 +3355,7 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 				Timestamp: time.Now().UTC(),
 			})
 
-			toolResult, toolErr := r.toolbox.Execute(intentCtx, intent.ID, tc.Name, tc.Arguments)
+			toolResult, toolErr := r.toolbox.Execute(withWorkerID(intentCtx, workerID), intent.ID, tc.Name, tc.Arguments)
 			if toolErr != nil {
 				toolResult = fmt.Sprintf(`{"error":%q}`, toolErr.Error())
 			}
@@ -3226,15 +3715,43 @@ func (r *TaskRunner) isDoneByState() bool {
 }
 
 func (r *TaskRunner) allGoalsProvenLocked() bool {
-	if len(r.goalProven) == 0 {
-		return false
-	}
-	for _, proven := range r.goalProven {
-		if !proven {
+	if len(r.task.Goals) == 0 {
+		if len(r.goalProven) == 0 {
 			return false
 		}
+		for _, proven := range r.goalProven {
+			if !proven {
+				return false
+			}
+		}
+		return true
 	}
-	return true
+
+	hasSubGoals := false
+	allSubProven := true
+	hasPrimary := false
+	primaryProven := false
+	for _, g := range r.task.Goals {
+		if g.Status == "cancelled" {
+			continue
+		}
+		proven := r.goalProven[g.ID] || g.Status == "proven"
+		if g.IsPrimary {
+			hasPrimary = true
+			if proven {
+				primaryProven = true
+			}
+			continue
+		}
+		hasSubGoals = true
+		if !proven {
+			allSubProven = false
+		}
+	}
+	if hasSubGoals {
+		return allSubProven || (hasPrimary && primaryProven)
+	}
+	return hasPrimary && primaryProven
 }
 
 func (r *TaskRunner) buildDualGraphDigest(triggers []TriggerEvent) string {
@@ -3245,6 +3762,9 @@ func (r *TaskRunner) buildDualGraphDigest(triggers []TriggerEvent) string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "目标 URL: %s\n", r.task.TargetURL)
+	if r.task.PrimaryObjective != "" {
+		fmt.Fprintf(&b, "核心红队主目标 (Primary Objective): %s\n", r.task.PrimaryObjective)
+	}
 	if r.task.Note != "" {
 		fmt.Fprintf(&b, "用户备注/线索: %s\n", r.task.Note)
 	}
@@ -3282,13 +3802,23 @@ func (r *TaskRunner) buildDualGraphDigest(triggers []TriggerEvent) string {
 		b.WriteByte('\n')
 	}
 
-	b.WriteString("## 测试目标 (Goals)\n")
+	b.WriteString("## 两级红队测试目标 (Primary Objective & Tactical Sub-Goals)\n")
 	for _, g := range r.task.Goals {
-		st := "pending"
-		if r.goalProven[g.ID] {
+		st := g.Status
+		if st == "" {
+			if r.goalProven[g.ID] {
+				st = "proven"
+			} else {
+				st = "pending"
+			}
+		} else if r.goalProven[g.ID] {
 			st = "proven"
 		}
-		fmt.Fprintf(&b, "- [%s] (%s) %s: %s\n", g.ID, st, g.Title, g.Description)
+		tier := "SUB-GOAL"
+		if g.IsPrimary {
+			tier = "PRIMARY"
+		}
+		fmt.Fprintf(&b, "- [%s] (%s/%s) %s: %s\n", g.ID, tier, st, g.Title, g.Description)
 	}
 
 	b.WriteString("\n## 共享 TodoList\n")
