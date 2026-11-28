@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: gatepilot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-gatepilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gatepilot_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-gatepilot}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - gatepilot_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gatepilot} -d ${POSTGRES_DB:-gatepilot}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  gatepilot_pgdata:

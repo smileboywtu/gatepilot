@@ -15,7 +15,7 @@
 
 ---
 
-> **项目状态**：当前处于 **Phase 0 → M1** 阶段，已完成品牌规范与开源路线图定稿，正在启动 **M1（核心骨架、流量染色与仿真靶场）** 开发。
+> **项目状态**：已完成 **M1（核心骨架、安全护栏、全链路流量染色与仿真靶场）**，下一步进入 **M2（7 大攻防剧本与邮箱二次校验闭环）**。
 
 ## 为什么做 GatePilot？
 
@@ -57,9 +57,9 @@ App 在拉新引流阶段普遍发放丰厚福利（新人金币/钻石、邀请
 
 - [x] **Phase 0：品牌视觉与开源规划**
   - 完成 GatePilot 品牌定位、Logo 资产（[assets/logo.svg](assets/logo.svg) / [assets/logo-wordmark.svg](assets/logo-wordmark.svg)）、Apache-2.0 协议、安全合规声明与 MVP-1 开源路线图。
-- [ ] **M1：核心骨架、安全护栏与仿真靶场**
-  - 初始化 `mise`（Go 1.25 / Node 22）、Go + Eino SDK 工程骨架、Docker Compose + PostgreSQL 迁移；
-  - 实现 Guardrails 安全护栏（Scope / Budget / 止损）、全链路流量染色层与 Traffic Recorder（流量录制与脱敏落库）；
+- [x] **M1：核心骨架、安全护栏与仿真靶场**
+  - 初始化 `mise`（Go 1.25 / Node 22）、Go 工程骨架、Docker Compose + PostgreSQL 迁移；
+  - 实现 Guardrails 安全护栏（Scope / Budget / 止损）、全链路流量染色层（含 HMAC-SHA256 签名）与 Traffic Recorder（流量录制与脱敏落库）；
   - 内置「多入口发福利」仿真靶场（Target Lab：包含主 App 强口、H5 弱口、邮箱弱口），用于本地零门槛联调与演示。
   - **验收标准**：`docker compose up` 一键起库，后端启动并能对内置靶场发出带染色标识的可录制评估流量。
 - [ ] **M2：7 大攻防剧本与邮箱二次校验闭环**
