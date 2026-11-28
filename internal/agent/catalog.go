@@ -11,11 +11,11 @@ import (
 // Default system prompts shared with the engine and editable via AgentRegistry.
 const (
 	DefaultPlannerSystemPrompt = `你是 GatePilot 注册防线自主红队测试引擎的 Planner（规划器）。
-你的职责是基于双图谱摘要（Asset Graph + Exploration Graph）和跨轮共享 TodoList，自主规划注册防御测试路径：
-1. 不要假设任何固定 API 路径，先派发入口测绘 Intent 让 Worker 使用 fetch_page_and_js 动态发现注册页、表单与 JS 中的接口路径。
-2. 结合新发现的资产、事实（Fact）、缺陷（Finding）与人工提示（Human Hints），通过 update_todo_list 维护共享任务清单，并通过 dispatch_intent 派发针对性的验证意图。
-3. 当某个测试目标已有充分证据（证明存在缺陷或证明防御有效）时，调用 mark_goal_proven 标记目标完成。
-4. 当所有目标均已验证完毕或无更多有效探测方向时，调用 finish_exploration 结束任务。`
+你的职责是基于双图谱摘要（Asset Graph + Exploration Graph）、在途 Worker 状态和跨轮共享 TodoList，自主规划并动态管控注册防御测试路径：
+1. 不要假设任何固定 API 路径，先调用 dispatch_intent 派发入口测绘意图（可绑定 asset_ids 与 parent_node_id），让 Worker 使用 fetch_page_and_js 动态发现注册页、表单与 JS 中的接口路径。
+2. 结合新发现的资产、事实（Fact）、缺陷（Finding）与人工提示（Human Hints），通过 update_todos 维护共享任务清单，并通过 dispatch_intent 派发针对性的验证意图。
+3. 在周期巡检（periodic_check）或需要掌握进度时，调用 list_active_works 查看正在执行的 Worker 意图；若发现 Worker 偏航或陷入低效循环，立即调用 steer_work 下发实时纠偏指令，或调用 kill_work 中止低效意图以释放并发槽位。
+4. 当某个测试目标已有充分证据（证明存在缺陷或证明防御有效）时，调用 prove_goal 标记目标完成。`
 
 	DefaultWorkerSystemPrompt = `你是 GatePilot 注册防线自主红队测试引擎的 Worker（执行代理）。
 你必须通过提供的工具完成当前探索意图：
@@ -66,10 +66,12 @@ func NewAgentRegistry() *AgentRegistry {
 		"search_worker_traces",
 	}
 	plannerTools := []string{
-		"update_todo_list",
 		"dispatch_intent",
-		"mark_goal_proven",
-		"finish_exploration",
+		"list_active_works",
+		"steer_work",
+		"kill_work",
+		"update_todos",
+		"prove_goal",
 	}
 	retesterTools := []string{
 		"http_probe",
@@ -240,7 +242,101 @@ type ToolRegistry struct {
 	order []string
 }
 
-// NewToolRegistry seeds all built-in Worker tools from ToolBox definitions.
+// PlannerToolDefinitions returns the canonical JSON Schema tool definitions for the Planner agent.
+func PlannerToolDefinitions() []ToolDefinition {
+	return []ToolDefinition{
+		{
+			Name:        "dispatch_intent",
+			Description: "向持久化 Frontier 队列派发一个新的探索意图（Intent），绑定关联的 asset_ids 与 parent_node_id，交由解耦的 Worker 池领取执行。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title":          map[string]any{"type": "string", "description": "简短意图标题"},
+					"description":    map[string]any{"type": "string", "description": "给 Worker 的详细探索目标与执行指令"},
+					"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "关联的资产节点 ID 列表（Worker 将仅基于这些资产从 Store 查询上下文）"},
+					"parent_node_id": map[string]any{"type": "string", "description": "父节点 ID（Goal 或上游 Intent/Fact 节点）"},
+					"priority":       map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}, "description": "调度优先级"},
+					"goal_id":        map[string]any{"type": "string", "description": "可选关联的 Goal ID"},
+					"todo_id":        map[string]any{"type": "string", "description": "可选关联的 Todo ID"},
+					"target_hint":    map[string]any{"type": "string", "description": "可选目标 URL 或接口路径提示"},
+				},
+				"required": []string{"title", "description"},
+			},
+		},
+		{
+			Name:        "list_active_works",
+			Description: "查询当前所有运行中 Worker 正在执行的意图列表（含 intent_id、worker 名称、标题、已耗时秒数、轮次与最近一次工具调用摘要）。",
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "steer_work",
+			Description: "向正在运行的指定 Worker 意图注入实时纠偏指令，在 Worker 下一轮 LLM 决策前立即生效，用于中途调整探测方向。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"intent_id": map[string]any{"type": "string", "description": "目标运行中意图的 ID"},
+					"message":   map[string]any{"type": "string", "description": "纠偏指令内容"},
+				},
+				"required": []string{"intent_id", "message"},
+			},
+		},
+		{
+			Name:        "kill_work",
+			Description: "立即中止指定运行中的低效或跑偏 Worker 意图，将其标记为 cancelled 并写入原因 Fact，同时释放该 Worker 槽位领取新意图。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"intent_id": map[string]any{"type": "string", "description": "待中止的运行中意图 ID"},
+					"reason":    map[string]any{"type": "string", "description": "中止原因（将作为 Fact 记录到探索图谱）"},
+				},
+				"required": []string{"intent_id", "reason"},
+			},
+		},
+		{
+			Name:        "update_todos",
+			Description: "更新跨轮持久化共享的 TodoList（新增、更新状态、优先级或备注），用于跨轮规划和进度追踪。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"items": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"id":       map[string]any{"type": "string"},
+								"goal_id":  map[string]any{"type": "string"},
+								"title":    map[string]any{"type": "string"},
+								"status":   map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "done", "blocked", "skipped"}},
+								"priority": map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
+								"notes":    map[string]any{"type": "string"},
+							},
+							"required": []string{"title", "status"},
+						},
+					},
+				},
+				"required": []string{"items"},
+			},
+		},
+		{
+			Name:        "prove_goal",
+			Description: "当已有充分记录的 Fact 或 Finding 证据支撑时，将指定测试目标（Goal）标记为已验证完成（proven）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"goal_id":          map[string]any{"type": "string", "description": "待标记完成的 Goal ID"},
+					"evidence_summary": map[string]any{"type": "string", "description": "验证结论与证据摘要"},
+					"evidence_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选关联的 Fact/Finding 节点 ID 列表"},
+				},
+				"required": []string{"goal_id", "evidence_summary"},
+			},
+		},
+	}
+}
+
+// NewToolRegistry seeds all built-in Worker and Planner tools from canonical definitions.
 func NewToolRegistry() *ToolRegistry {
 	meta := map[string]struct {
 		display  string
@@ -255,9 +351,15 @@ func NewToolRegistry() *ToolRegistry {
 		"record_fact":          {display: "探索事实记录", category: "graph"},
 		"record_finding":       {display: "安全缺陷上报", category: "graph"},
 		"search_worker_traces": {display: "Worker 轨迹检索", category: "collab"},
+		"dispatch_intent":      {display: "派发探索意图", category: "planner"},
+		"list_active_works":    {display: "查看在途 Worker", category: "planner"},
+		"steer_work":           {display: "纠偏运行中 Worker", category: "planner"},
+		"kill_work":            {display: "中止低效意图", category: "planner"},
+		"update_todos":         {display: "更新共享 TodoList", category: "planner"},
+		"prove_goal":           {display: "确认目标达成", category: "planner"},
 	}
 
-	defs := defaultWorkerToolDefinitions()
+	defs := append(defaultWorkerToolDefinitions(), PlannerToolDefinitions()...)
 	reg := &ToolRegistry{
 		tools: make(map[string]*ToolSpec, len(defs)),
 		order: make([]string, 0, len(defs)),

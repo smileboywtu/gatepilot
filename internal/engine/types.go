@@ -57,12 +57,43 @@ const (
 	EventIntentDispatched = "intent_dispatched"
 	EventWorkerToolCall   = "worker_tool_call"
 	EventWorkerToolResult = "worker_tool_result"
+	EventWorkerSteered    = "worker_steered"
+	EventWorkerKilled     = "worker_killed"
 	EventGraphUpdated     = "graph_updated"
 	EventFindingCreated   = "finding_created"
 	EventHumanHint        = "human_hint"
 	EventTaskStatus       = "task_status"
 	EventBroadcast        = "broadcast"
 )
+
+// TriggerEvent kinds for the Planner's dual wake-up scheduler (event-driven debounce + periodic ticker).
+const (
+	TriggerInit          = "init"
+	TriggerIntentDone    = "intent_done"
+	TriggerFinding       = "finding"
+	TriggerAsset         = "asset"
+	TriggerHumanHint     = "human_hint"
+	TriggerPeriodicCheck = "periodic_check"
+)
+
+// TriggerEvent describes why the Planner was woken up for a planning round.
+type TriggerEvent struct {
+	Kind     string    `json:"kind"` // "init" | "intent_done" | "finding" | "asset" | "human_hint" | "periodic_check"
+	IntentID string    `json:"intent_id,omitempty"`
+	Detail   string    `json:"detail,omitempty"`
+	At       time.Time `json:"at"`
+}
+
+// ActiveWorkInfo summarizes a currently running Worker intent for Planner inspection (list_active_works).
+type ActiveWorkInfo struct {
+	IntentID       string   `json:"intent_id"`
+	WorkerName     string   `json:"worker_name"`
+	Title          string   `json:"title"`
+	AssetIDs       []string `json:"asset_ids,omitempty"`
+	ElapsedSeconds float64  `json:"elapsed_seconds"`
+	TurnCount      int      `json:"turn_count"`
+	LastToolCall   string   `json:"last_tool_call,omitempty"`
+}
 
 // SystemSettings holds runtime-configurable engine defaults, traffic proxy routing, and web search settings.
 type SystemSettings struct {
@@ -156,21 +187,23 @@ type TodoItem struct {
 
 // Intent is a unit of autonomous exploration dispatched by the Planner to the Frontier queue.
 type Intent struct {
-	ID          string     `json:"id"`
-	TaskID      string     `json:"task_id"`
-	GoalID      string     `json:"goal_id,omitempty"`
-	TodoID      string     `json:"todo_id,omitempty"`
-	Title       string     `json:"title"`
-	Instruction string     `json:"instruction"`
-	TargetHint  string     `json:"target_hint,omitempty"`
-	Priority    string     `json:"priority"` // high | medium | low
-	Status      string     `json:"status"`   // queued | running | done | failed
-	WorkerID    string     `json:"worker_id,omitempty"`
-	Summary     string     `json:"summary,omitempty"`
-	Error       string     `json:"error,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	StartedAt   *time.Time `json:"started_at,omitempty"`
-	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	ID           string     `json:"id"`
+	TaskID       string     `json:"task_id"`
+	GoalID       string     `json:"goal_id,omitempty"`
+	TodoID       string     `json:"todo_id,omitempty"`
+	ParentNodeID string     `json:"parent_node_id,omitempty"`
+	AssetIDs     []string   `json:"asset_ids,omitempty"`
+	Title        string     `json:"title"`
+	Instruction  string     `json:"instruction"`
+	TargetHint   string     `json:"target_hint,omitempty"`
+	Priority     string     `json:"priority"` // high | medium | low
+	Status       string     `json:"status"`   // queued | running | done | failed | cancelled
+	WorkerID     string     `json:"worker_id,omitempty"`
+	Summary      string     `json:"summary,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }
 
 // ExplorationNode is a node in a task's Exploration Graph.
@@ -305,8 +338,10 @@ type CreateTaskRequest struct {
 	Dye                guardrails.DyeConfig `json:"dye,omitempty"`
 
 	// Optional test overrides (ignored in JSON).
-	TimeoutOverride     time.Duration `json:"-"`
-	WrapupGraceOverride time.Duration `json:"-"`
+	TimeoutOverride         time.Duration `json:"-"`
+	WrapupGraceOverride     time.Duration `json:"-"`
+	PlannerDebounceOverride time.Duration `json:"-"`
+	PlannerIntervalOverride time.Duration `json:"-"`
 }
 
 // SideQAItem represents a read-only side-channel Q&A record for an autonomous exploration task.
