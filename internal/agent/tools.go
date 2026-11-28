@@ -1,0 +1,965 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/smileboywtu/gatepilot/internal/db"
+	"github.com/smileboywtu/gatepilot/internal/guardrails"
+	"github.com/smileboywtu/gatepilot/internal/mail"
+	"github.com/smileboywtu/gatepilot/internal/recorder"
+)
+
+// AssetInput describes an asset discovered by a worker agent.
+type AssetInput struct {
+	NodeType string         `json:"node_type"` // entry_point | endpoint | auth_method | defense_control
+	Name     string         `json:"name"`
+	ParentID string         `json:"parent_id,omitempty"`
+	Relation string         `json:"relation,omitempty"`
+	Metadata map[string]any `json:"metadata,omitempty"`
+}
+
+// FactInput describes an observed fact linked to an intent and optional asset/traffic record.
+type FactInput struct {
+	IntentID   string `json:"intent_id"`
+	AssetID    string `json:"asset_id,omitempty"`
+	TrafficID  string `json:"traffic_id,omitempty"`
+	Summary    string `json:"summary"`
+	Detail     string `json:"detail,omitempty"`
+	Confidence string `json:"confidence,omitempty"`
+}
+
+// FindingInput describes a confirmed vulnerability or defense weakness.
+type FindingInput struct {
+	IntentID    string   `json:"intent_id"`
+	AssetID     string   `json:"asset_id,omitempty"`
+	Severity    string   `json:"severity"` // critical | high | medium | low | info
+	Title       string   `json:"title"`
+	EntryPoint  string   `json:"entry_point"`
+	AuthMethod  string   `json:"auth_method"`
+	Summary     string   `json:"summary"`
+	Remediation string   `json:"remediation"`
+	EvidenceIDs []string `json:"evidence_ids,omitempty"`
+}
+
+// TraceEntry is a lightweight worker activity log searchable across concurrent workers.
+type TraceEntry struct {
+	WorkerID  string    `json:"worker_id"`
+	IntentID  string    `json:"intent_id"`
+	ToolName  string    `json:"tool_name"`
+	Summary   string    `json:"summary"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// GraphSink bridges worker tool calls to the engine's dual graph and shared trace log.
+type GraphSink interface {
+	RecordAsset(ctx context.Context, input AssetInput) (string, error)
+	RecordFact(ctx context.Context, input FactInput) (string, error)
+	RecordFinding(ctx context.Context, input FindingInput) (string, error)
+	SearchTraces(keyword string, limit int) []TraceEntry
+}
+
+// ToolBoxConfig configures a worker ToolBox.
+type ToolBoxConfig struct {
+	Guard         *guardrails.Guard
+	Store         db.Store
+	BaseTransport http.RoundTripper
+	Meta          recorder.Meta
+	MailChannel   mail.VerificationChannel
+	Sink          GraphSink
+	HTTPTimeout   time.Duration
+}
+
+// ToolBox provides guarded HTTP, mail, graph, and trace tools to autonomous worker agents.
+// ALL outbound HTTP traffic is routed strictly through guardrails.Guard + recorder.Transport.
+type ToolBox struct {
+	httpClient  *http.Client
+	guard       *guardrails.Guard
+	mailChannel mail.VerificationChannel
+	sink        GraphSink
+}
+
+type trafficCaptureKey struct{}
+
+type trafficCapture struct {
+	mu sync.Mutex
+	id string
+}
+
+func (c *trafficCapture) set(id string) {
+	c.mu.Lock()
+	c.id = id
+	c.mu.Unlock()
+}
+
+func (c *trafficCapture) get() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.id
+}
+
+// capturingStore wraps db.Store to capture the generated TrafficRecord ID per request context
+// without modifying internal/recorder.
+type capturingStore struct {
+	db.Store
+}
+
+func (s *capturingStore) SaveTraffic(ctx context.Context, rec db.TrafficRecord) error {
+	if capVal, ok := ctx.Value(trafficCaptureKey{}).(*trafficCapture); ok && capVal != nil {
+		capVal.set(rec.ID)
+	}
+	if s.Store != nil {
+		return s.Store.SaveTraffic(ctx, rec)
+	}
+	return nil
+}
+
+// NewToolBox creates a ToolBox where every outbound HTTP call is enforced by Guard and recorded by Transport.
+func NewToolBox(cfg ToolBoxConfig) *ToolBox {
+	timeout := cfg.HTTPTimeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	transport := &recorder.Transport{
+		Base:  cfg.BaseTransport,
+		Guard: cfg.Guard,
+		Store: &capturingStore{Store: cfg.Store},
+		Meta:  cfg.Meta,
+	}
+	return &ToolBox{
+		httpClient: &http.Client{
+			Transport: transport,
+			Timeout:   timeout,
+		},
+		guard:       cfg.Guard,
+		mailChannel: cfg.MailChannel,
+		sink:        cfg.Sink,
+	}
+}
+
+// Definitions returns the JSON Schema tool definitions exposed to Worker LLMs.
+func (tb *ToolBox) Definitions() []ToolDefinition {
+	return []ToolDefinition{
+		{
+			Name:        "fetch_page_and_js",
+			Description: "抓取目标 URL 的 HTML 页面及同源 JS 脚本，动态提取表单、输入字段、认证/注册/发码/校验相关链接与 API 路径，以及验证码/设备指纹线索。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"url": map[string]any{
+						"type":        "string",
+						"description": "要抓取的目标页面 URL（必须在授权域名范围内）",
+					},
+					"max_scripts": map[string]any{
+						"type":        "integer",
+						"description": "最多抓取并分析的外部同源 JS 文件数量（1-10，默认 5）",
+					},
+				},
+				"required": []string{"url"},
+			},
+		},
+		{
+			Name:        "http_probe",
+			Description: "通过 GatePilot 护栏与流量染色通道发送 HTTP 探测请求，支持 repeat（1-10）用于频控探测，返回状态码、响应头、响应体摘要、耗时与 traffic_id。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"method": map[string]any{
+						"type":        "string",
+						"description": "HTTP 方法，如 GET、POST、PUT、OPTIONS",
+					},
+					"url": map[string]any{
+						"type":        "string",
+						"description": "目标完整 URL",
+					},
+					"headers": map[string]any{
+						"type":        "object",
+						"description": "可选请求头键值对",
+					},
+					"body": map[string]any{
+						"type":        "string",
+						"description": "可选请求体字符串（JSON 或表单）",
+					},
+					"repeat": map[string]any{
+						"type":        "integer",
+						"description": "重复发送次数（1-10，默认 1，用于验证频控与重放行为）",
+					},
+				},
+				"required": []string{"url"},
+			},
+		},
+		{
+			Name:        "mail_allocate",
+			Description: "向已配置的邮件验证通道申请一个临时测试邮箱地址。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"prefix": map[string]any{
+						"type":        "string",
+						"description": "邮箱前缀（可选）",
+					},
+				},
+			},
+		},
+		{
+			Name:        "mail_wait_code",
+			Description: "等待指定测试邮箱收到验证邮件并自动提取验证码或激活链接。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"recipient": map[string]any{
+						"type":        "string",
+						"description": "由 mail_allocate 分配的邮箱地址",
+					},
+					"timeout_seconds": map[string]any{
+						"type":        "integer",
+						"description": "等待超时秒数（默认 30，最大 120）",
+					},
+				},
+				"required": []string{"recipient"},
+			},
+		},
+		{
+			Name:        "record_asset",
+			Description: "将新发现的注册入口、API 端点、认证方式或防御控件写入任务的资产图谱。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"node_type": map[string]any{
+						"type":        "string",
+						"enum":        []string{"entry_point", "endpoint", "auth_method", "defense_control"},
+						"description": "资产节点类型",
+					},
+					"name": map[string]any{
+						"type":        "string",
+						"description": "资产名称（如接口路径、入口名称或风控组件名）",
+					},
+					"parent_id": map[string]any{
+						"type":        "string",
+						"description": "可选关联父资产 ID",
+					},
+					"relation": map[string]any{
+						"type":        "string",
+						"description": "可选关系名（supports / exposes / protected_by）",
+					},
+					"metadata": map[string]any{
+						"type":        "object",
+						"description": "附加元数据（如 method、url、fields）",
+					},
+				},
+				"required": []string{"node_type", "name"},
+			},
+		},
+		{
+			Name:        "record_fact",
+			Description: "向探索图谱写入一条经工具观测证实的事实（Fact），可关联 asset_id 与 traffic_id。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"intent_id": map[string]any{
+						"type":        "string",
+						"description": "所属探索意图 ID（可省略，默认当前意图）",
+					},
+					"asset_id": map[string]any{
+						"type":        "string",
+						"description": "关联的资产节点 ID（可选）",
+					},
+					"traffic_id": map[string]any{
+						"type":        "string",
+						"description": "佐证该事实的流量记录 ID（可选）",
+					},
+					"summary": map[string]any{
+						"type":        "string",
+						"description": "简明事实摘要",
+					},
+					"detail": map[string]any{
+						"type":        "string",
+						"description": "详细观察内容",
+					},
+					"confidence": map[string]any{
+						"type":        "string",
+						"enum":        []string{"high", "medium", "low"},
+						"description": "置信度",
+					},
+				},
+				"required": []string{"summary"},
+			},
+		},
+		{
+			Name:        "record_finding",
+			Description: "记录一条经证据证实的注册防御缺陷或漏洞（Finding）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"intent_id": map[string]any{
+						"type":        "string",
+						"description": "所属意图 ID（可省略，默认当前意图）",
+					},
+					"asset_id": map[string]any{
+						"type":        "string",
+						"description": "关联资产 ID（可选）",
+					},
+					"severity": map[string]any{
+						"type":        "string",
+						"enum":        []string{"critical", "high", "medium", "low", "info"},
+						"description": "风险等级",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "缺陷标题",
+					},
+					"entry_point": map[string]any{
+						"type":        "string",
+						"description": "受影响入口或接口路径",
+					},
+					"auth_method": map[string]any{
+						"type":        "string",
+						"description": "涉及的认证方式（如 email / sms / password / api）",
+					},
+					"summary": map[string]any{
+						"type":        "string",
+						"description": "缺陷成因与复现摘要",
+					},
+					"remediation": map[string]any{
+						"type":        "string",
+						"description": "可落地的修复建议",
+					},
+					"evidence_ids": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "关联的 traffic_id 列表",
+					},
+				},
+				"required": []string{"severity", "title", "summary", "remediation"},
+			},
+		},
+		{
+			Name:        "search_worker_traces",
+			Description: "按关键词检索同一任务中其他 Worker 的近期操作轨迹，用于共享过程级发现、避免重复探测。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"keyword": map[string]any{
+						"type":        "string",
+						"description": "搜索关键词（留空返回最近轨迹）",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "返回条数上限（默认 10，最大 30）",
+					},
+				},
+			},
+		},
+	}
+}
+
+// Execute dispatches a tool call by name and returns a JSON-encoded result string.
+func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs string) (string, error) {
+	if strings.TrimSpace(rawArgs) == "" {
+		rawArgs = "{}"
+	}
+	switch toolName {
+	case "fetch_page_and_js":
+		return tb.execFetchPageAndJS(ctx, rawArgs)
+	case "http_probe":
+		return tb.execHTTPProbe(ctx, rawArgs)
+	case "mail_allocate":
+		return tb.execMailAllocate(ctx, rawArgs)
+	case "mail_wait_code":
+		return tb.execMailWaitCode(ctx, rawArgs)
+	case "record_asset":
+		return tb.execRecordAsset(ctx, rawArgs)
+	case "record_fact":
+		return tb.execRecordFact(ctx, intentID, rawArgs)
+	case "record_finding":
+		return tb.execRecordFinding(ctx, intentID, rawArgs)
+	case "search_worker_traces":
+		return tb.execSearchTraces(rawArgs)
+	default:
+		return "", fmt.Errorf("unknown tool: %s", toolName)
+	}
+}
+
+// --- Tool implementations ---
+
+type fetchPageArgs struct {
+	URL        string `json:"url"`
+	MaxScripts int    `json:"max_scripts"`
+}
+
+type discoveredForm struct {
+	Action string   `json:"action"`
+	Method string   `json:"method"`
+	Inputs []string `json:"inputs"`
+}
+
+type fetchPageResult struct {
+	URL                 string           `json:"url"`
+	StatusCode          int              `json:"status_code"`
+	TrafficID           string           `json:"traffic_id"`
+	Forms               []discoveredForm `json:"forms"`
+	Links               []string         `json:"links"`
+	ScriptsScanned      []string         `json:"scripts_scanned"`
+	ScriptsSkipped      []string         `json:"scripts_skipped,omitempty"`
+	DiscoveredEndpoints []string         `json:"discovered_endpoints"`
+	DefenseClues        []string         `json:"defense_clues"`
+	BodySnippet         string           `json:"body_snippet"`
+}
+
+var (
+	reFormTag     = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
+	reInputTag    = regexp.MustCompile(`(?is)<input\b([^>]*)>`)
+	reAnchorHref  = regexp.MustCompile(`(?is)<a\b[^>]*href\s*=\s*["']([^"']+)["']`)
+	reScriptTag   = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`)
+	reAttrAction  = regexp.MustCompile(`(?i)\baction\s*=\s*["']([^"']*)["']`)
+	reAttrMethod  = regexp.MustCompile(`(?i)\bmethod\s*=\s*["']([^"']*)["']`)
+	reAttrName    = regexp.MustCompile(`(?i)\bname\s*=\s*["']([^"']+)["']`)
+	reAttrType    = regexp.MustCompile(`(?i)\btype\s*=\s*["']([^"']+)["']`)
+	reAttrSrc     = regexp.MustCompile(`(?i)\bsrc\s*=\s*["']([^"']+)["']`)
+	reAPIPath     = regexp.MustCompile(`["'\x60]((?:/[a-zA-Z0-9._-]+){2,}(?:\?[a-zA-Z0-9_=&%-]+)?)["'\x60]`)
+	reFullAPIURL  = regexp.MustCompile(`["'\x60](https?://[a-zA-Z0-9._:-]+(?:/[a-zA-Z0-9._-]+){1,})["'\x60]`)
+	reDefenseHint = regexp.MustCompile(`(?i)\b(x-forwarded-for|x-real-ip|x-device-id|x-fingerprint|device[_-]?id|fingerprint|captcha|recaptcha|turnstile|geetest|hcaptcha|slider|csrf|nonce|signature|verify[_-]?code|send[_-]?code|otp|sms[_-]?code|rate[_-]?limit)\b`)
+)
+
+func (tb *ToolBox) execFetchPageAndJS(ctx context.Context, rawArgs string) (string, error) {
+	var args fetchPageArgs
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return "", fmt.Errorf("invalid fetch_page_and_js args: %w", err)
+	}
+	targetURL := strings.TrimSpace(args.URL)
+	if targetURL == "" {
+		return "", errors.New("url is required")
+	}
+	baseParsed, err := url.Parse(targetURL)
+	if err != nil || baseParsed.Scheme == "" || baseParsed.Host == "" {
+		return "", fmt.Errorf("invalid url: %s", targetURL)
+	}
+	maxScripts := args.MaxScripts
+	if maxScripts <= 0 {
+		maxScripts = 5
+	}
+	if maxScripts > 10 {
+		maxScripts = 10
+	}
+
+	status, _, body, trafficID, _, err := tb.doRequest(ctx, http.MethodGet, targetURL, nil, "")
+	if err != nil {
+		return "", err
+	}
+
+	forms := extractForms(body, baseParsed)
+	links := extractRelevantLinks(body, baseParsed)
+	inlineScripts, scriptURLs := extractScripts(body, baseParsed)
+
+	endpointSet := make(map[string]struct{})
+	clueSet := make(map[string]struct{})
+
+	for _, f := range forms {
+		if f.Action != "" {
+			endpointSet[f.Action] = struct{}{}
+		}
+	}
+	scanTextForClues(body, endpointSet, clueSet)
+	for _, inline := range inlineScripts {
+		scanTextForClues(inline, endpointSet, clueSet)
+	}
+
+	scanned := make([]string, 0, min(len(scriptURLs), maxScripts))
+	skipped := make([]string, 0)
+	for _, sURL := range scriptURLs {
+		if len(scanned) >= maxScripts {
+			break
+		}
+		parsedScript, parseErr := url.Parse(sURL)
+		if parseErr != nil || !strings.EqualFold(parsedScript.Host, baseParsed.Host) {
+			skipped = append(skipped, sURL)
+			continue
+		}
+		_, _, jsBody, _, _, jsErr := tb.doRequest(ctx, http.MethodGet, sURL, nil, "")
+		if jsErr != nil {
+			skipped = append(skipped, fmt.Sprintf("%s (%v)", sURL, jsErr))
+			continue
+		}
+		scanned = append(scanned, sURL)
+		scanTextForClues(jsBody, endpointSet, clueSet)
+	}
+
+	res := fetchPageResult{
+		URL:                 targetURL,
+		StatusCode:          status,
+		TrafficID:           trafficID,
+		Forms:               forms,
+		Links:               links,
+		ScriptsScanned:      scanned,
+		ScriptsSkipped:      skipped,
+		DiscoveredEndpoints: sortedKeys(endpointSet),
+		DefenseClues:        sortedKeys(clueSet),
+		BodySnippet:         truncateString(body, 1500),
+	}
+	return mustJSON(res), nil
+}
+
+type httpProbeArgs struct {
+	Method  string            `json:"method"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers"`
+	Body    string            `json:"body"`
+	Repeat  int               `json:"repeat"`
+}
+
+type httpProbeAttempt struct {
+	Attempt     int               `json:"attempt"`
+	StatusCode  int               `json:"status_code,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	BodySnippet string            `json:"body_snippet,omitempty"`
+	LatencyMs   int64             `json:"latency_ms"`
+	TrafficID   string            `json:"traffic_id,omitempty"`
+	Error       string            `json:"error,omitempty"`
+}
+
+type httpProbeResult struct {
+	Method   string             `json:"method"`
+	URL      string             `json:"url"`
+	Repeat   int                `json:"repeat"`
+	Attempts []httpProbeAttempt `json:"attempts"`
+}
+
+func (tb *ToolBox) execHTTPProbe(ctx context.Context, rawArgs string) (string, error) {
+	var args httpProbeArgs
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return "", fmt.Errorf("invalid http_probe args: %w", err)
+	}
+	targetURL := strings.TrimSpace(args.URL)
+	if targetURL == "" {
+		return "", errors.New("url is required")
+	}
+	method := strings.ToUpper(strings.TrimSpace(args.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	repeat := args.Repeat
+	if repeat <= 0 {
+		repeat = 1
+	}
+	if repeat > 10 {
+		repeat = 10
+	}
+
+	res := httpProbeResult{
+		Method:   method,
+		URL:      targetURL,
+		Repeat:   repeat,
+		Attempts: make([]httpProbeAttempt, 0, repeat),
+	}
+
+	for i := 1; i <= repeat; i++ {
+		status, hdrs, body, trafficID, latencyMs, err := tb.doRequest(ctx, method, targetURL, args.Headers, args.Body)
+		att := httpProbeAttempt{
+			Attempt:   i,
+			LatencyMs: latencyMs,
+			TrafficID: trafficID,
+		}
+		if err != nil {
+			att.Error = err.Error()
+			res.Attempts = append(res.Attempts, att)
+			if errors.Is(err, guardrails.ErrBudgetExceeded) ||
+				errors.Is(err, guardrails.ErrStopLossTriggered) ||
+				errors.Is(err, guardrails.ErrOutOfScopeHost) ||
+				errors.Is(err, guardrails.ErrOutOfScopePath) ||
+				errors.Is(err, guardrails.ErrUnauthorizedTarget) {
+				break
+			}
+			continue
+		}
+		att.StatusCode = status
+		att.Headers = flattenHeaders(hdrs)
+		att.BodySnippet = truncateString(body, 1200)
+		res.Attempts = append(res.Attempts, att)
+	}
+
+	return mustJSON(res), nil
+}
+
+func (tb *ToolBox) doRequest(
+	ctx context.Context,
+	method string,
+	targetURL string,
+	headers map[string]string,
+	body string,
+) (status int, respHeaders http.Header, respBody string, trafficID string, latencyMs int64, err error) {
+	capHolder := &trafficCapture{}
+	reqCtx := context.WithValue(ctx, trafficCaptureKey{}, capHolder)
+
+	var bodyReader io.Reader
+	if body != "" {
+		bodyReader = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, method, targetURL, bodyReader)
+	if err != nil {
+		return 0, nil, "", "", 0, fmt.Errorf("build http request: %w", err)
+	}
+	for k, v := range headers {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	if body != "" && req.Header.Get("Content-Type") == "" {
+		trimmed := strings.TrimSpace(body)
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			req.Header.Set("Content-Type", "application/json")
+		} else {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	}
+
+	start := time.Now()
+	resp, err := tb.httpClient.Do(req)
+	latencyMs = time.Since(start).Milliseconds()
+	trafficID = capHolder.get()
+	if err != nil {
+		return 0, nil, "", trafficID, latencyMs, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if readErr != nil {
+		return resp.StatusCode, resp.Header, "", trafficID, latencyMs, readErr
+	}
+	return resp.StatusCode, resp.Header, string(raw), trafficID, latencyMs, nil
+}
+
+func (tb *ToolBox) execMailAllocate(ctx context.Context, rawArgs string) (string, error) {
+	if tb.mailChannel == nil {
+		return mustJSON(map[string]any{
+			"configured": false,
+			"message":    "邮件验证通道未配置，请在「邮箱配置」中配置 Cloudflare Email Routing 或内置 SMTP 接收器。",
+		}), nil
+	}
+	var args struct {
+		Prefix string `json:"prefix"`
+	}
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+	if strings.TrimSpace(args.Prefix) == "" {
+		if tb.guard != nil {
+			args.Prefix = tb.guard.FormatTestCredential("mail")
+		} else {
+			args.Prefix = "gp_test"
+		}
+	}
+	email, err := tb.mailChannel.AllocateIdentity(ctx, args.Prefix)
+	if err != nil {
+		return "", err
+	}
+	return mustJSON(map[string]any{
+		"configured": true,
+		"email":      email,
+	}), nil
+}
+
+func (tb *ToolBox) execMailWaitCode(ctx context.Context, rawArgs string) (string, error) {
+	if tb.mailChannel == nil {
+		return mustJSON(map[string]any{
+			"configured": false,
+			"message":    "邮件验证通道未配置，无法等待验证邮件。",
+		}), nil
+	}
+	var args struct {
+		Recipient      string `json:"recipient"`
+		TimeoutSeconds int    `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return "", fmt.Errorf("invalid mail_wait_code args: %w", err)
+	}
+	if strings.TrimSpace(args.Recipient) == "" {
+		return "", errors.New("recipient is required")
+	}
+	sec := args.TimeoutSeconds
+	if sec <= 0 {
+		sec = 30
+	}
+	if sec > 120 {
+		sec = 120
+	}
+	msg, err := tb.mailChannel.WaitForCode(ctx, args.Recipient, time.Duration(sec)*time.Second)
+	if err != nil {
+		return mustJSON(map[string]any{
+			"configured": true,
+			"received":   false,
+			"error":      err.Error(),
+		}), nil
+	}
+	return mustJSON(map[string]any{
+		"configured":     true,
+		"received":       true,
+		"from":           msg.From,
+		"subject":        msg.Subject,
+		"extracted_code": msg.ExtractedCode,
+		"extracted_link": msg.ExtractedLink,
+		"body_snippet":   truncateString(msg.Body, 800),
+	}), nil
+}
+
+func (tb *ToolBox) execRecordAsset(ctx context.Context, rawArgs string) (string, error) {
+	if tb.sink == nil {
+		return "", errors.New("graph sink is not configured")
+	}
+	var in AssetInput
+	if err := json.Unmarshal([]byte(rawArgs), &in); err != nil {
+		return "", fmt.Errorf("invalid record_asset args: %w", err)
+	}
+	if strings.TrimSpace(in.NodeType) == "" || strings.TrimSpace(in.Name) == "" {
+		return "", errors.New("node_type and name are required")
+	}
+	id, err := tb.sink.RecordAsset(ctx, in)
+	if err != nil {
+		return "", err
+	}
+	return mustJSON(map[string]any{"asset_id": id}), nil
+}
+
+func (tb *ToolBox) execRecordFact(ctx context.Context, intentID, rawArgs string) (string, error) {
+	if tb.sink == nil {
+		return "", errors.New("graph sink is not configured")
+	}
+	var in FactInput
+	if err := json.Unmarshal([]byte(rawArgs), &in); err != nil {
+		return "", fmt.Errorf("invalid record_fact args: %w", err)
+	}
+	if strings.TrimSpace(in.IntentID) == "" {
+		in.IntentID = intentID
+	}
+	if strings.TrimSpace(in.Summary) == "" {
+		return "", errors.New("summary is required")
+	}
+	id, err := tb.sink.RecordFact(ctx, in)
+	if err != nil {
+		return "", err
+	}
+	return mustJSON(map[string]any{"fact_id": id}), nil
+}
+
+func (tb *ToolBox) execRecordFinding(ctx context.Context, intentID, rawArgs string) (string, error) {
+	if tb.sink == nil {
+		return "", errors.New("graph sink is not configured")
+	}
+	var in FindingInput
+	if err := json.Unmarshal([]byte(rawArgs), &in); err != nil {
+		return "", fmt.Errorf("invalid record_finding args: %w", err)
+	}
+	if strings.TrimSpace(in.IntentID) == "" {
+		in.IntentID = intentID
+	}
+	if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Severity) == "" {
+		return "", errors.New("severity and title are required")
+	}
+	id, err := tb.sink.RecordFinding(ctx, in)
+	if err != nil {
+		return "", err
+	}
+	return mustJSON(map[string]any{"finding_id": id}), nil
+}
+
+func (tb *ToolBox) execSearchTraces(rawArgs string) (string, error) {
+	if tb.sink == nil {
+		return mustJSON(map[string]any{"traces": []TraceEntry{}}), nil
+	}
+	var args struct {
+		Keyword string `json:"keyword"`
+		Limit   int    `json:"limit"`
+	}
+	_ = json.Unmarshal([]byte(rawArgs), &args)
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 30 {
+		limit = 30
+	}
+	traces := tb.sink.SearchTraces(args.Keyword, limit)
+	return mustJSON(map[string]any{"traces": traces}), nil
+}
+
+// --- HTML & JS extraction helpers ---
+
+func extractForms(html string, base *url.URL) []discoveredForm {
+	matches := reFormTag.FindAllStringSubmatch(html, 20)
+	out := make([]discoveredForm, 0, len(matches))
+	for _, m := range matches {
+		attrs, inner := m[1], m[2]
+		action := ""
+		if am := reAttrAction.FindStringSubmatch(attrs); len(am) > 1 {
+			action = resolveURL(base, strings.TrimSpace(am[1]))
+		}
+		method := "GET"
+		if mm := reAttrMethod.FindStringSubmatch(attrs); len(mm) > 1 && strings.TrimSpace(mm[1]) != "" {
+			method = strings.ToUpper(strings.TrimSpace(mm[1]))
+		}
+		inputs := make([]string, 0)
+		for _, im := range reInputTag.FindAllStringSubmatch(inner, 40) {
+			inAttrs := im[1]
+			name := ""
+			typ := "text"
+			if nm := reAttrName.FindStringSubmatch(inAttrs); len(nm) > 1 {
+				name = nm[1]
+			}
+			if tm := reAttrType.FindStringSubmatch(inAttrs); len(tm) > 1 {
+				typ = tm[1]
+			}
+			if name != "" {
+				inputs = append(inputs, fmt.Sprintf("%s(%s)", name, typ))
+			}
+		}
+		out = append(out, discoveredForm{
+			Action: action,
+			Method: method,
+			Inputs: inputs,
+		})
+	}
+	return out
+}
+
+func extractRelevantLinks(html string, base *url.URL) []string {
+	matches := reAnchorHref.FindAllStringSubmatch(html, 100)
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	for _, m := range matches {
+		href := strings.TrimSpace(m[1])
+		if href == "" || strings.HasPrefix(href, "#") || strings.HasPrefix(strings.ToLower(href), "javascript:") {
+			continue
+		}
+		resolved := resolveURL(base, href)
+		if _, ok := seen[resolved]; ok {
+			continue
+		}
+		if isAuthRelated(resolved) {
+			seen[resolved] = struct{}{}
+			out = append(out, resolved)
+		}
+	}
+	return out
+}
+
+func extractScripts(html string, base *url.URL) (inline []string, external []string) {
+	matches := reScriptTag.FindAllStringSubmatch(html, 50)
+	seen := make(map[string]struct{})
+	for _, m := range matches {
+		attrs, inner := m[1], m[2]
+		if sm := reAttrSrc.FindStringSubmatch(attrs); len(sm) > 1 {
+			resolved := resolveURL(base, strings.TrimSpace(sm[1]))
+			if _, ok := seen[resolved]; !ok && resolved != "" {
+				seen[resolved] = struct{}{}
+				external = append(external, resolved)
+			}
+		} else if strings.TrimSpace(inner) != "" {
+			inline = append(inline, inner)
+		}
+	}
+	return inline, external
+}
+
+func scanTextForClues(text string, endpointSet, clueSet map[string]struct{}) {
+	for _, m := range reAPIPath.FindAllStringSubmatch(text, 200) {
+		p := m[1]
+		if isStaticAsset(p) {
+			continue
+		}
+		if isAuthRelated(p) || strings.HasPrefix(p, "/api/") || strings.Contains(p, "/v") {
+			endpointSet[p] = struct{}{}
+		}
+	}
+	for _, m := range reFullAPIURL.FindAllStringSubmatch(text, 100) {
+		u := m[1]
+		if isStaticAsset(u) {
+			continue
+		}
+		if isAuthRelated(u) {
+			endpointSet[u] = struct{}{}
+		}
+	}
+	for _, m := range reDefenseHint.FindAllStringSubmatch(text, 200) {
+		clueSet[strings.ToLower(m[1])] = struct{}{}
+	}
+}
+
+func isAuthRelated(s string) bool {
+	low := strings.ToLower(s)
+	keywords := []string{
+		"register", "signup", "sign-up", "sign_up", "auth", "login", "signin",
+		"verify", "code", "sms", "otp", "email", "captcha", "account", "user",
+		"check", "create", "send", "token", "onboard", "join",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStaticAsset(p string) bool {
+	low := strings.ToLower(p)
+	for _, ext := range []string{".js", ".mjs", ".cjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map"} {
+		if strings.HasSuffix(low, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveURL(base *url.URL, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	ref, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return base.ResolveReference(ref).String()
+}
+
+func flattenHeaders(h http.Header) map[string]string {
+	out := make(map[string]string, len(h))
+	for k, vals := range h {
+		out[k] = strings.Join(vals, ", ")
+	}
+	return out
+}
+
+func truncateString(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "...[TRUNCATED]"
+}
+
+func sortedKeys(m map[string]struct{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	// Simple insertion sort to avoid extra import overhead; slices are small.
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j] < out[j-1]; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
+func mustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf(`{"error":%q}`, err.Error())
+	}
+	return string(b)
+}
