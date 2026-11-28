@@ -56,7 +56,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-[#1E293B] hover:text-slate-100 cursor-pointer"
-            aria-label="Close drawer"
+            aria-label="关闭抽屉"
             @click="emit('close')"
           >
             <X class="h-4 w-4" />

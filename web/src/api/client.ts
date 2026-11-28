@@ -1,337 +1,287 @@
-import {
-  DEMO_GRAPHS,
-  DEMO_HEALTH,
-  DEMO_LAB_INFO,
-  DEMO_MAIL_CONFIG,
-  DEMO_PROJECTS,
-  DEMO_RUNS,
-  DEMO_TRAFFIC,
-  renderMarkdownReport,
-} from './demoData'
+import { FALLBACK_PRESETS, FALLBACK_TEMPLATES } from './fallbackData'
 import type {
-  CreateProjectPayload,
+  ActivityEvent,
+  AssetGraphResponse,
+  CreateTaskInput,
+  Finding,
   HealthStatus,
-  ImportPayload,
-  ImportResult,
-  LabInfo,
+  ImportAssetInput,
+  ImportAssetResult,
+  LLMConfig,
+  LLMTestResult,
   MailConfig,
   MailTestResult,
-  Project,
-  ProjectGraphs,
-  RunReport,
+  Task,
+  TaskDetail,
+  TaskGraphResponse,
+  TemplatesResponse,
   TrafficRecord,
 } from './types'
 
-// Stateful in-memory fallback store so every action works smoothly even when offline.
-let demoMode = false
-const demoProjects: Project[] = structuredClone(DEMO_PROJECTS)
-const demoRuns: RunReport[] = structuredClone(DEMO_RUNS)
-const demoTraffic: TrafficRecord[] = structuredClone(DEMO_TRAFFIC)
-let demoMailConfig: MailConfig = structuredClone(DEMO_MAIL_CONFIG)
-const demoGraphs: ProjectGraphs = structuredClone(DEMO_GRAPHS)
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  })
 
-export function isDemoMode(): boolean {
-  return demoMode
-}
-
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const controller = new AbortController()
-  const timeoutId = window.setTimeout(() => controller.abort(), 6000)
-  try {
-    const res = await fetch(url, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(init?.headers ?? {}),
-      },
-      signal: controller.signal,
-    })
-    if (!res.ok) {
+  if (!res.ok) {
+    let message = `请求失败（HTTP ${res.status}）`
+    try {
+      const payload = (await res.json()) as { error?: string; message?: string }
+      if (payload.error || payload.message) {
+        message = payload.error || payload.message || message
+      }
+    } catch {
       const text = await res.text().catch(() => '')
-      throw new Error(`HTTP ${res.status}: ${text || res.statusText}`)
+      if (text) message = text
     }
-    demoMode = false
-    return (await res.json()) as T
-  } finally {
-    window.clearTimeout(timeoutId)
+    throw new Error(message)
   }
+
+  if (res.status === 204) {
+    return undefined as T
+  }
+  return (await res.json()) as T
 }
 
-async function requestText(url: string, init?: RequestInit): Promise<string> {
-  const controller = new AbortController()
-  const timeoutId = window.setTimeout(() => controller.abort(), 6000)
+export async function getHealth(): Promise<HealthStatus> {
+  return requestJson<HealthStatus>('/healthz')
+}
+
+export async function getTemplates(): Promise<TemplatesResponse> {
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal })
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${res.statusText}`)
+    const data = await requestJson<TemplatesResponse>('/api/v1/templates')
+    if (data?.templates?.length) {
+      return {
+        templates: data.templates,
+        presets: data.presets?.length ? data.presets : FALLBACK_PRESETS,
+      }
     }
-    demoMode = false
-    return await res.text()
-  } finally {
-    window.clearTimeout(timeoutId)
+  } catch {
+    // 后端未就绪时使用内置中文模板兜底
+  }
+  return {
+    templates: FALLBACK_TEMPLATES,
+    presets: FALLBACK_PRESETS,
   }
 }
 
-export const api = {
-  async getHealth(): Promise<{ data: HealthStatus; offline: boolean }> {
-    try {
-      const data = await requestJson<HealthStatus>('/healthz')
-      return { data, offline: false }
-    } catch {
-      demoMode = true
-      return {
-        data: { ...DEMO_HEALTH, timestamp: new Date().toISOString() },
-        offline: true,
-      }
-    }
-  },
-
-  async listProjects(): Promise<Project[]> {
-    try {
-      const res = await requestJson<{ projects?: Project[] } | Project[]>('/api/v1/projects')
-      const list = Array.isArray(res) ? res : (res.projects ?? [])
-      return list.length > 0 ? list : demoProjects
-    } catch {
-      demoMode = true
-      return [...demoProjects]
-    }
-  },
-
-  async createProject(payload: CreateProjectPayload): Promise<Project> {
-    try {
-      return await requestJson<Project>('/api/v1/projects', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })
-    } catch {
-      demoMode = true
-      const now = new Date().toISOString()
-      const created: Project = {
-        ...payload,
-        id: `proj_${Math.random().toString(16).slice(2, 10)}`,
-        created_at: now,
-        updated_at: now,
-      }
-      demoProjects.unshift(created)
-      return created
-    }
-  },
-
-  async importTraffic(projectId: string, payload: ImportPayload): Promise<ImportResult> {
-    try {
-      return await requestJson<ImportResult>(`/api/v1/projects/${encodeURIComponent(projectId)}/import`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })
-    } catch {
-      demoMode = true
-      const endpoints = extractUrlsFromText(payload.content)
-      const discovered = endpoints.length > 0 ? endpoints : ['/lab/h5/register', '/lab/api/v1/email/send-code']
-      for (const ep of discovered) {
-        const nodeId = `ep_import_${Math.random().toString(16).slice(2, 6)}`
-        if (!demoGraphs.asset_graph.nodes.some((n) => n.label.includes(ep))) {
-          demoGraphs.asset_graph.nodes.push({
-            id: nodeId,
-            type: 'endpoint',
-            label: `POST ${ep}`,
-            subtitle: `Imported via ${payload.format.toUpperCase()}`,
-            status: 'weak',
-          })
-          demoGraphs.asset_graph.edges.push({
-            id: `ae_imp_${nodeId}`,
-            source: 'auth_h5',
-            target: nodeId,
-            label: 'imported',
-            status: 'weak',
-          })
-        }
-      }
-      return {
-        imported_entries: discovered.length,
-        discovered_endpoints: discovered,
-        message: `Parsed ${discovered.length} endpoint(s) from ${payload.format.toUpperCase()} (Demo Mode).`,
-      }
-    }
-  },
-
-  async getProjectGraph(projectId: string): Promise<ProjectGraphs> {
-    try {
-      const res = await requestJson<ProjectGraphs>(`/api/v1/projects/${encodeURIComponent(projectId)}/graph`)
-      if (res?.asset_graph?.nodes?.length || res?.exploration_graph?.nodes?.length) {
-        return res
-      }
-      return { ...demoGraphs, project_id: projectId }
-    } catch {
-      demoMode = true
-      return { ...demoGraphs, project_id: projectId }
-    }
-  },
-
-  async listRuns(projectId?: string): Promise<RunReport[]> {
-    try {
-      const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''
-      const res = await requestJson<{ runs?: RunReport[] } | RunReport[]>(`/api/v1/runs${query}`)
-      const list = Array.isArray(res) ? res : (res.runs ?? [])
-      return list.length > 0 ? list : demoRuns
-    } catch {
-      demoMode = true
-      return [...demoRuns]
-    }
-  },
-
-  async getRun(runId: string): Promise<RunReport> {
-    try {
-      return await requestJson<RunReport>(`/api/v1/runs/${encodeURIComponent(runId)}`)
-    } catch {
-      demoMode = true
-      return demoRuns.find((r) => r.run_id === runId) ?? demoRuns[0]
-    }
-  },
-
-  async startRun(projectId: string, playbooks?: string[]): Promise<RunReport> {
-    try {
-      return await requestJson<RunReport>('/api/v1/runs', {
-        method: 'POST',
-        body: JSON.stringify({
-          project_id: projectId,
-          playbooks: playbooks ?? ['PB-01', 'PB-02', 'PB-03', 'PB-04', 'PB-05', 'PB-06', 'PB-07'],
-        }),
-      })
-    } catch {
-      demoMode = true
-      const base = structuredClone(DEMO_RUNS[0])
-      const runId = `run_lab_${Math.random().toString(16).slice(2, 8)}`
-      base.run_id = runId
-      base.project_id = projectId
-      base.created_at = new Date().toISOString()
-      demoRuns.unshift(base)
-      return base
-    }
-  },
-
-  async retestRun(runId: string): Promise<RunReport> {
-    try {
-      return await requestJson<RunReport>(`/api/v1/runs/${encodeURIComponent(runId)}/retest`, {
-        method: 'POST',
-      })
-    } catch {
-      demoMode = true
-      const existing = demoRuns.find((r) => r.run_id === runId) ?? DEMO_RUNS[0]
-      const next = structuredClone(existing)
-      next.run_id = `run_retest_${Math.random().toString(16).slice(2, 8)}`
-      next.created_at = new Date().toISOString()
-      // Show slight realistic variance on retest
-      next.requests_used = existing.requests_used + 2
-      demoRuns.unshift(next)
-      return next
-    }
-  },
-
-  async exportReport(runId: string, format: 'markdown' | 'json', fallbackRun?: RunReport, projectName?: string): Promise<string> {
-    try {
-      const url = `/api/v1/runs/${encodeURIComponent(runId)}/report?format=${format}`
-      return await requestText(url)
-    } catch {
-      demoMode = true
-      const run = fallbackRun ?? demoRuns.find((r) => r.run_id === runId) ?? demoRuns[0]
-      if (format === 'json') {
-        return JSON.stringify(run, null, 2)
-      }
-      return renderMarkdownReport(run, projectName)
-    }
-  },
-
-  async listTraffic(runId?: string, limit = 100): Promise<TrafficRecord[]> {
-    try {
-      const params = new URLSearchParams()
-      if (runId) params.set('run_id', runId)
-      params.set('limit', String(limit))
-      const res = await requestJson<{ records?: TrafficRecord[] } | TrafficRecord[]>(
-        `/api/v1/traffic?${params.toString()}`,
-      )
-      const list = Array.isArray(res) ? res : (res.records ?? [])
-      return list.length > 0 ? list : demoTraffic
-    } catch {
-      demoMode = true
-      if (!runId) return [...demoTraffic]
-      const filtered = demoTraffic.filter((t) => t.run_id === runId)
-      return filtered.length > 0 ? filtered : [...demoTraffic]
-    }
-  },
-
-  async getMailConfig(): Promise<MailConfig> {
-    try {
-      return await requestJson<MailConfig>('/api/v1/mail/config')
-    } catch {
-      demoMode = true
-      return { ...demoMailConfig }
-    }
-  },
-
-  async updateMailConfig(cfg: MailConfig): Promise<MailConfig> {
-    try {
-      return await requestJson<MailConfig>('/api/v1/mail/config', {
-        method: 'PUT',
-        body: JSON.stringify(cfg),
-      })
-    } catch {
-      demoMode = true
-      demoMailConfig = { ...cfg }
-      return { ...demoMailConfig }
-    }
-  },
-
-  async testMailConfig(cfg?: MailConfig): Promise<MailTestResult> {
-    try {
-      return await requestJson<MailTestResult>('/api/v1/mail/test', {
-        method: 'POST',
-        body: cfg ? JSON.stringify(cfg) : undefined,
-      })
-    } catch {
-      demoMode = true
-      const active = cfg ?? demoMailConfig
-      const ok = Boolean(active.domain && (active.mode === 'pull' ? active.worker_url : active.webhook_url))
-      return {
-        ok,
-        status_code: ok ? 200 : 400,
-        latency_ms: ok ? 42 : 0,
-        message: ok
-          ? `Simulated Cloudflare ${active.mode.toUpperCase()} health check passed for @${active.domain} (Demo Mode).`
-          : 'Please provide both a Catch-All Domain and Worker/Webhook URL.',
-        checked_at: new Date().toISOString(),
-      }
-    }
-  },
-
-  async getLabInfo(): Promise<LabInfo> {
-    try {
-      return await requestJson<LabInfo>('/lab/info')
-    } catch {
-      demoMode = true
-      return DEMO_LAB_INFO
-    }
-  },
-
-  async resetLab(): Promise<{ status: string }> {
-    try {
-      return await requestJson<{ status: string }>('/lab/reset', { method: 'POST' })
-    } catch {
-      demoMode = true
-      return { status: 'reset (demo)' }
-    }
-  },
+export async function listTasks(): Promise<Task[]> {
+  const data = await requestJson<{ tasks?: Task[] } | Task[]>('/api/v1/tasks')
+  if (Array.isArray(data)) return data
+  return data.tasks ?? []
 }
 
-function extractUrlsFromText(text: string): string[] {
-  const matches = text.match(/https?:\/\/[^\s"'`]+/g) ?? []
-  const paths = new Set<string>()
-  for (const raw of matches) {
+export async function createTask(input: CreateTaskInput): Promise<Task> {
+  return requestJson<Task>('/api/v1/tasks', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function getTask(id: string): Promise<TaskDetail> {
+  const data = await requestJson<TaskDetail>(`/api/v1/tasks/${encodeURIComponent(id)}`)
+  return {
+    task: data.task,
+    todos: data.todos ?? [],
+    intents: data.intents ?? [],
+    activities: data.activities ?? [],
+    findings: data.findings ?? [],
+  }
+}
+
+export async function startTask(id: string): Promise<Task> {
+  return requestJson<Task>(`/api/v1/tasks/${encodeURIComponent(id)}/start`, {
+    method: 'POST',
+  })
+}
+
+export async function pauseTask(id: string): Promise<Task> {
+  return requestJson<Task>(`/api/v1/tasks/${encodeURIComponent(id)}/pause`, {
+    method: 'POST',
+  })
+}
+
+export async function resumeTask(id: string): Promise<Task> {
+  return requestJson<Task>(`/api/v1/tasks/${encodeURIComponent(id)}/resume`, {
+    method: 'POST',
+  })
+}
+
+export async function stopTask(id: string): Promise<Task> {
+  return requestJson<Task>(`/api/v1/tasks/${encodeURIComponent(id)}/stop`, {
+    method: 'POST',
+  })
+}
+
+export async function sendTaskHint(id: string, content: string): Promise<{ ok?: boolean; hint_id?: string }> {
+  return requestJson<{ ok?: boolean; hint_id?: string }>(`/api/v1/tasks/${encodeURIComponent(id)}/hint`, {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  })
+}
+
+export interface TaskEventStreamHandlers {
+  onEvent: (event: ActivityEvent) => void
+  onOpen?: () => void
+  onError?: () => void
+}
+
+const KNOWN_SSE_EVENT_NAMES = [
+  'planner_think',
+  'todo_updated',
+  'intent_dispatched',
+  'worker_tool_call',
+  'worker_tool_result',
+  'graph_updated',
+  'finding_created',
+  'human_hint',
+  'task_status',
+  'activity',
+]
+
+export function subscribeTaskEvents(taskId: string, handlers: TaskEventStreamHandlers): () => void {
+  const source = new EventSource(`/api/v1/tasks/${encodeURIComponent(taskId)}/events`)
+
+  const handlePayload = (raw: string, fallbackType?: string) => {
+    if (!raw) return
     try {
-      const u = new URL(raw)
-      paths.add(u.pathname)
+      const parsed = JSON.parse(raw) as Partial<ActivityEvent>
+      const event: ActivityEvent = {
+        id: parsed.id || `evt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        task_id: parsed.task_id || taskId,
+        type: parsed.type || fallbackType || 'planner_think',
+        actor: parsed.actor || parsed.worker || 'system',
+        worker: parsed.worker,
+        tool_name: parsed.tool_name,
+        title: parsed.title || '收到新的探索事件',
+        detail: parsed.detail,
+        summary: parsed.summary,
+        metadata: parsed.metadata,
+        created_at: parsed.created_at || new Date().toISOString(),
+      }
+      handlers.onEvent(event)
     } catch {
-      // ignore invalid url
+      // 忽略心跳或非 JSON 注释帧
     }
   }
-  return Array.from(paths).slice(0, 6)
+
+  source.onopen = () => {
+    handlers.onOpen?.()
+  }
+
+  source.onmessage = (ev) => {
+    handlePayload(ev.data)
+  }
+
+  for (const eventName of KNOWN_SSE_EVENT_NAMES) {
+    source.addEventListener(eventName, (ev) => {
+      const messageEv = ev as MessageEvent<string>
+      handlePayload(messageEv.data, eventName)
+    })
+  }
+
+  source.onerror = () => {
+    handlers.onError?.()
+  }
+
+  return () => {
+    source.close()
+  }
+}
+
+export async function getTaskGraph(id: string): Promise<TaskGraphResponse> {
+  const data = await requestJson<TaskGraphResponse>(`/api/v1/tasks/${encodeURIComponent(id)}/graph`)
+  return {
+    nodes: data.nodes ?? [],
+    edges: data.edges ?? [],
+    anchors: data.anchors ?? [],
+  }
+}
+
+export async function getTaskFindings(id: string): Promise<Finding[]> {
+  const data = await requestJson<{ findings?: Finding[] } | Finding[]>(
+    `/api/v1/tasks/${encodeURIComponent(id)}/findings`,
+  )
+  if (Array.isArray(data)) return data
+  return data.findings ?? []
+}
+
+export async function retestFinding(findingId: string, note?: string): Promise<{ ok?: boolean; finding?: Finding; message?: string }> {
+  return requestJson<{ ok?: boolean; finding?: Finding; message?: string }>(
+    `/api/v1/findings/${encodeURIComponent(findingId)}/retest`,
+    {
+      method: 'POST',
+      body: JSON.stringify(note ? { note } : {}),
+    },
+  )
+}
+
+export async function getTaskReport(id: string, format: 'markdown' | 'json'): Promise<string> {
+  const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}/report?format=${format}`)
+  if (!res.ok) {
+    throw new Error(`导出报告失败（HTTP ${res.status}）`)
+  }
+  return await res.text()
+}
+
+export async function getAssetGraph(): Promise<AssetGraphResponse> {
+  const data = await requestJson<AssetGraphResponse>('/api/v1/assets/graph')
+  return {
+    nodes: data.nodes ?? [],
+    edges: data.edges ?? [],
+  }
+}
+
+export async function importAssets(input: ImportAssetInput): Promise<ImportAssetResult> {
+  return requestJson<ImportAssetResult>('/api/v1/assets/import', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function listTraffic(taskId?: string): Promise<TrafficRecord[]> {
+  const query = taskId ? `?task_id=${encodeURIComponent(taskId)}` : ''
+  const data = await requestJson<{ records?: TrafficRecord[] } | TrafficRecord[]>(`/api/v1/traffic${query}`)
+  if (Array.isArray(data)) return data
+  return data.records ?? []
+}
+
+export async function getLLMConfig(): Promise<LLMConfig> {
+  return requestJson<LLMConfig>('/api/v1/llm/config')
+}
+
+export async function updateLLMConfig(config: Partial<LLMConfig>): Promise<LLMConfig> {
+  return requestJson<LLMConfig>('/api/v1/llm/config', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  })
+}
+
+export async function testLLMConfig(config?: Partial<LLMConfig>): Promise<LLMTestResult> {
+  return requestJson<LLMTestResult>('/api/v1/llm/test', {
+    method: 'POST',
+    body: JSON.stringify(config ?? {}),
+  })
+}
+
+export async function getMailConfig(): Promise<MailConfig> {
+  return requestJson<MailConfig>('/api/v1/mail/config')
+}
+
+export async function updateMailConfig(config: MailConfig): Promise<MailConfig> {
+  return requestJson<MailConfig>('/api/v1/mail/config', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  })
+}
+
+export async function testMailConfig(config?: Partial<MailConfig>): Promise<MailTestResult> {
+  return requestJson<MailTestResult>('/api/v1/mail/test', {
+    method: 'POST',
+    body: JSON.stringify(config ?? {}),
+  })
 }

@@ -1,167 +1,285 @@
 export interface HealthStatus {
   status: string
-  service: string
-  target_lab: boolean
-  timestamp: string
+  version?: string
+  target_lab_enabled?: boolean
+  llm_configured?: boolean
+  timestamp?: string
 }
 
-export interface Project {
+export interface TestTemplate {
+  id: string
+  name: string
+  category: string
+  description: string
+  default_checked: boolean
+  goal_prompt?: string
+  methodology_prompt?: string
+}
+
+export interface TemplatePreset {
   id: string
   name: string
   description: string
-  authorized: boolean
-  allowed_hosts: string[]
-  allowed_paths: string[]
-  max_qps: number
-  max_requests: number
-  dye_header: string
-  dye_value: string
-  credential_prefix: string
-  created_at: string
-  updated_at: string
+  template_ids: string[]
 }
 
-export interface CreateProjectPayload {
+export interface TemplatesResponse {
+  templates: TestTemplate[]
+  presets: TemplatePreset[]
+}
+
+export type TaskStatus = 'pending' | 'running' | 'paused' | 'completed' | 'stopped' | 'failed'
+
+export interface Task {
+  id: string
   name: string
-  description: string
-  authorized: boolean
-  allowed_hosts: string[]
-  allowed_paths: string[]
-  max_qps: number
+  target_url: string
+  template_ids: string[]
+  note?: string
+  allowed_hosts?: string[]
+  max_qps?: number
   max_requests: number
-  dye_header: string
-  dye_value: string
-  credential_prefix: string
+  requests_used: number
+  dye_header?: string
+  dye_value?: string
+  status: TaskStatus
+  error_message?: string
+  findings_count: number
+  critical_count?: number
+  high_count?: number
+  medium_count?: number
+  low_count?: number
+  assets_count?: number
+  created_at: string
+  updated_at?: string
+  started_at?: string
+  finished_at?: string
+}
+
+export interface CreateTaskInput {
+  name: string
+  target_url: string
+  template_ids: string[]
+  note?: string
+  har_or_curl?: string
+  allowed_hosts?: string[]
+  max_qps?: number
+  max_requests?: number
+  dye_header?: string
+  dye_value?: string
+  auto_start: boolean
+}
+
+export type TodoStatus = 'pending' | 'in_progress' | 'done' | 'blocked' | 'skipped'
+
+export interface TodoItem {
+  id: string
+  title: string
+  status: TodoStatus
+  priority?: number
+  worker?: string
+  note?: string
+  updated_at?: string
+}
+
+export type IntentStatus = 'queued' | 'running' | 'completed' | 'failed'
+
+export interface Intent {
+  id: string
+  title: string
+  goal_id?: string
+  worker?: string
+  status: IntentStatus
+  priority?: number
+  summary?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export type ActivityEventType =
+  | 'planner_think'
+  | 'todo_updated'
+  | 'intent_dispatched'
+  | 'worker_tool_call'
+  | 'worker_tool_result'
+  | 'graph_updated'
+  | 'finding_created'
+  | 'human_hint'
+  | 'task_status'
+
+export interface ActivityEvent {
+  id: string
+  task_id?: string
+  type: ActivityEventType | string
+  actor?: string
+  worker?: string
+  tool_name?: string
+  title: string
+  detail?: string
+  summary?: string
+  metadata?: Record<string, unknown>
+  created_at: string
+}
+
+export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info'
+export type RetestStatus = 'none' | 'pending' | 'running' | 'fixed' | 'open' | 'regressed'
+
+export interface Finding {
+  id: string
+  task_id: string
+  title: string
+  severity: Severity
+  entry_point: string
+  auth_method: string
+  template_id?: string
+  summary: string
+  remediation: string
+  evidence_ids: string[]
+  retest_status?: RetestStatus
+  retest_note?: string
+  retested_at?: string
+  created_at: string
+}
+
+export interface TaskDetail {
+  task: Task
+  todos: TodoItem[]
+  intents: Intent[]
+  activities: ActivityEvent[]
+  findings?: Finding[]
+}
+
+export type ExplorationNodeKind = 'goal' | 'intent' | 'fact' | 'finding' | 'hint'
+
+export interface ExplorationNode {
+  id: string
+  kind: ExplorationNodeKind | string
+  label: string
+  summary?: string
+  status?: string
+  severity?: Severity | string
+  asset_id?: string
+  traffic_id?: string
+  metadata?: Record<string, unknown>
+  position?: { x: number; y: number }
+  data?: Record<string, unknown>
+}
+
+export interface ExplorationEdge {
+  id: string
+  source: string
+  target: string
+  relation?: string
+  label?: string
+  animated?: boolean
+}
+
+export interface GraphAnchor {
+  node_id: string
+  asset_id: string
+  label?: string
+}
+
+export interface TaskGraphResponse {
+  nodes: ExplorationNode[]
+  edges: ExplorationEdge[]
+  anchors: GraphAnchor[]
 }
 
 export interface TrafficRecord {
   id: string
-  project_id: string
-  run_id: string
-  step_id: string
-  asset_node_id: string
+  task_id?: string
+  project_id?: string
   method: string
   url: string
-  req_headers: Record<string, string[]>
-  req_body: string
+  request_headers: Record<string, string>
+  request_body: string
   status_code: number
-  resp_headers: Record<string, string[]>
-  resp_body: string
-  duration_ms: number
-  dyed: boolean
-  error_message?: string
+  response_headers: Record<string, string>
+  response_body: string
+  latency_ms: number
+  dye_header?: string
+  dye_value?: string
+  dyed?: boolean
+  redacted?: boolean
   created_at: string
 }
 
-export type PlaybookStatus = 'blocked' | 'weak' | 'bypassed' | 'skipped' | 'error'
-export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info'
+export type AssetNodeKind = 'entry_point' | 'endpoint' | 'auth_method' | 'defense_control'
 
-export interface PlaybookResult {
-  playbook_id: string
-  playbook_name: string
-  entry_point_id: string
-  auth_method: string
-  status: PlaybookStatus
-  severity: FindingSeverity
-  summary: string
-  remediation: string
-  evidence_ids: string[]
-  metrics?: Record<string, unknown>
-}
-
-export interface MatrixCell {
-  entry_point_id: string
-  entry_label: string
-  playbook_id: string
-  playbook_label: string
-  auth_method: string
-  status: PlaybookStatus
-  severity: FindingSeverity
-  score: number // 0 (breached) .. 100 (strong)
-  evidence_id?: string
-}
-
-export interface RunReport {
-  run_id: string
-  project_id: string
-  status?: string
-  created_at?: string
-  results: PlaybookResult[]
-  matrix: MatrixCell[]
-  score: number
-  weakest_link: string
-  requests_used: number
-  summary?: string
-}
-
-export interface GraphNodeData {
+export interface AssetNode {
   id: string
-  type: 'entry' | 'auth' | 'endpoint' | 'defense' | 'run' | 'playbook' | 'outcome' | 'evidence'
+  kind: AssetNodeKind | string
   label: string
-  subtitle?: string
-  status?: PlaybookStatus | 'strong' | 'weak' | 'info'
-  severity?: FindingSeverity
-  meta?: Record<string, string | number | boolean>
-  evidence_id?: string
+  url?: string
+  method?: string
+  auth_method?: string
+  defense_type?: string
+  risk_level?: Severity | string
+  task_id?: string
+  metadata?: Record<string, unknown>
+  position?: { x: number; y: number }
+  data?: Record<string, unknown>
 }
 
-export interface GraphEdgeData {
+export interface AssetEdge {
   id: string
   source: string
   target: string
   label?: string
-  animated?: boolean
-  status?: PlaybookStatus | 'strong' | 'info'
+  relation?: string
 }
 
-export interface ProjectGraphs {
-  project_id: string
-  asset_graph: {
-    nodes: GraphNodeData[]
-    edges: GraphEdgeData[]
-  }
-  exploration_graph: {
-    nodes: GraphNodeData[]
-    edges: GraphEdgeData[]
-  }
+export interface AssetGraphResponse {
+  nodes: AssetNode[]
+  edges: AssetEdge[]
+}
+
+export interface ImportAssetInput {
+  task_id?: string
+  format?: 'har' | 'curl' | 'auto'
+  content: string
+}
+
+export interface ImportAssetResult {
+  imported_count?: number
+  entry_points_added?: number
+  endpoints_added?: number
+  message?: string
 }
 
 export interface MailConfig {
   domain: string
+  mode: 'pull' | 'push'
   worker_url: string
   webhook_url: string
   secret_token: string
-  mode: 'pull' | 'push'
   enabled: boolean
+  configured?: boolean
 }
 
 export interface MailTestResult {
   ok: boolean
-  status_code?: number
+  status?: string
+  message: string
   latency_ms?: number
+}
+
+export type LLMProvider = 'openai' | 'anthropic'
+
+export interface LLMConfig {
+  provider: LLMProvider
+  base_url: string
+  api_key?: string
+  masked_key?: string
+  model: string
+  max_tokens: number
+  configured: boolean
+}
+
+export interface LLMTestResult {
+  ok: boolean
   message: string
-  checked_at: string
-}
-
-export interface LabEntryInfo {
-  id: string
-  method: string
-  path: string
-  profile: string
-}
-
-export interface LabInfo {
-  name: string
-  entries: LabEntryInfo[]
-}
-
-export interface ImportPayload {
-  format: 'har' | 'curl'
-  content: string
-}
-
-export interface ImportResult {
-  imported_entries: number
-  discovered_endpoints: string[]
-  message: string
+  model?: string
+  latency_ms?: number
 }

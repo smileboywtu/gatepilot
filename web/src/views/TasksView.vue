@@ -1,0 +1,291 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import {
+  ArrowRight,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Square,
+} from 'lucide-vue-next'
+import Card from '@/components/ui/Card.vue'
+import Badge from '@/components/ui/Badge.vue'
+import Button from '@/components/ui/Button.vue'
+import Input from '@/components/ui/Input.vue'
+import Table from '@/components/ui/Table.vue'
+import { listTasks, pauseTask, resumeTask, startTask, stopTask } from '@/api/client'
+import { TASK_STATUS_META, getTemplateName } from '@/api/fallbackData'
+import { formatTime } from '@/lib/utils'
+import type { Task, TaskStatus, TestTemplate } from '@/api/types'
+
+defineProps<{
+  templates: TestTemplate[]
+}>()
+
+const emit = defineEmits<{
+  openCreateTask: []
+  openTask: [taskId: string]
+}>()
+
+const tasks = ref<Task[]>([])
+const loading = ref(false)
+const keyword = ref('')
+const statusFilter = ref<'all' | TaskStatus>('all')
+const busyTaskId = ref<string | null>(null)
+const errorMsg = ref('')
+
+async function loadTasks() {
+  loading.value = true
+  errorMsg.value = ''
+  try {
+    tasks.value = await listTasks()
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '拉取任务列表失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+const filteredTasks = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return tasks.value.filter((t) => {
+    if (statusFilter.value !== 'all' && t.status !== statusFilter.value) return false
+    if (!kw) return true
+    return (
+      t.name.toLowerCase().includes(kw) ||
+      t.target_url.toLowerCase().includes(kw) ||
+      t.id.toLowerCase().includes(kw)
+    )
+  })
+})
+
+async function handleAction(task: Task, action: 'start' | 'pause' | 'resume' | 'stop') {
+  busyTaskId.value = task.id
+  errorMsg.value = ''
+  try {
+    if (action === 'start') await startTask(task.id)
+    if (action === 'pause') await pauseTask(task.id)
+    if (action === 'resume') await resumeTask(task.id)
+    if (action === 'stop') await stopTask(task.id)
+    await loadTasks()
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '操作任务失败'
+  } finally {
+    busyTaskId.value = null
+  }
+}
+
+onMounted(() => {
+  loadTasks()
+})
+
+defineExpose({ refresh: loadTasks })
+</script>
+
+<template>
+  <div class="space-y-5">
+    <!-- 顶部栏 -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-xl font-semibold text-slate-100">评估任务</h1>
+        <p class="mt-0.5 text-xs text-slate-400">
+          通过测试模板下发 AI 自主探索任务，实时跟踪执行过程、探索链路与发现短板
+        </p>
+      </div>
+      <div class="flex items-center gap-2">
+        <Button variant="outline" size="sm" :disabled="loading" @click="loadTasks">
+          <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
+          <span>刷新</span>
+        </Button>
+        <Button variant="primary" size="sm" @click="emit('openCreateTask')">
+          <Plus class="h-4 w-4" />
+          <span>新建评估任务</span>
+        </Button>
+      </div>
+    </div>
+
+    <div
+      v-if="errorMsg"
+      class="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
+    >
+      {{ errorMsg }}
+    </div>
+
+    <!-- 筛选栏 -->
+    <Card :padded="false" class="p-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            v-for="item in [
+              { id: 'all' as const, label: '全部' },
+              { id: 'running' as const, label: '运行中' },
+              { id: 'paused' as const, label: '已暂停' },
+              { id: 'completed' as const, label: '已完成' },
+              { id: 'stopped' as const, label: '已停止' },
+              { id: 'failed' as const, label: '执行失败' },
+            ]"
+            :key="item.id"
+            type="button"
+            class="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            :class="
+              statusFilter === item.id
+                ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/40'
+                : 'text-slate-400 hover:bg-[#1E293B]/60 hover:text-slate-200 border border-transparent'
+            "
+            @click="statusFilter = item.id"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+
+        <div class="relative w-full sm:w-72">
+          <Search class="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-500" />
+          <Input v-model="keyword" placeholder="搜索任务名称或目标 URL..." class="pl-9" />
+        </div>
+      </div>
+    </Card>
+
+    <!-- 任务列表 -->
+    <div v-if="!filteredTasks.length" class="rounded-2xl border border-dashed border-[#1E293B] bg-[#0F172A]/40 py-16 text-center">
+      <div class="text-sm font-medium text-slate-300">
+        {{ tasks.length ? '没有匹配筛选条件的任务' : '还没有评估任务' }}
+      </div>
+      <p class="mt-1 text-xs text-slate-500">
+        点击「新建评估任务」，勾选测试模板即可一键启动自主注册防护红队评估。
+      </p>
+      <Button variant="primary" size="sm" class="mt-4" @click="emit('openCreateTask')">
+        <Plus class="h-4 w-4" />
+        <span>新建评估任务</span>
+      </Button>
+    </div>
+
+    <Table v-else>
+      <thead class="bg-[#0F172A] text-xs text-slate-400">
+        <tr class="border-b border-[#1E293B]">
+          <th class="px-4 py-3 font-medium">任务名称 / 目标 URL</th>
+          <th class="px-4 py-3 font-medium">状态</th>
+          <th class="px-4 py-3 font-medium">已选测试模板</th>
+          <th class="px-4 py-3 font-medium">发现数</th>
+          <th class="px-4 py-3 font-medium">请求消耗</th>
+          <th class="px-4 py-3 font-medium">创建时间</th>
+          <th class="px-4 py-3 text-right font-medium">操作</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-[#1E293B] bg-[#020617]/70 text-xs">
+        <tr
+          v-for="task in filteredTasks"
+          :key="task.id"
+          class="transition-colors hover:bg-[#0F172A]/70 cursor-pointer"
+          @click="emit('openTask', task.id)"
+        >
+          <td class="px-4 py-3.5">
+            <div class="font-medium text-slate-100">{{ task.name }}</div>
+            <div class="mt-0.5 max-w-xs truncate font-mono-code text-[11px] text-cyan-400">
+              {{ task.target_url }}
+            </div>
+            <div v-if="task.error_message" class="mt-1 max-w-xs truncate text-[11px] text-red-400">
+              {{ task.error_message }}
+            </div>
+          </td>
+          <td class="px-4 py-3.5">
+            <Badge :variant="TASK_STATUS_META[task.status]?.badge ?? 'slate'">
+              <span
+                v-if="task.status === 'running'"
+                class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400"
+              />
+              <span>{{ TASK_STATUS_META[task.status]?.label ?? task.status }}</span>
+            </Badge>
+          </td>
+          <td class="px-4 py-3.5">
+            <div class="flex max-w-xs flex-wrap gap-1">
+              <Badge
+                v-for="tplId in (task.template_ids || []).slice(0, 2)"
+                :key="tplId"
+                variant="slate"
+                class="text-[10px]"
+              >
+                {{ getTemplateName(tplId, templates) }}
+              </Badge>
+              <Badge v-if="(task.template_ids || []).length > 2" variant="slate" class="text-[10px]">
+                +{{ task.template_ids.length - 2 }}
+              </Badge>
+            </div>
+          </td>
+          <td class="px-4 py-3.5 font-mono-code">
+            <span :class="(task.findings_count ?? 0) > 0 ? 'font-semibold text-red-300' : 'text-slate-400'">
+              {{ task.findings_count ?? 0 }}
+            </span>
+          </td>
+          <td class="px-4 py-3.5">
+            <div class="w-28 space-y-1">
+              <div class="flex justify-between font-mono-code text-[11px] text-slate-300">
+                <span>{{ task.requests_used ?? 0 }}</span>
+                <span class="text-slate-500">/ {{ task.max_requests ?? 80 }}</span>
+              </div>
+              <div class="h-1.5 overflow-hidden rounded-full bg-[#1E293B]">
+                <div
+                  class="h-full rounded-full bg-gradient-to-r from-[#06B6D4] to-[#10B981]"
+                  :style="{
+                    width: `${Math.min(100, Math.round(((task.requests_used ?? 0) / Math.max(1, task.max_requests ?? 80)) * 100))}%`,
+                  }"
+                />
+              </div>
+            </div>
+          </td>
+          <td class="px-4 py-3.5 font-mono-code text-[11px] text-slate-400">
+            {{ formatTime(task.created_at) }}
+          </td>
+          <td class="px-4 py-3.5 text-right" @click.stop>
+            <div class="inline-flex items-center gap-1.5">
+              <Button
+                v-if="task.status === 'pending' || task.status === 'failed'"
+                variant="cyan"
+                size="sm"
+                :disabled="busyTaskId === task.id"
+                @click="handleAction(task, 'start')"
+              >
+                <Play class="h-3 w-3" />
+                <span>启动</span>
+              </Button>
+              <Button
+                v-if="task.status === 'running'"
+                variant="outline"
+                size="sm"
+                :disabled="busyTaskId === task.id"
+                @click="handleAction(task, 'pause')"
+              >
+                <Pause class="h-3 w-3" />
+                <span>暂停</span>
+              </Button>
+              <Button
+                v-if="task.status === 'paused'"
+                variant="emerald"
+                size="sm"
+                :disabled="busyTaskId === task.id"
+                @click="handleAction(task, 'resume')"
+              >
+                <Play class="h-3 w-3" />
+                <span>恢复</span>
+              </Button>
+              <Button
+                v-if="task.status === 'running' || task.status === 'paused'"
+                variant="destructive"
+                size="sm"
+                :disabled="busyTaskId === task.id"
+                @click="handleAction(task, 'stop')"
+              >
+                <Square class="h-3 w-3" />
+                <span>停止</span>
+              </Button>
+              <Button variant="ghost" size="sm" @click="emit('openTask', task.id)">
+                <span>工作台</span>
+                <ArrowRight class="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </td>
+        </tr>
+      </tbody>
+    </Table>
+  </div>
+</template>

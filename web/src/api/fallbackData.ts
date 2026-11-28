@@ -1,0 +1,156 @@
+import type {
+  ActivityEventType,
+  RetestStatus,
+  Severity,
+  TaskStatus,
+  TemplatePreset,
+  TestTemplate,
+  TodoStatus,
+} from './types'
+
+export const FALLBACK_TEMPLATES: TestTemplate[] = [
+  {
+    id: 'multi_entry_discovery',
+    name: '注册面测绘与多入口木桶短板对比',
+    category: '资产测绘',
+    description: '自动发现 Web / H5 / API 等所有注册与发码入口，对比不同入口防护水位差异，定位最薄弱短板。',
+    default_checked: true,
+  },
+  {
+    id: 'ip_ratelimit_spoof',
+    name: 'IP 频控与代理头伪造绕过',
+    category: '频控对抗',
+    description: '探测注册及发码接口的单 IP 频率限制，验证 X-Forwarded-For / X-Real-IP 等代理头是否可绕过限流。',
+    default_checked: true,
+  },
+  {
+    id: 'device_spoof',
+    name: '设备频控与设备伪造对抗',
+    category: '频控对抗',
+    description: '验证设备指纹字段（如 Device-Id / 客户端标识）缺失、篡改或随机轮换时，是否仍可批量完成注册。',
+    default_checked: true,
+  },
+  {
+    id: 'script_automation',
+    name: '脚本类自动化注册对抗',
+    category: '自动化对抗',
+    description: '检验纯 HTTP 脚本在无浏览器环境、固定 UA 或最小参数集下直接调用注册接口的拦截能力。',
+    default_checked: true,
+  },
+  {
+    id: 'code_captcha_bypass',
+    name: '短信/发码与验证码机制缺陷',
+    category: '人机与发码',
+    description: '排查验证码字段可空、重放复用、未绑定目标账号，以及发码接口高频刷取等机制缺陷。',
+    default_checked: true,
+  },
+  {
+    id: 'email_verification_bypass',
+    name: '邮箱二次校验与泛域名/别名绕过',
+    category: '邮箱注册',
+    description: '验证邮箱注册是否强制闭环激活、是否允许一次性域名或 +alias 别名无限派生注册。',
+    default_checked: false,
+  },
+  {
+    id: 'account_enumeration',
+    name: '账号枚举探测',
+    category: '信息泄露',
+    description: '通过响应状态码、错误文案与耗时差异，评估手机号/邮箱/用户名是否可被批量枚举碰撞。',
+    default_checked: false,
+  },
+]
+
+export const FALLBACK_PRESETS: TemplatePreset[] = [
+  {
+    id: 'full_checkup',
+    name: '上线前全面体检',
+    description: '覆盖全部 7 项注册防护评估模板，适合发版前完整排查木桶短板。',
+    template_ids: [
+      'multi_entry_discovery',
+      'ip_ratelimit_spoof',
+      'device_spoof',
+      'script_automation',
+      'code_captcha_bypass',
+      'email_verification_bypass',
+      'account_enumeration',
+    ],
+  },
+  {
+    id: 'quick_smoke',
+    name: '快速冒烟排查',
+    description: '聚焦入口发现、IP 频控与验证码绕过，快速验证核心注册防线。',
+    template_ids: ['multi_entry_discovery', 'ip_ratelimit_spoof', 'code_captcha_bypass'],
+  },
+  {
+    id: 'email_focus',
+    name: '邮箱注册专项',
+    description: '针对邮箱注册、激活闭环、别名绕过与账号枚举做深度探测。',
+    template_ids: ['multi_entry_discovery', 'email_verification_bypass', 'account_enumeration'],
+  },
+]
+
+export const TASK_STATUS_META: Record<
+  TaskStatus,
+  { label: string; badge: 'cyan' | 'amber' | 'emerald' | 'slate' | 'coral' | 'default' }
+> = {
+  pending: { label: '等待启动', badge: 'slate' },
+  running: { label: '运行中', badge: 'cyan' },
+  paused: { label: '已暂停', badge: 'amber' },
+  completed: { label: '已完成', badge: 'emerald' },
+  stopped: { label: '已停止', badge: 'slate' },
+  failed: { label: '执行失败', badge: 'coral' },
+}
+
+export const SEVERITY_META: Record<
+  Severity,
+  { label: string; badge: 'coral' | 'amber' | 'cyan' | 'emerald' | 'slate'; color: string }
+> = {
+  critical: { label: '危急', badge: 'coral', color: '#EF4444' },
+  high: { label: '高危', badge: 'amber', color: '#F59E0B' },
+  medium: { label: '中危', badge: 'cyan', color: '#06B6D4' },
+  low: { label: '低危', badge: 'emerald', color: '#10B981' },
+  info: { label: '提示', badge: 'slate', color: '#64748B' },
+}
+
+export const RETEST_STATUS_META: Record<
+  RetestStatus,
+  { label: string; badge: 'slate' | 'cyan' | 'emerald' | 'coral' | 'amber' }
+> = {
+  none: { label: '未复测', badge: 'slate' },
+  pending: { label: '排队复测', badge: 'cyan' },
+  running: { label: '复测中', badge: 'cyan' },
+  fixed: { label: '已修复', badge: 'emerald' },
+  open: { label: '仍存在', badge: 'coral' },
+  regressed: { label: '已回归', badge: 'amber' },
+}
+
+export const TODO_STATUS_META: Record<
+  TodoStatus,
+  { label: string; badge: 'slate' | 'cyan' | 'emerald' | 'coral' | 'amber' }
+> = {
+  pending: { label: '待执行', badge: 'slate' },
+  in_progress: { label: '探索中', badge: 'cyan' },
+  done: { label: '已完成', badge: 'emerald' },
+  blocked: { label: '受阻', badge: 'amber' },
+  skipped: { label: '已跳过', badge: 'slate' },
+}
+
+export const EVENT_TYPE_META: Record<
+  ActivityEventType | string,
+  { label: string; badge: 'cyan' | 'emerald' | 'amber' | 'coral' | 'slate' | 'default' }
+> = {
+  planner_think: { label: 'Planner 思考', badge: 'cyan' },
+  todo_updated: { label: '清单更新', badge: 'default' },
+  intent_dispatched: { label: '意图派发', badge: 'cyan' },
+  worker_tool_call: { label: '工具调用', badge: 'amber' },
+  worker_tool_result: { label: '工具返回', badge: 'emerald' },
+  graph_updated: { label: '图谱更新', badge: 'slate' },
+  finding_created: { label: '发现短板', badge: 'coral' },
+  human_hint: { label: '人工介入', badge: 'amber' },
+  task_status: { label: '状态变更', badge: 'slate' },
+}
+
+export function getTemplateName(templateId: string, templates: TestTemplate[] = FALLBACK_TEMPLATES): string {
+  const found = templates.find((t) => t.id === templateId)
+  return found ? found.name : templateId
+}

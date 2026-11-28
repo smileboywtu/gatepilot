@@ -1,458 +1,226 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import {
-  Activity,
-  Droplets,
-  FileBarChart2,
-  FolderKanban,
+  AlertCircle,
+  Bot,
   LayoutDashboard,
+  ListChecks,
   Mail,
   Network,
-  Play,
-  RefreshCw,
-  Wifi,
-  WifiOff,
+  Plus,
+  Radio,
 } from 'lucide-vue-next'
-import logoUrl from '@/assets/logo.svg'
-import { api } from '@/api/client'
-import { DEMO_GRAPHS, DEMO_LAB_INFO, DEMO_MAIL_CONFIG, DEMO_PROJECTS, DEMO_RUNS, DEMO_TRAFFIC } from '@/api/demoData'
-import type {
-  CreateProjectPayload,
-  ImportPayload,
-  LabInfo,
-  MailConfig,
-  MailTestResult,
-  Project,
-  ProjectGraphs,
-  RunReport,
-  TrafficRecord,
-} from '@/api/types'
-import { downloadTextFile } from '@/lib/utils'
-import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
-import Select from '@/components/ui/Select.vue'
-import TrafficReplayDrawer from '@/components/TrafficReplayDrawer.vue'
-import OverviewView from '@/views/OverviewView.vue'
-import ProjectsView from '@/views/ProjectsView.vue'
-import GraphView from '@/views/GraphView.vue'
+import Badge from '@/components/ui/Badge.vue'
+import CreateTaskModal from '@/components/CreateTaskModal.vue'
+import DashboardView from '@/views/DashboardView.vue'
+import TasksView from '@/views/TasksView.vue'
+import TaskWorkbenchView from '@/views/TaskWorkbenchView.vue'
+import AssetsView from '@/views/AssetsView.vue'
+import TrafficView from '@/views/TrafficView.vue'
 import MailConfigView from '@/views/MailConfigView.vue'
-import ReportsView from '@/views/ReportsView.vue'
+import LLMConfigView from '@/views/LLMConfigView.vue'
+import { getHealth, getLLMConfig, getTemplates } from '@/api/client'
+import { FALLBACK_TEMPLATES } from '@/api/fallbackData'
+import type { HealthStatus, Task, TestTemplate } from '@/api/types'
 
-type ViewKey = 'overview' | 'projects' | 'graph' | 'mail' | 'reports'
+type NavView = 'dashboard' | 'tasks' | 'assets' | 'traffic' | 'mail' | 'llm'
 
-const activeView = ref<ViewKey>('overview')
-const offlineDemo = ref(true)
-const loading = ref(false)
-const runningAssessment = ref(false)
-const resettingLab = ref(false)
-const savingMail = ref(false)
-const testingMail = ref(false)
-const exportingReport = ref(false)
+const activeView = ref<NavView>('dashboard')
+const activeTaskId = ref<string | null>(null)
+const createModalOpen = ref(false)
 
-const toast = ref<{ type: 'info' | 'success' | 'error'; message: string } | null>(null)
-let toastTimer: number | undefined
+const health = ref<HealthStatus | null>(null)
+const backendOnline = ref(false)
+const llmConfigured = ref<boolean | null>(null)
+const templates = ref<TestTemplate[]>(FALLBACK_TEMPLATES)
 
-const projects = ref<Project[]>([...DEMO_PROJECTS])
-const activeProjectId = ref<string>(DEMO_PROJECTS[0].id)
-const runs = ref<RunReport[]>([...DEMO_RUNS])
-const activeRunId = ref<string>(DEMO_RUNS[0].run_id)
-const traffic = ref<TrafficRecord[]>([...DEMO_TRAFFIC])
-const graphs = ref<ProjectGraphs>(structuredClone(DEMO_GRAPHS))
-const mailConfig = ref<MailConfig>({ ...DEMO_MAIL_CONFIG })
-const mailTestResult = ref<MailTestResult | null>(null)
-const labInfo = ref<LabInfo>(DEMO_LAB_INFO)
+const dashboardRef = ref<InstanceType<typeof DashboardView> | null>(null)
+const tasksRef = ref<InstanceType<typeof TasksView> | null>(null)
 
-const drawerOpen = ref(false)
-const drawerRecordId = ref<string | undefined>(undefined)
-const drawerFilter = ref<string | undefined>(undefined)
-
-const navItems: { id: ViewKey; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'overview', label: 'Overview & Heatmap', icon: LayoutDashboard },
-  { id: 'projects', label: 'Projects & Entries', icon: FolderKanban },
-  { id: 'graph', label: 'Dual Graph View', icon: Network },
-  { id: 'mail', label: 'Cloudflare Mail', icon: Mail },
-  { id: 'reports', label: 'Findings & Reports', icon: FileBarChart2 },
+const navItems: Array<{ id: NavView; label: string; icon: typeof LayoutDashboard }> = [
+  { id: 'dashboard', label: '仪表盘', icon: LayoutDashboard },
+  { id: 'tasks', label: '任务', icon: ListChecks },
+  { id: 'assets', label: '资产图', icon: Network },
+  { id: 'traffic', label: '流量录制', icon: Radio },
+  { id: 'mail', label: '邮箱配置', icon: Mail },
+  { id: 'llm', label: 'LLM 配置', icon: Bot },
 ]
 
-const activeProject = computed(
-  () => projects.value.find((p) => p.id === activeProjectId.value) ?? projects.value[0],
-)
-
-const activeRun = computed(
-  () => runs.value.find((r) => r.run_id === activeRunId.value) ?? runs.value[0],
-)
-
-const projectOptions = computed(() =>
-  projects.value.map((p) => ({
-    value: p.id,
-    label: p.name,
-  })),
-)
-
-function showToast(message: string, type: 'info' | 'success' | 'error' = 'info') {
-  toast.value = { type, message }
-  if (toastTimer) window.clearTimeout(toastTimer)
-  toastTimer = window.setTimeout(() => {
-    toast.value = null
-  }, 4200)
+function navigateTo(view: NavView) {
+  activeView.value = view
+  activeTaskId.value = null
 }
 
-async function refreshAll() {
-  loading.value = true
-  try {
-    const health = await api.getHealth()
-    offlineDemo.value = health.offline
-
-    const [projList, lab, mailCfg] = await Promise.all([
-      api.listProjects(),
-      api.getLabInfo(),
-      api.getMailConfig(),
-    ])
-    projects.value = projList
-    if (!projList.some((p) => p.id === activeProjectId.value) && projList.length > 0) {
-      activeProjectId.value = projList[0].id
-    }
-    labInfo.value = lab
-    mailConfig.value = mailCfg
-
-    await loadProjectContext(activeProjectId.value)
-  } finally {
-    loading.value = false
-  }
+function openTask(taskId: string) {
+  activeView.value = 'tasks'
+  activeTaskId.value = taskId
 }
 
-async function loadProjectContext(projectId: string) {
-  const [runList, graphData] = await Promise.all([
-    api.listRuns(projectId),
-    api.getProjectGraph(projectId),
+function onTaskCreated(task: Task) {
+  activeView.value = 'tasks'
+  activeTaskId.value = task.id
+  dashboardRef.value?.refresh()
+  tasksRef.value?.refresh()
+}
+
+async function bootstrap() {
+  const [healthRes, tplRes, llmRes] = await Promise.allSettled([
+    getHealth(),
+    getTemplates(),
+    getLLMConfig(),
   ])
-  runs.value = runList
-  graphs.value = graphData
-  if (runList.length > 0) {
-    activeRunId.value = runList[0].run_id
-    traffic.value = await api.listTraffic(runList[0].run_id)
+
+  if (healthRes.status === 'fulfilled') {
+    health.value = healthRes.value
+    backendOnline.value = true
+    if (typeof healthRes.value.llm_configured === 'boolean') {
+      llmConfigured.value = healthRes.value.llm_configured
+    }
   } else {
-    traffic.value = await api.listTraffic()
+    backendOnline.value = false
   }
-}
 
-async function handleSelectProject(projectId: string) {
-  activeProjectId.value = projectId
-  await loadProjectContext(projectId)
-}
-
-async function handleSelectRun(runId: string) {
-  activeRunId.value = runId
-  traffic.value = await api.listTraffic(runId)
-}
-
-async function handleRunDemo() {
-  runningAssessment.value = true
-  try {
-    const report = await api.startRun(activeProjectId.value)
-    runs.value = [report, ...runs.value.filter((r) => r.run_id !== report.run_id)]
-    activeRunId.value = report.run_id
-    const [records, graphData] = await Promise.all([
-      api.listTraffic(report.run_id),
-      api.getProjectGraph(activeProjectId.value),
-    ])
-    traffic.value = records
-    graphs.value = graphData
-    showToast(`Assessment ${report.run_id} completed — Score ${report.score}/100.`, 'success')
-  } catch (err) {
-    showToast(`Assessment failed: ${String(err)}`, 'error')
-  } finally {
-    runningAssessment.value = false
+  if (tplRes.status === 'fulfilled') {
+    templates.value = tplRes.value.templates
   }
-}
 
-async function handleRetest(runId: string) {
-  runningAssessment.value = true
-  try {
-    const report = await api.retestRun(runId)
-    runs.value = [report, ...runs.value.filter((r) => r.run_id !== report.run_id)]
-    activeRunId.value = report.run_id
-    traffic.value = await api.listTraffic(report.run_id)
-    showToast(`Regression retest ${report.run_id} finished — Score ${report.score}/100.`, 'success')
-  } catch (err) {
-    showToast(`Retest failed: ${String(err)}`, 'error')
-  } finally {
-    runningAssessment.value = false
+  if (llmRes.status === 'fulfilled') {
+    llmConfigured.value = Boolean(llmRes.value.configured)
   }
-}
-
-async function handleCreateProject(payload: CreateProjectPayload) {
-  const created = await api.createProject(payload)
-  projects.value = [created, ...projects.value.filter((p) => p.id !== created.id)]
-  activeProjectId.value = created.id
-  await loadProjectContext(created.id)
-  showToast(`Project "${created.name}" created with Guardrails enabled.`, 'success')
-}
-
-async function handleImportTraffic(projectId: string, payload: ImportPayload) {
-  const res = await api.importTraffic(projectId, payload)
-  graphs.value = await api.getProjectGraph(projectId)
-  showToast(res.message || `Imported ${res.imported_entries} entry point(s).`, 'success')
-}
-
-async function handleResetLab() {
-  resettingLab.value = true
-  try {
-    await api.resetLab()
-    showToast('Target Lab rate-limit counters and registered accounts reset.', 'success')
-  } finally {
-    resettingLab.value = false
-  }
-}
-
-async function handleSaveMail(cfg: MailConfig) {
-  savingMail.value = true
-  try {
-    mailConfig.value = await api.updateMailConfig(cfg)
-    showToast('Cloudflare mail configuration saved.', 'success')
-  } finally {
-    savingMail.value = false
-  }
-}
-
-async function handleTestMail(cfg: MailConfig) {
-  testingMail.value = true
-  try {
-    mailTestResult.value = await api.testMailConfig(cfg)
-  } finally {
-    testingMail.value = false
-  }
-}
-
-async function handleExportReport(format: 'markdown' | 'json') {
-  exportingReport.value = true
-  try {
-    const content = await api.exportReport(
-      activeRun.value.run_id,
-      format,
-      activeRun.value,
-      activeProject.value?.name,
-    )
-    const ext = format === 'markdown' ? 'md' : 'json'
-    const mime = format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8'
-    downloadTextFile(`gatepilot-${activeRun.value.run_id}.${ext}`, content, mime)
-    showToast(`Exported ${format.toUpperCase()} report for ${activeRun.value.run_id}.`, 'success')
-  } finally {
-    exportingReport.value = false
-  }
-}
-
-function openEvidenceDrawer(payload?: { recordId?: string; filter?: string }) {
-  drawerRecordId.value = payload?.recordId
-  drawerFilter.value = payload?.filter
-  drawerOpen.value = true
 }
 
 onMounted(() => {
-  refreshAll()
+  bootstrap()
 })
 </script>
 
 <template>
   <div class="flex min-h-screen bg-[#020617] text-slate-100">
-    <!-- Persistent Obsidian Sidebar -->
-    <aside class="hidden w-64 shrink-0 flex-col border-r border-[#1E293B] bg-[#0F172A]/75 lg:flex">
+    <!-- 左侧固定导航栏 -->
+    <aside class="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-[#1E293B] bg-[#0F172A]/85">
+      <!-- 品牌标识 -->
       <div class="flex items-center gap-3 border-b border-[#1E293B] px-5 py-4">
-        <img :src="logoUrl" alt="GatePilot" class="h-9 w-9 shrink-0" />
+        <img src="/logo.svg" alt="GatePilot" class="h-8 w-8 rounded-lg" />
         <div class="min-w-0">
-          <div class="flex items-center gap-1.5">
-            <span class="text-sm font-bold tracking-tight text-slate-100">GatePilot</span>
-            <Badge variant="cyan" class="px-1.5 py-0 text-[10px]">OSS</Badge>
-          </div>
-          <p class="truncate text-[11px] text-slate-400">Registration Red-Team</p>
+          <div class="text-sm font-bold tracking-tight text-slate-100">GatePilot</div>
+          <div class="truncate text-[11px] text-slate-400">注册防护 AI 探索台</div>
         </div>
       </div>
 
-      <nav class="flex-1 space-y-1 p-3">
+      <!-- 快捷新建按钮 -->
+      <div class="px-3.5 pt-4 pb-2">
+        <Button variant="primary" class="w-full justify-center" @click="createModalOpen = true">
+          <Plus class="h-4 w-4" />
+          <span>新建评估任务</span>
+        </Button>
+      </div>
+
+      <!-- 6 个一级菜单 -->
+      <nav class="flex-1 space-y-1 px-3 py-2">
         <button
           v-for="item in navItems"
           :key="item.id"
           type="button"
-          :class="[
-            'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-all cursor-pointer',
+          class="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition-all cursor-pointer"
+          :class="
             activeView === item.id
-              ? 'bg-cyan-500/12 text-cyan-300 border border-cyan-500/30'
-              : 'text-slate-400 hover:bg-[#1E293B]/60 hover:text-slate-100 border border-transparent',
-          ]"
-          @click="activeView = item.id"
+              ? 'bg-cyan-500/12 text-cyan-300 border border-cyan-500/30 shadow-[0_0_20px_rgba(6,182,212,0.08)]'
+              : 'text-slate-400 border border-transparent hover:bg-[#1E293B]/60 hover:text-slate-100'
+          "
+          @click="navigateTo(item.id)"
         >
-          <component :is="item.icon" class="h-4 w-4 shrink-0" />
-          <span>{{ item.label }}</span>
+          <span class="flex items-center gap-2.5">
+            <component :is="item.icon" class="h-4 w-4" />
+            <span>{{ item.label }}</span>
+          </span>
+          <span
+            v-if="item.id === 'llm' && llmConfigured === false"
+            class="h-2 w-2 rounded-full bg-amber-400"
+            title="尚未配置 LLM API Key"
+          />
         </button>
       </nav>
 
-      <!-- Sidebar Footer: Traffic Drawer & Status -->
-      <div class="space-y-3 border-t border-[#1E293B] p-4">
-        <Button variant="cyan" size="sm" class="w-full justify-between" @click="openEvidenceDrawer()">
-          <span class="inline-flex items-center gap-2">
-            <Droplets class="h-3.5 w-3.5" />
-            Traffic Evidence
-          </span>
-          <span class="rounded bg-[#020617]/80 px-1.5 py-0.5 font-mono-code text-[10px]">
-            {{ traffic.length }}
-          </span>
-        </Button>
-
-        <div class="rounded-lg border border-[#1E293B] bg-[#020617]/80 p-2.5 text-[11px]">
-          <div class="flex items-center justify-between">
-            <span class="text-slate-400">Backend Status</span>
+      <!-- 底部服务状态 -->
+      <div class="border-t border-[#1E293B] px-4 py-3 text-[11px] text-slate-400">
+        <div class="flex items-center justify-between">
+          <span class="flex items-center gap-1.5">
             <span
-              :class="[
-                'inline-flex items-center gap-1 font-mono-code font-medium',
-                offlineDemo ? 'text-amber-300' : 'text-emerald-300',
-              ]"
-            >
-              <WifiOff v-if="offlineDemo" class="h-3 w-3" />
-              <Wifi v-else class="h-3 w-3" />
-              {{ offlineDemo ? 'Demo Mode' : 'Live API' }}
-            </span>
-          </div>
-          <p class="mt-1 text-[10px] text-slate-500">
-            {{
-              offlineDemo
-                ? 'Backend unreachable; interactive Target Lab fallback active.'
-                : 'Connected to local GatePilot Go server (:8080).'
-            }}
-          </p>
+              class="h-2 w-2 rounded-full"
+              :class="backendOnline ? 'bg-emerald-400' : 'bg-amber-400'"
+            />
+            <span>{{ backendOnline ? '引擎服务在线' : '等待后端连接' }}</span>
+          </span>
+          <Badge variant="slate" class="font-mono-code text-[10px]">
+            {{ health?.version || 'OSS' }}
+          </Badge>
         </div>
       </div>
     </aside>
 
-    <!-- Main Content Shell -->
+    <!-- 右侧主内容区 -->
     <div class="flex min-w-0 flex-1 flex-col">
-      <!-- Top Header -->
-      <header class="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] bg-[#020617]/90 px-4 py-3 backdrop-blur-md lg:px-6">
-        <div class="flex items-center gap-3">
-          <img :src="logoUrl" alt="GatePilot" class="h-7 w-7 lg:hidden" />
-          <div class="w-60 sm:w-72">
-            <Select
-              :model-value="activeProjectId"
-              :options="projectOptions"
-              @update:model-value="handleSelectProject"
-            />
-          </div>
-          <Badge :variant="offlineDemo ? 'amber' : 'emerald'" class="hidden sm:inline-flex">
-            <Activity class="h-3 w-3" />
-            {{ offlineDemo ? 'Offline Demo State' : 'Connected (:8080)' }}
-          </Badge>
-        </div>
-
+      <!-- 未配置 LLM 时的温和引导条 -->
+      <div
+        v-if="llmConfigured === false && activeView !== 'llm'"
+        class="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-6 py-2.5 text-xs text-amber-200"
+      >
         <div class="flex items-center gap-2">
-          <Button variant="outline" size="sm" @click="openEvidenceDrawer()">
-            <Droplets class="h-3.5 w-3.5 text-cyan-400" />
-            <span class="hidden sm:inline">Replay Drawer</span>
-          </Button>
-          <Button variant="ghost" size="icon" title="Refresh from backend" :disabled="loading" @click="refreshAll">
-            <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': loading }" />
-          </Button>
-          <Button variant="primary" size="sm" :disabled="runningAssessment" @click="handleRunDemo">
-            <Play class="h-3.5 w-3.5" />
-            <span>{{ runningAssessment ? 'Running...' : 'Run Lab Demo' }}</span>
-          </Button>
+          <AlertCircle class="h-4 w-4 shrink-0 text-amber-400" />
+          <span>
+            尚未配置 LLM 模型 API Key，启动 AI 自主探索任务前请先完成模型接入（支持 OpenAI 兼容 / Anthropic 原生协议）。
+          </span>
         </div>
-      </header>
-
-      <!-- Mobile Navigation Bar -->
-      <div class="flex gap-1 overflow-x-auto border-b border-[#1E293B] bg-[#0F172A]/60 px-3 py-2 lg:hidden">
-        <button
-          v-for="item in navItems"
-          :key="item.id"
-          type="button"
-          :class="[
-            'inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer',
-            activeView === item.id ? 'bg-cyan-500/15 text-cyan-300' : 'text-slate-400',
-          ]"
-          @click="activeView = item.id"
-        >
-          <component :is="item.icon" class="h-3.5 w-3.5" />
-          <span>{{ item.label }}</span>
-        </button>
+        <Button variant="outline" size="sm" class="border-amber-500/40 text-amber-200 hover:bg-amber-500/15" @click="navigateTo('llm')">
+          <span>前往配置 LLM</span>
+        </Button>
       </div>
 
-      <!-- Toast Notification -->
-      <div v-if="toast" class="px-4 pt-4 lg:px-6">
-        <div
-          :class="[
-            'flex items-center justify-between rounded-xl border px-4 py-2.5 text-xs',
-            toast.type === 'success'
-              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-              : toast.type === 'error'
-                ? 'border-red-500/35 bg-red-500/10 text-red-200'
-                : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200',
-          ]"
-        >
-          <span>{{ toast.message }}</span>
-          <button type="button" class="ml-4 text-slate-400 hover:text-slate-100 cursor-pointer" @click="toast = null">
-            Dismiss
-          </button>
-        </div>
-      </div>
-
-      <!-- Active View -->
-      <main class="flex-1 p-4 lg:p-6">
-        <OverviewView
-          v-if="activeView === 'overview'"
-          :active-run="activeRun"
-          :runs="runs"
-          :running="runningAssessment"
-          @run-demo="handleRunDemo"
-          @retest="handleRetest"
-          @select-run="handleSelectRun"
-          @open-evidence="openEvidenceDrawer"
-          @navigate="(v) => (activeView = v)"
+      <!-- 主工作区 -->
+      <main class="mx-auto w-full max-w-[1440px] flex-1 px-6 py-6">
+        <DashboardView
+          v-if="activeView === 'dashboard'"
+          ref="dashboardRef"
+          :templates="templates"
+          @open-create-task="createModalOpen = true"
+          @open-task="openTask"
+          @navigate="navigateTo"
         />
 
-        <ProjectsView
-          v-else-if="activeView === 'projects'"
-          :projects="projects"
-          :active-project-id="activeProjectId"
-          :lab-info="labInfo"
-          :resetting-lab="resettingLab"
-          @select-project="handleSelectProject"
-          @create-project="handleCreateProject"
-          @import-traffic="handleImportTraffic"
-          @reset-lab="handleResetLab"
-          @run-demo="handleRunDemo"
+        <TaskWorkbenchView
+          v-else-if="activeView === 'tasks' && activeTaskId"
+          :task-id="activeTaskId"
+          :templates="templates"
+          @back="activeTaskId = null"
         />
 
-        <GraphView
-          v-else-if="activeView === 'graph'"
-          :graphs="graphs"
-          @open-evidence="openEvidenceDrawer"
+        <TasksView
+          v-else-if="activeView === 'tasks'"
+          ref="tasksRef"
+          :templates="templates"
+          @open-create-task="createModalOpen = true"
+          @open-task="openTask"
         />
 
-        <MailConfigView
-          v-else-if="activeView === 'mail'"
-          :config="mailConfig"
-          :saving="savingMail"
-          :testing="testingMail"
-          :test-result="mailTestResult"
-          @save="handleSaveMail"
-          @test="handleTestMail"
-        />
+        <AssetsView v-else-if="activeView === 'assets'" />
 
-        <ReportsView
-          v-else-if="activeView === 'reports'"
-          :active-run="activeRun"
-          :exporting="exportingReport"
-          @export-report="handleExportReport"
-          @open-evidence="openEvidenceDrawer"
+        <TrafficView v-else-if="activeView === 'traffic'" />
+
+        <MailConfigView v-else-if="activeView === 'mail'" />
+
+        <LLMConfigView
+          v-else-if="activeView === 'llm'"
+          @updated="(ok) => (llmConfigured = ok)"
         />
       </main>
     </div>
 
-    <!-- Global Traffic Evidence Replay Drawer -->
-    <TrafficReplayDrawer
-      :open="drawerOpen"
-      :records="traffic"
-      :initial-record-id="drawerRecordId"
-      :initial-filter="drawerFilter"
-      @close="drawerOpen = false"
+    <!-- 全局 3 步新建评估任务弹窗 -->
+    <CreateTaskModal
+      :open="createModalOpen"
+      @close="createModalOpen = false"
+      @created="onTaskCreated"
     />
   </div>
 </template>
