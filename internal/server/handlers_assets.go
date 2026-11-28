@@ -16,11 +16,15 @@ type apiAssetNode struct {
 	ID          string         `json:"id"`
 	Kind        string         `json:"kind"`
 	Label       string         `json:"label"`
+	Company     string         `json:"company,omitempty"`
+	Domain      string         `json:"domain,omitempty"`
 	URL         string         `json:"url,omitempty"`
 	Method      string         `json:"method,omitempty"`
+	EntryType   string         `json:"entry_type,omitempty"`
 	AuthMethod  string         `json:"auth_method,omitempty"`
 	DefenseType string         `json:"defense_type,omitempty"`
 	RiskLevel   string         `json:"risk_level,omitempty"`
+	Tested      bool           `json:"tested,omitempty"`
 	TaskID      string         `json:"task_id,omitempty"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
 }
@@ -40,6 +44,7 @@ type apiAssetGraphResponse struct {
 
 type importAssetPayload struct {
 	TaskID  string `json:"task_id,omitempty"`
+	Company string `json:"company,omitempty"`
 	Format  string `json:"format,omitempty"`
 	Content string `json:"content"`
 }
@@ -56,12 +61,94 @@ func (s *Server) handleGetAssetGraph(w http.ResponseWriter, r *http.Request) {
 	if projectID == "" {
 		projectID = "global"
 	}
+	companyFilter := strings.TrimSpace(r.URL.Query().Get("company"))
+	domainFilter := strings.TrimSpace(r.URL.Query().Get("domain"))
+
 	ag, err := s.engine.GetGlobalAssetGraph(r.Context(), projectID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	if companyFilter != "" || domainFilter != "" {
+		ag = filterAssetGraph(ag, companyFilter, domainFilter)
+	}
 	writeJSON(w, http.StatusOK, toAPIAssetGraph(ag))
+}
+
+func filterAssetGraph(ag graph.AssetGraph, companyFilter, domainFilter string) graph.AssetGraph {
+	compLower := strings.ToLower(strings.TrimSpace(companyFilter))
+	domLower := strings.ToLower(strings.TrimSpace(domainFilter))
+
+	keepIDs := make(map[string]struct{})
+	nodeByID := make(map[string]graph.AssetNode, len(ag.Nodes))
+	for _, n := range ag.Nodes {
+		nodeByID[n.ID] = n
+	}
+
+	// Build parent lookup so filtering by domain also retains its owning company node.
+	parentOf := make(map[string][]string)
+	for _, e := range ag.Edges {
+		parentOf[e.TargetNodeID] = append(parentOf[e.TargetNodeID], e.SourceNodeID)
+	}
+
+	for _, n := range ag.Nodes {
+		nComp := ""
+		nDom := ""
+		if n.Metadata != nil {
+			if c, ok := n.Metadata["company"].(string); ok {
+				nComp = strings.ToLower(strings.TrimSpace(c))
+			}
+			if d, ok := n.Metadata["domain"].(string); ok {
+				nDom = strings.ToLower(strings.TrimSpace(d))
+			} else if d, ok := n.Metadata["host"].(string); ok {
+				nDom = strings.ToLower(strings.TrimSpace(d))
+			}
+		}
+		if n.NodeType == graph.NodeTypeCompany && nComp == "" {
+			nComp = strings.ToLower(strings.TrimSpace(n.Name))
+		}
+		if n.NodeType == graph.NodeTypeDomain && nDom == "" {
+			nDom = strings.ToLower(strings.TrimSpace(n.Name))
+		}
+
+		compOK := compLower == "" || strings.Contains(nComp, compLower)
+		domOK := domLower == "" || strings.Contains(nDom, domLower)
+		if compOK && domOK {
+			keepIDs[n.ID] = struct{}{}
+			if domLower != "" {
+				// Keep ancestor company nodes for matched domains/URLs.
+				for _, pid := range parentOf[n.ID] {
+					if pn, exists := nodeByID[pid]; exists && pn.NodeType == graph.NodeTypeCompany {
+						keepIDs[pid] = struct{}{}
+					}
+					for _, gpid := range parentOf[pid] {
+						if gpn, exists := nodeByID[gpid]; exists && gpn.NodeType == graph.NodeTypeCompany {
+							keepIDs[gpid] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	out := graph.AssetGraph{
+		ProjectID: ag.ProjectID,
+		Nodes:     make([]graph.AssetNode, 0, len(keepIDs)),
+		Edges:     make([]graph.AssetEdge, 0),
+	}
+	for _, n := range ag.Nodes {
+		if _, ok := keepIDs[n.ID]; ok {
+			out.Nodes = append(out.Nodes, n)
+		}
+	}
+	for _, e := range ag.Edges {
+		_, srcOK := keepIDs[e.SourceNodeID]
+		_, dstOK := keepIDs[e.TargetNodeID]
+		if srcOK && dstOK {
+			out.Edges = append(out.Edges, e)
+		}
+	}
+	return out
 }
 
 func (s *Server) handleImportAssets(w http.ResponseWriter, r *http.Request) {
@@ -77,10 +164,11 @@ func (s *Server) handleImportAssets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req importAssetPayload
-	var format, content string
+	var format, content, company string
 	if err := json.Unmarshal(rawBody, &req); err == nil && (req.Content != "" || req.Format != "") {
 		format = strings.ToLower(strings.TrimSpace(req.Format))
 		content = strings.TrimSpace(req.Content)
+		company = strings.TrimSpace(req.Company)
 	} else {
 		format = "auto"
 		content = trimmed
@@ -97,7 +185,7 @@ func (s *Server) handleImportAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	built := importer.BuildAssetGraph("global", endpoints)
+	built := importer.BuildAssetGraphWithCompany("global", company, endpoints)
 	entryPointsAdded := 0
 	endpointsAdded := 0
 	for _, node := range built.Nodes {
@@ -106,9 +194,9 @@ func (s *Server) handleImportAssets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch node.NodeType {
-		case graph.NodeTypeEntryPoint:
+		case graph.NodeTypeDomain, graph.NodeTypeEntryPoint:
 			entryPointsAdded++
-		case graph.NodeTypeEndpoint:
+		case graph.NodeTypeURL, graph.NodeTypeEndpoint:
 			endpointsAdded++
 		}
 	}
@@ -123,7 +211,7 @@ func (s *Server) handleImportAssets(w http.ResponseWriter, r *http.Request) {
 		ImportedCount:    len(endpoints),
 		EntryPointsAdded: entryPointsAdded,
 		EndpointsAdded:   endpointsAdded,
-		Message:          fmt.Sprintf("已导入 %d 条请求记录，写入 %d 个入口节点与 %d 个接口端点。", len(endpoints), entryPointsAdded, endpointsAdded),
+		Message:          fmt.Sprintf("已导入 %d 条请求记录，写入 %d 个域名节点与 %d 个 URL 端点。", len(endpoints), entryPointsAdded, endpointsAdded),
 	})
 }
 
@@ -162,11 +250,22 @@ func toAPIAssetGraph(ag graph.AssetGraph) apiAssetGraphResponse {
 			Metadata: n.Metadata,
 		}
 		if n.Metadata != nil {
+			if v, ok := n.Metadata["company"].(string); ok {
+				an.Company = v
+			}
+			if v, ok := n.Metadata["domain"].(string); ok {
+				an.Domain = v
+			} else if v, ok := n.Metadata["host"].(string); ok {
+				an.Domain = v
+			}
 			if v, ok := n.Metadata["url"].(string); ok {
 				an.URL = v
 			}
 			if v, ok := n.Metadata["method"].(string); ok {
 				an.Method = v
+			}
+			if v, ok := n.Metadata["entry_type"].(string); ok {
+				an.EntryType = v
 			}
 			if v, ok := n.Metadata["auth_method"].(string); ok {
 				an.AuthMethod = v
@@ -176,6 +275,9 @@ func toAPIAssetGraph(ag graph.AssetGraph) apiAssetGraphResponse {
 			}
 			if v, ok := n.Metadata["risk_level"].(string); ok {
 				an.RiskLevel = v
+			}
+			if v, ok := n.Metadata["tested"].(bool); ok {
+				an.Tested = v
 			}
 			if v, ok := n.Metadata["task_id"].(string); ok {
 				an.TaskID = v

@@ -44,7 +44,9 @@ var (
 // ManagerConfig configures an exploration engine Manager.
 type ManagerConfig struct {
 	LLMConfig        agent.LLMConfig
+	LLMPool          *agent.LLMPool
 	LLMClient        agent.LLMClient // Optional override (e.g. mock LLMClient in tests)
+	Settings         *SystemSettings
 	Store            db.Store
 	GraphStore       graph.GraphStore
 	MailChannel      mail.VerificationChannel
@@ -53,11 +55,15 @@ type ManagerConfig struct {
 	MaxPlannerRounds int
 }
 
-// Manager coordinates autonomous exploration tasks, dual-graph persistence, LLM config, and SSE event streams.
+// Manager coordinates autonomous exploration tasks, dual-graph persistence, LLM pool, catalogs, and SSE event streams.
 type Manager struct {
 	mu               sync.RWMutex
-	llmConfig        agent.LLMConfig
+	llmPool          *agent.LLMPool
 	llmOverride      agent.LLMClient
+	settings         SystemSettings
+	agents           *agent.AgentRegistry
+	tools            *agent.ToolRegistry
+	skills           *agent.SkillRegistry
 	store            db.Store
 	graphStore       graph.GraphStore
 	mailChannel      mail.VerificationChannel
@@ -65,8 +71,9 @@ type Manager struct {
 	maxWorkerTurns   int
 	maxPlannerRounds int
 
-	tasks     map[string]*TaskRunner
-	taskOrder []string
+	tasks      map[string]*TaskRunner
+	taskOrder  []string
+	broadcasts []BroadcastItem
 
 	subMu       sync.RWMutex
 	subscribers map[string]map[chan ActivityEvent]struct{}
@@ -82,44 +89,148 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if gStore == nil {
 		gStore = graph.NewMemGraphStore()
 	}
-	maxTurns := cfg.MaxWorkerTurns
-	if maxTurns <= 0 {
-		maxTurns = defaultMaxWorkerTurns
+	pool := cfg.LLMPool
+	if pool == nil {
+		pool = agent.NewLLMPoolFromConfig(cfg.LLMConfig)
 	}
-	maxRounds := cfg.MaxPlannerRounds
-	if maxRounds <= 0 {
-		maxRounds = defaultMaxPlannerRounds
+	settings := DefaultSystemSettings()
+	if cfg.Settings != nil {
+		settings = cfg.Settings.Normalize()
 	}
 	return &Manager{
-		llmConfig:        cfg.LLMConfig.Normalize(),
+		llmPool:          pool,
 		llmOverride:      cfg.LLMClient,
+		settings:         settings,
+		agents:           agent.NewAgentRegistry(),
+		tools:            agent.NewToolRegistry(),
+		skills:           agent.NewSkillRegistry(),
 		store:            store,
 		graphStore:       gStore,
 		mailChannel:      cfg.MailChannel,
 		baseTransport:    cfg.BaseTransport,
-		maxWorkerTurns:   maxTurns,
-		maxPlannerRounds: maxRounds,
+		maxWorkerTurns:   cfg.MaxWorkerTurns,
+		maxPlannerRounds: cfg.MaxPlannerRounds,
 		tasks:            make(map[string]*TaskRunner),
+		broadcasts:       make([]BroadcastItem, 0),
 		subscribers:      make(map[string]map[chan ActivityEvent]struct{}),
 	}
 }
 
-// GetLLMConfig returns the normalized LLM configuration (APIKey is excluded from JSON).
-func (m *Manager) GetLLMConfig() agent.LLMConfig {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.llmConfig
+// LLMPool returns the manager's multi-profile LLM pool.
+func (m *Manager) LLMPool() *agent.LLMPool {
+	return m.llmPool
 }
 
-// SetLLMConfig updates the active LLM configuration.
-func (m *Manager) SetLLMConfig(cfg agent.LLMConfig) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	// Preserve existing APIKey if caller omits it while updating other fields.
-	if strings.TrimSpace(cfg.APIKey) == "" && m.llmConfig.APIKey != "" && cfg.Configured {
-		cfg.APIKey = m.llmConfig.APIKey
+// Agents returns the built-in agent registry.
+func (m *Manager) Agents() *agent.AgentRegistry {
+	return m.agents
+}
+
+// Tools returns the built-in tool catalog registry.
+func (m *Manager) Tools() *agent.ToolRegistry {
+	return m.tools
+}
+
+// Skills returns the built-in and custom skill registry.
+func (m *Manager) Skills() *agent.SkillRegistry {
+	return m.skills
+}
+
+// HasConfiguredLLM reports whether an override client or at least one enabled profile with an API key exists.
+func (m *Manager) HasConfiguredLLM() bool {
+	m.mu.RLock()
+	override := m.llmOverride
+	m.mu.RUnlock()
+	if override != nil {
+		return true
 	}
-	m.llmConfig = cfg.Normalize()
+	return m.llmPool.HasConfiguredProfile()
+}
+
+// GetSettings returns the current normalized SystemSettings.
+func (m *Manager) GetSettings() SystemSettings {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.settings
+}
+
+// SetSettings updates and normalizes SystemSettings.
+func (m *Manager) SetSettings(in SystemSettings) SystemSettings {
+	norm := in.Normalize()
+	m.mu.Lock()
+	m.settings = norm
+	m.mu.Unlock()
+	return norm
+}
+
+// SyncRoutingFromAgent updates LLMRouting when an agent's llm_profile_id is edited.
+func (m *Manager) SyncRoutingFromAgent(agentID, profileID string) {
+	routing := m.llmPool.GetRouting()
+	switch strings.ToLower(strings.TrimSpace(agentID)) {
+	case agent.RolePlanner:
+		routing.PlannerProfileID = strings.TrimSpace(profileID)
+	case agent.RoleWorker:
+		routing.WorkerProfileID = strings.TrimSpace(profileID)
+	case agent.RoleRetester:
+		routing.RetesterProfileID = strings.TrimSpace(profileID)
+	default:
+		return
+	}
+	m.llmPool.SetRouting(routing)
+}
+
+// SyncAgentsFromRouting updates AgentRegistry role bindings when LLMRouting is edited.
+func (m *Manager) SyncAgentsFromRouting(r agent.LLMRouting) {
+	m.agents.SetAgentLLMProfile(agent.RolePlanner, r.PlannerProfileID)
+	m.agents.SetAgentLLMProfile(agent.RoleWorker, r.WorkerProfileID)
+	m.agents.SetAgentLLMProfile(agent.RoleRetester, r.RetesterProfileID)
+}
+
+// ListBroadcasts returns up to limit recent global broadcasts across all tasks (newest first).
+func (m *Manager) ListBroadcasts(limit int) []BroadcastItem {
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	n := len(m.broadcasts)
+	out := make([]BroadcastItem, 0, min(limit, n))
+	for i := n - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, m.broadcasts[i])
+	}
+	return out
+}
+
+// GetTaskBroadcasts returns broadcasts recorded for a single task (oldest first).
+func (m *Manager) GetTaskBroadcasts(taskID string) ([]BroadcastItem, error) {
+	runner, err := m.getRunner(taskID)
+	if err != nil {
+		return nil, err
+	}
+	return runner.snapshotBroadcasts(), nil
+}
+
+func (m *Manager) appendGlobalBroadcast(item BroadcastItem) {
+	m.mu.Lock()
+	m.broadcasts = append(m.broadcasts, item)
+	if len(m.broadcasts) > 500 {
+		m.broadcasts = m.broadcasts[len(m.broadcasts)-500:]
+	}
+	m.mu.Unlock()
+}
+
+// GetLLMConfig returns the normalized default LLM configuration (APIKey is excluded from JSON).
+func (m *Manager) GetLLMConfig() agent.LLMConfig {
+	return m.llmPool.GetDefaultConfig()
+}
+
+// SetLLMConfig updates the active default LLM configuration in LLMPool.
+func (m *Manager) SetLLMConfig(cfg agent.LLMConfig) {
+	m.llmPool.SetDefaultConfig(cfg)
 }
 
 // SetMailChannel updates the optional email verification channel for future tasks.
@@ -129,7 +240,7 @@ func (m *Manager) SetMailChannel(ch mail.VerificationChannel) {
 	m.mailChannel = ch
 }
 
-// TestLLMConnection validates the currently configured LLM endpoint and API key.
+// TestLLMConnection validates the currently configured default LLM endpoint and API key.
 func (m *Manager) TestLLMConnection(ctx context.Context) error {
 	client, err := m.resolveLLMClient()
 	if err != nil {
@@ -141,12 +252,12 @@ func (m *Manager) TestLLMConnection(ctx context.Context) error {
 func (m *Manager) resolveLLMClient() (agent.LLMClient, error) {
 	m.mu.RLock()
 	override := m.llmOverride
-	cfg := m.llmConfig
 	m.mu.RUnlock()
 
 	if override != nil {
 		return override, nil
 	}
+	cfg := m.llmPool.GetDefaultConfig()
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, agent.ErrLLMNotConfigured
 	}
@@ -192,12 +303,35 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 	if maxQPS <= 0 {
 		maxQPS = defaultMaxQPS
 	}
-	workers := req.WorkerCount
+	settings := m.GetSettings()
+	workers := req.WorkerConcurrency
 	if workers <= 0 {
-		workers = defaultWorkerCount
+		workers = req.WorkerCount
+	}
+	if workers <= 0 {
+		workers = settings.DefaultWorkerConcurrency
+	}
+	if workers < 1 {
+		workers = 1
 	}
 	if workers > 8 {
 		workers = 8
+	}
+
+	timeoutMin := req.TimeoutMinutes
+	if timeoutMin <= 0 {
+		timeoutMin = settings.DefaultTimeoutMinutes
+	}
+	if timeoutMin < 1 {
+		timeoutMin = 1
+	}
+	if timeoutMin > 240 {
+		timeoutMin = 240
+	}
+
+	company := strings.TrimSpace(req.Company)
+	if company == "" {
+		company = graph.InferCompanyFromDomain(parsed.Host)
 	}
 
 	dye := req.Dye
@@ -244,44 +378,68 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 	}
 
 	task := Task{
-		ID:           taskID,
-		ProjectID:    projectID,
-		TargetURL:    targetURL,
-		TemplateIDs:  resolvedTemplateIDs,
-		Note:         strings.TrimSpace(req.Note),
-		Status:       TaskStatusPending,
-		Authorized:   req.Authorized,
-		AllowedHosts: allowedHosts,
-		AllowedPaths: slices.Clone(req.AllowedPaths),
-		MaxRequests:  maxReq,
-		MaxQPS:       maxQPS,
-		WorkerCount:  workers,
-		Score:        100,
-		Goals:        goals,
-		Constraints:  constraints,
-		TodoList:     todos,
-		HumanHints:   make([]string, 0),
-		CreatedAt:    now,
-		Dye:          dye,
+		ID:                taskID,
+		ProjectID:         projectID,
+		Company:           company,
+		TargetURL:         targetURL,
+		TemplateIDs:       resolvedTemplateIDs,
+		Note:              strings.TrimSpace(req.Note),
+		Status:            TaskStatusPending,
+		Authorized:        req.Authorized,
+		AllowedHosts:      allowedHosts,
+		AllowedPaths:      slices.Clone(req.AllowedPaths),
+		MaxRequests:       maxReq,
+		MaxQPS:            maxQPS,
+		WorkerCount:       workers,
+		WorkerConcurrency: workers,
+		TimeoutMinutes:    timeoutMin,
+		LLMChain:          slices.Clone(req.LLMChain),
+		PlannerProfileID:  strings.TrimSpace(req.PlannerProfileID),
+		WorkerProfileID:   strings.TrimSpace(req.WorkerProfileID),
+		Score:             100,
+		Goals:             goals,
+		Constraints:       constraints,
+		TodoList:          todos,
+		HumanHints:        make([]string, 0),
+		Broadcasts:        make([]BroadcastItem, 0),
+		CreatedAt:         now,
+		Dye:               dye,
 	}
 
 	runner := &TaskRunner{
-		manager:      m,
-		task:         task,
-		nodes:        nodes,
-		edges:        make([]ExplorationEdge, 0),
-		anchors:      make([]Anchor, 0),
-		assetNodes:   make(map[string]graph.AssetNode),
-		assetOrder:   make([]string, 0),
-		assetEdges:   make([]graph.AssetEdge, 0),
-		findings:     make([]Finding, 0),
-		frontier:     make([]*Intent, 0),
-		intentsByID:  make(map[string]*Intent),
-		goalProven:   goalProven,
-		traces:       make([]agent.TraceEntry, 0),
-		plannerWake:  make(chan struct{}, 1),
-		frontierWake: make(chan struct{}, 1),
+		manager:             m,
+		task:                task,
+		nodes:               nodes,
+		edges:               make([]ExplorationEdge, 0),
+		anchors:             make([]Anchor, 0),
+		assetNodes:          make(map[string]graph.AssetNode),
+		assetOrder:          make([]string, 0),
+		assetEdges:          make([]graph.AssetEdge, 0),
+		findings:            make([]Finding, 0),
+		frontier:            make([]*Intent, 0),
+		intentsByID:         make(map[string]*Intent),
+		goalProven:          goalProven,
+		traces:              make([]agent.TraceEntry, 0),
+		broadcasts:          make([]BroadcastItem, 0),
+		timeoutOverride:     req.TimeoutOverride,
+		wrapupGraceOverride: req.WrapupGraceOverride,
+		plannerWake:         make(chan struct{}, 1),
+		frontierWake:        make(chan struct{}, 1),
 	}
+
+	// Seed 3-tier Asset Graph hierarchy (company -> domain -> url) for the target URL.
+	seedNodes, seedEdges, _ := graph.BuildThreeTierAssets(graph.HierarchyInput{
+		ProjectID: projectID,
+		Company:   company,
+		RawURL:    targetURL,
+		Method:    http.MethodGet,
+		Name:      "GET " + nonEmptyPath(parsed.Path),
+		EntryType: "web",
+		Tested:    false,
+		TaskID:    taskID,
+		Now:       now,
+	})
+	runner.upsertAssetBatch(context.Background(), seedNodes, seedEdges)
 
 	m.mu.Lock()
 	m.tasks[taskID] = runner
@@ -299,11 +457,16 @@ func (m *Manager) StartTask(_ context.Context, taskID string) error {
 		return err
 	}
 
-	llmClient, err := m.resolveLLMClient()
-	if err != nil {
+	m.mu.RLock()
+	override := m.llmOverride
+	m.mu.RUnlock()
+
+	if override == nil && !m.llmPool.HasConfiguredProfile() {
+		err := agent.ErrLLMNotConfigured
 		runner.mu.Lock()
 		runner.task.Status = TaskStatusFailed
 		runner.task.Error = err.Error()
+		runner.task.TerminalReason = TerminalReasonError
 		now := time.Now().UTC()
 		runner.task.FinishedAt = &now
 		runner.mu.Unlock()
@@ -319,7 +482,7 @@ func (m *Manager) StartTask(_ context.Context, taskID string) error {
 		return err
 	}
 
-	return runner.start(llmClient)
+	return runner.start(override)
 }
 
 // PauseTask pauses a running task without cancelling in-progress state.
@@ -549,33 +712,62 @@ type TaskRunner struct {
 	goalProven  map[string]bool
 	traces      []agent.TraceEntry
 	activities  []ActivityEvent
+	broadcasts  []BroadcastItem
 
-	activeWorkers int
-	paused        bool
-	resumeCh      chan struct{}
-	cancel        context.CancelFunc
-	guard         *guardrails.Guard
-	llmClient     agent.LLMClient
-	toolbox       *agent.ToolBox
+	activeWorkers       int
+	paused              bool
+	wrappingUp          bool
+	resumeCh            chan struct{}
+	deadlineCancel      context.CancelFunc
+	plannerCancel       context.CancelFunc
+	workerCancel        context.CancelFunc
+	guard               *guardrails.Guard
+	llmClient           agent.LLMClient
+	toolbox             *agent.ToolBox
+	timeoutOverride     time.Duration
+	wrapupGraceOverride time.Duration
+	wrapupGraceDur      time.Duration
+	wrapupOnce          sync.Once
 
 	plannerWake  chan struct{}
 	frontierWake chan struct{}
+	workersWG    sync.WaitGroup
 	wg           sync.WaitGroup
 }
 
 func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	r.mu.Lock()
-	if r.task.Status == TaskStatusRunning || r.task.Status == TaskStatusPaused {
+	if r.task.Status == TaskStatusRunning || r.task.Status == TaskStatusPaused || r.task.Status == TaskStatusWrappingUp {
 		r.mu.Unlock()
 		return ErrTaskRunning
 	}
 
+	settings := r.manager.GetSettings()
+	timeoutDur := r.timeoutOverride
+	if timeoutDur <= 0 {
+		timeoutDur = time.Duration(r.task.TimeoutMinutes) * time.Minute
+	}
+	if timeoutDur <= 0 {
+		timeoutDur = time.Duration(settings.DefaultTimeoutMinutes) * time.Minute
+	}
+	graceDur := r.wrapupGraceOverride
+	if graceDur <= 0 {
+		graceDur = time.Duration(settings.WrapupGraceSeconds) * time.Second
+	}
+
 	now := time.Now().UTC()
+	deadline := now.Add(timeoutDur)
 	r.task.Status = TaskStatusRunning
 	r.task.Error = ""
+	r.task.TerminalReason = ""
+	r.task.WrapupSummary = ""
 	r.task.StartedAt = &now
+	r.task.DeadlineAt = &deadline
 	r.task.FinishedAt = nil
 	r.paused = false
+	r.wrappingUp = false
+	r.wrapupOnce = sync.Once{}
+	r.wrapupGraceDur = graceDur
 	r.resumeCh = nil
 	r.llmClient = llmClient
 
@@ -593,6 +785,11 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	baseTransport := r.manager.baseTransport
 	r.manager.mu.RUnlock()
 
+	var workerAllowedTools []string
+	if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok && len(wa.EnabledTools) > 0 {
+		workerAllowedTools = wa.EnabledTools
+	}
+
 	r.toolbox = agent.NewToolBox(agent.ToolBoxConfig{
 		Guard:         r.guard,
 		Store:         r.manager.store,
@@ -601,14 +798,30 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 			ProjectID: r.task.ProjectID,
 			RunID:     r.task.ID,
 		},
-		MailChannel: mailCh,
-		Sink:        r,
+		MailChannel:  mailCh,
+		Sink:         r,
+		ToolRegistry: r.manager.tools,
+		AllowedTools: workerAllowedTools,
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	r.cancel = cancel
-	workerCount := r.task.WorkerCount
+	deadlineCtx, deadlineCancel := context.WithCancel(context.Background())
+	plannerCtx, plannerCancel := context.WithCancel(context.Background())
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	r.deadlineCancel = deadlineCancel
+	r.plannerCancel = plannerCancel
+	r.workerCancel = workerCancel
+
+	workerCount := r.task.WorkerConcurrency
+	if workerCount <= 0 {
+		workerCount = r.task.WorkerCount
+	}
+	if workerCount <= 0 {
+		workerCount = settings.DefaultWorkerConcurrency
+	}
 	taskID := r.task.ID
+	targetURL := r.task.TargetURL
+	goalsCount := len(r.task.Goals)
+	timeoutMin := r.task.TimeoutMinutes
 	r.mu.Unlock()
 
 	r.manager.publish(ActivityEvent{
@@ -620,16 +833,263 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 		Data:      map[string]any{"status": TaskStatusRunning},
 		Timestamp: now,
 	})
+	r.emitBroadcast("info", "lifecycle", "自主探索任务已启动", fmt.Sprintf("目标：%s，并发 Worker：%d，超时上限：%d 分钟", targetURL, workerCount, timeoutMin), "engine")
+	r.emitBroadcast("info", "lifecycle", fmt.Sprintf("测试目标已就绪（共 %d 项）", goalsCount), "Planner 已开始基于双图谱制定探索计划", "planner")
 
-	r.wg.Add(1 + workerCount)
-	go r.plannerLoop(ctx)
+	r.wg.Add(2 + workerCount)
+	r.workersWG.Add(workerCount)
+	go r.deadlineWatcher(deadlineCtx, timeoutDur)
+	go r.plannerLoop(plannerCtx)
 	for i := 1; i <= workerCount; i++ {
 		workerID := fmt.Sprintf("worker-%d", i)
-		go r.workerLoop(ctx, workerID)
+		go r.workerLoop(workerCtx, workerID)
 	}
 
 	r.wakePlanner()
 	return nil
+}
+
+func (r *TaskRunner) deadlineWatcher(ctx context.Context, timeoutDur time.Duration) {
+	defer r.wg.Done()
+	timer := time.NewTimer(timeoutDur)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+		r.triggerGracefulWrapup(
+			TerminalReasonTimeoutWrapup,
+			"任务到达超时上限，进入优雅收尾阶段",
+			fmt.Sprintf("已停止派发新意图，等待在途 Worker 完成当前步骤（最长宽限 %d 秒）", int(r.wrapupGraceDur.Seconds())),
+		)
+	}
+}
+
+func (r *TaskRunner) triggerGracefulWrapup(reason, title, detail string) {
+	r.wrapupOnce.Do(func() {
+		r.mu.Lock()
+		if r.task.Status == TaskStatusCompleted || r.task.Status == TaskStatusStopped || r.task.Status == TaskStatusFailed {
+			r.mu.Unlock()
+			return
+		}
+		if r.paused && r.resumeCh != nil {
+			close(r.resumeCh)
+			r.resumeCh = nil
+			r.paused = false
+		}
+		r.wrappingUp = true
+		r.task.Status = TaskStatusWrappingUp
+		plannerCancel := r.plannerCancel
+		workerCancel := r.workerCancel
+		deadlineCancel := r.deadlineCancel
+		graceDur := r.wrapupGraceDur
+		taskID := r.task.ID
+		r.mu.Unlock()
+
+		now := time.Now().UTC()
+		r.manager.publish(ActivityEvent{
+			ID:        newID("evt"),
+			TaskID:    taskID,
+			Type:      EventTaskStatus,
+			Actor:     "engine",
+			Message:   title,
+			Data:      map[string]any{"status": TaskStatusWrappingUp, "reason": reason},
+			Timestamp: now,
+		})
+		r.emitBroadcast("warn", "wrapup", title, detail, "engine")
+
+		if deadlineCancel != nil {
+			deadlineCancel()
+		}
+		if plannerCancel != nil {
+			plannerCancel()
+		}
+		// Wake idle workers so they see wrappingUp and exit immediately.
+		for i := 0; i < 16; i++ {
+			r.wakeWorkers()
+		}
+
+		// Wait up to graceDur for in-flight workers to finish their current step cleanly.
+		workersDone := make(chan struct{})
+		go func() {
+			r.workersWG.Wait()
+			close(workersDone)
+		}()
+
+		if graceDur <= 0 {
+			graceDur = 5 * time.Second
+		}
+		select {
+		case <-workersDone:
+		case <-time.After(graceDur):
+			if workerCancel != nil {
+				workerCancel()
+			}
+			<-workersDone
+		}
+
+		if workerCancel != nil {
+			workerCancel()
+		}
+
+		summary := r.buildWrapupSummary(reason)
+		finNow := time.Now().UTC()
+
+		r.mu.Lock()
+		if r.task.Status == TaskStatusStopped {
+			r.mu.Unlock()
+			return
+		}
+		r.task.Status = TaskStatusCompleted
+		r.task.TerminalReason = reason
+		r.task.WrapupSummary = summary
+		r.task.FinishedAt = &finNow
+		if r.guard != nil {
+			r.task.RequestsUsed = r.guard.Used()
+		}
+		r.task.Score = computeDefenseScore(r.findings)
+		r.mu.Unlock()
+
+		r.emitBroadcast("success", "wrapup", "任务优雅收尾完成", summary, "engine")
+		r.manager.publish(ActivityEvent{
+			ID:        newID("evt"),
+			TaskID:    taskID,
+			Type:      EventTaskStatus,
+			Actor:     "engine",
+			Message:   "任务已优雅收尾并完成",
+			Data:      map[string]any{"status": TaskStatusCompleted, "terminal_reason": reason, "wrapup_summary": summary},
+			Timestamp: finNow,
+		})
+	})
+}
+
+func (r *TaskRunner) isWrappingUp() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.wrappingUp
+}
+
+func (r *TaskRunner) buildWrapupSummary(reason string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	assetCount := 0
+	for _, id := range r.assetOrder {
+		if a, ok := r.assetNodes[id]; ok && (a.NodeType == graph.NodeTypeURL || a.NodeType == graph.NodeTypeEndpoint) {
+			assetCount++
+		}
+	}
+	if assetCount == 0 {
+		assetCount = len(r.assetOrder)
+	}
+
+	todoDone := 0
+	for _, td := range r.task.TodoList {
+		if td.Status == "done" {
+			todoDone++
+		}
+	}
+
+	crit, high, med, low := 0, 0, 0, 0
+	for _, f := range r.findings {
+		switch strings.ToLower(f.Severity) {
+		case graph.SeverityCritical:
+			crit++
+		case graph.SeverityHigh:
+			high++
+		case graph.SeverityMedium:
+			med++
+		case graph.SeverityLow:
+			low++
+		}
+	}
+
+	reasonText := "全部目标已验证完成"
+	recommend := "建议针对已发现的高危缺陷逐项加固并通过「一键复测」验证修复效果。"
+	switch reason {
+	case TerminalReasonTimeoutWrapup:
+		reasonText = "任务到达超时上限并已完成优雅收尾"
+		recommend = "仍有部分探索目标未完全穷举，可适当调大超时时间或增加并发 Worker 后复跑未完成项。"
+	case TerminalReasonBudgetExhausted:
+		reasonText = "已达到请求预算上限并完成优雅收尾"
+		recommend = "可结合已发现的高风险入口，在下一轮适当提高请求预算做定向深挖。"
+	case TerminalReasonManualStop:
+		reasonText = "任务由人工手动停止"
+	}
+
+	return fmt.Sprintf(
+		"%s。共测绘资产节点 %d 个，确认安全缺陷 %d 项（严重 %d / 高危 %d / 中危 %d / 低危 %d），Todo 完成度 %d/%d，当前防御评分 %d/100。%s",
+		reasonText, assetCount, len(r.findings), crit, high, med, low, todoDone, len(r.task.TodoList), computeDefenseScore(r.findings), recommend,
+	)
+}
+
+func (r *TaskRunner) emitBroadcast(level, category, title, detail, worker string) {
+	now := time.Now().UTC()
+	r.mu.Lock()
+	item := BroadcastItem{
+		ID:        newID("bc"),
+		TaskID:    r.task.ID,
+		Level:     level,
+		Category:  category,
+		Title:     title,
+		Detail:    detail,
+		Worker:    worker,
+		CreatedAt: now,
+	}
+	r.broadcasts = append(r.broadcasts, item)
+	if len(r.broadcasts) > 200 {
+		r.broadcasts = r.broadcasts[len(r.broadcasts)-200:]
+	}
+	taskID := r.task.ID
+	r.mu.Unlock()
+
+	r.manager.appendGlobalBroadcast(item)
+	r.manager.publish(ActivityEvent{
+		ID:      newID("evt"),
+		TaskID:  taskID,
+		Type:    EventBroadcast,
+		Actor:   nonEmptyWorker(worker),
+		Message: title,
+		Data: map[string]any{
+			"broadcast_id": item.ID,
+			"level":        item.Level,
+			"category":     item.Category,
+			"title":        item.Title,
+			"detail":       item.Detail,
+			"worker":       item.Worker,
+		},
+		Timestamp: now,
+	})
+}
+
+func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.ChatRequest) (agent.ChatResponse, error) {
+	r.mu.RLock()
+	override := r.llmClient
+	taskChain := slices.Clone(r.task.LLMChain)
+	var roleOverride string
+	switch role {
+	case agent.RolePlanner:
+		roleOverride = r.task.PlannerProfileID
+	case agent.RoleWorker:
+		roleOverride = r.task.WorkerProfileID
+	}
+	r.mu.RUnlock()
+
+	if override != nil {
+		return override.ChatWithTools(ctx, req)
+	}
+
+	resp, _, err := r.manager.llmPool.ChatForRole(ctx, role, taskChain, roleOverride, req, func(from, to agent.LLMProfile, failErr error) {
+		r.emitBroadcast(
+			"warn",
+			"llm_failover",
+			fmt.Sprintf("模型自动切换：%s -> %s", from.Name, to.Name),
+			fmt.Sprintf("角色 %s 调用 %s 失败（%v），已自动降级切换至 %s", role, from.Model, failErr, to.Model),
+			role,
+		)
+	})
+	return resp, err
 }
 
 func (r *TaskRunner) pause() error {
@@ -687,32 +1147,42 @@ func (r *TaskRunner) resume() error {
 
 func (r *TaskRunner) stop() error {
 	r.mu.Lock()
-	cancel := r.cancel
+	deadlineCancel := r.deadlineCancel
+	plannerCancel := r.plannerCancel
+	workerCancel := r.workerCancel
 	if r.paused && r.resumeCh != nil {
 		close(r.resumeCh)
 		r.resumeCh = nil
 		r.paused = false
 	}
-	if r.task.Status == TaskStatusRunning || r.task.Status == TaskStatusPaused {
+	if r.task.Status == TaskStatusRunning || r.task.Status == TaskStatusPaused || r.task.Status == TaskStatusWrappingUp {
 		r.task.Status = TaskStatusStopped
+		r.task.TerminalReason = TerminalReasonManualStop
 		now := time.Now().UTC()
 		r.task.FinishedAt = &now
 	}
 	taskID := r.task.ID
 	r.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
+	if deadlineCancel != nil {
+		deadlineCancel()
+	}
+	if plannerCancel != nil {
+		plannerCancel()
+	}
+	if workerCancel != nil {
+		workerCancel()
 	}
 	r.wg.Wait()
 
+	r.emitBroadcast("warn", "lifecycle", "任务已手动停止", "人工触发停止操作，全部 Worker 已安全退出", "engine")
 	r.manager.publish(ActivityEvent{
 		ID:        newID("evt"),
 		TaskID:    taskID,
 		Type:      EventTaskStatus,
 		Actor:     "engine",
 		Message:   "任务已手动停止",
-		Data:      map[string]any{"status": TaskStatusStopped},
+		Data:      map[string]any{"status": TaskStatusStopped, "terminal_reason": TerminalReasonManualStop},
 		Timestamp: time.Now().UTC(),
 	})
 	return nil
@@ -784,82 +1254,167 @@ func (r *TaskRunner) addHumanHint(hint string) ExplorationNode {
 		Data:      map[string]any{"node_id": node.ID, "node_type": NodeTypeHint},
 		Timestamp: now,
 	})
+	r.emitBroadcast("info", "human", "收到人工引导提示", hint, "human")
 	r.wakePlanner()
 	return node
 }
 
 // --- GraphSink implementation (called by Worker ToolBox) ---
 
-func (r *TaskRunner) RecordAsset(ctx context.Context, input agent.AssetInput) (string, error) {
-	now := time.Now().UTC()
+func (r *TaskRunner) upsertAssetBatch(ctx context.Context, nodes []graph.AssetNode, edges []graph.AssetEdge) {
 	r.mu.Lock()
-	// Deduplicate by (node_type, name) within task.
-	for _, id := range r.assetOrder {
-		existing := r.assetNodes[id]
-		if existing.NodeType == input.NodeType && strings.EqualFold(existing.Name, input.Name) {
-			if len(input.Metadata) > 0 {
-				if existing.Metadata == nil {
-					existing.Metadata = make(map[string]any)
-				}
-				maps.Copy(existing.Metadata, input.Metadata)
-				r.assetNodes[id] = existing
+	edgeSeen := make(map[string]struct{}, len(r.assetEdges))
+	for _, e := range r.assetEdges {
+		edgeSeen[e.ID] = struct{}{}
+	}
+	for _, n := range nodes {
+		if existing, ok := r.assetNodes[n.ID]; ok {
+			if existing.Metadata == nil {
+				existing.Metadata = make(map[string]any)
 			}
-			r.mu.Unlock()
-			_ = r.manager.graphStore.UpsertAssetNode(ctx, existing)
-			return id, nil
+			maps.Copy(existing.Metadata, n.Metadata)
+			r.assetNodes[n.ID] = existing
+		} else {
+			r.assetNodes[n.ID] = n
+			r.assetOrder = append(r.assetOrder, n.ID)
 		}
 	}
-
-	assetID := newID("asset")
-	meta := make(map[string]any)
-	maps.Copy(meta, input.Metadata)
-	node := graph.AssetNode{
-		ID:        assetID,
-		ProjectID: r.task.ProjectID,
-		NodeType:  input.NodeType,
-		Name:      input.Name,
-		Metadata:  meta,
-		CreatedAt: now,
-	}
-	r.assetNodes[assetID] = node
-	r.assetOrder = append(r.assetOrder, assetID)
-
-	var createdEdge *graph.AssetEdge
-	if strings.TrimSpace(input.ParentID) != "" {
-		rel := strings.TrimSpace(input.Relation)
-		if rel == "" {
-			rel = graph.RelExposes
+	for _, e := range edges {
+		if _, ok := edgeSeen[e.ID]; !ok {
+			r.assetEdges = append(r.assetEdges, e)
+			edgeSeen[e.ID] = struct{}{}
 		}
-		edge := graph.AssetEdge{
-			ID:           newID("aedge"),
-			ProjectID:    r.task.ProjectID,
-			SourceNodeID: input.ParentID,
-			TargetNodeID: assetID,
-			Relation:     rel,
-			CreatedAt:    now,
-		}
-		r.assetEdges = append(r.assetEdges, edge)
-		createdEdge = &edge
 	}
-	taskID := r.task.ID
 	r.mu.Unlock()
 
-	_ = r.manager.graphStore.UpsertAssetNode(ctx, node)
-	if createdEdge != nil {
-		_ = r.manager.graphStore.UpsertAssetEdge(ctx, *createdEdge)
+	for _, n := range nodes {
+		_ = r.manager.graphStore.UpsertAssetNode(ctx, n)
 	}
+	for _, e := range edges {
+		_ = r.manager.graphStore.UpsertAssetEdge(ctx, e)
+	}
+}
+
+func (r *TaskRunner) RecordAsset(ctx context.Context, input agent.AssetInput) (string, error) {
+	now := time.Now().UTC()
+	r.mu.RLock()
+	projectID := r.task.ProjectID
+	taskID := r.task.ID
+	targetURL := r.task.TargetURL
+	company := r.task.Company
+	r.mu.RUnlock()
+
+	nt := strings.ToLower(strings.TrimSpace(input.NodeType))
+	if nt == graph.NodeTypeDefenseControl {
+		// Attach defense_control as a leaf node under ParentID (or target URL node).
+		defID := graph.DeterministicAssetID("def", projectID+"|"+strings.ToLower(strings.TrimSpace(input.Name)))
+		meta := make(map[string]any)
+		maps.Copy(meta, input.Metadata)
+		meta["company"] = company
+		meta["domain"] = graph.NormalizeDomain(targetURL)
+		if _, ok := meta["control_type"]; !ok {
+			meta["control_type"] = strings.ToLower(strings.TrimSpace(input.Name))
+		}
+		node := graph.AssetNode{
+			ID:        defID,
+			ProjectID: projectID,
+			NodeType:  graph.NodeTypeDefenseControl,
+			Name:      input.Name,
+			Metadata:  meta,
+			CreatedAt: now,
+		}
+		var edges []graph.AssetEdge
+		parentID := strings.TrimSpace(input.ParentID)
+		if parentID != "" {
+			rel := strings.TrimSpace(input.Relation)
+			if rel == "" {
+				rel = graph.RelProtectedBy
+			}
+			edges = append(edges, graph.AssetEdge{
+				ID:           graph.DeterministicAssetID("aedge", projectID+"|"+parentID+"|"+defID+"|"+rel),
+				ProjectID:    projectID,
+				SourceNodeID: parentID,
+				TargetNodeID: defID,
+				Relation:     rel,
+				CreatedAt:    now,
+			})
+		}
+		r.upsertAssetBatch(ctx, []graph.AssetNode{node}, edges)
+		r.manager.publish(ActivityEvent{
+			ID:        newID("evt"),
+			TaskID:    taskID,
+			Type:      EventGraphUpdated,
+			Actor:     "worker",
+			Message:   fmt.Sprintf("发现防御控件 %s", input.Name),
+			Data:      map[string]any{"asset_id": defID, "node_type": graph.NodeTypeDefenseControl, "name": input.Name},
+			Timestamp: now,
+		})
+		r.emitBroadcast("info", "asset", "发现防御控件", input.Name, "worker")
+		r.wakePlanner()
+		return defID, nil
+	}
+
+	// Resolve URL for 3-tier hierarchy (company -> domain -> url).
+	rawURL := ""
+	method := ""
+	if input.Metadata != nil {
+		if u, ok := input.Metadata["url"].(string); ok {
+			rawURL = strings.TrimSpace(u)
+		}
+		if m, ok := input.Metadata["method"].(string); ok {
+			method = strings.TrimSpace(m)
+		}
+		if c, ok := input.Metadata["company"].(string); ok && strings.TrimSpace(c) != "" {
+			company = strings.TrimSpace(c)
+		}
+	}
+	if rawURL == "" {
+		// Extract path/URL from input.Name (e.g. "POST /custom-signup/v9/create" or "/custom-signup/v9/create")
+		parts := strings.Fields(strings.TrimSpace(input.Name))
+		candidate := strings.TrimSpace(input.Name)
+		if len(parts) >= 2 && isHTTPMethod(parts[0]) {
+			if method == "" {
+				method = strings.ToUpper(parts[0])
+			}
+			candidate = parts[1]
+		}
+		rawURL = resolveRetestURL(targetURL, candidate)
+	} else {
+		rawURL = resolveRetestURL(targetURL, rawURL)
+	}
+
+	nodes, edges, urlNodeID := graph.BuildThreeTierAssets(graph.HierarchyInput{
+		ProjectID: projectID,
+		Company:   company,
+		RawURL:    rawURL,
+		Method:    method,
+		Name:      input.Name,
+		Tested:    true,
+		TaskID:    taskID,
+		Metadata:  input.Metadata,
+		Now:       now,
+	})
+
+	r.mu.RLock()
+	_, existed := r.assetNodes[urlNodeID]
+	r.mu.RUnlock()
+
+	r.upsertAssetBatch(ctx, nodes, edges)
 
 	r.manager.publish(ActivityEvent{
 		ID:        newID("evt"),
 		TaskID:    taskID,
 		Type:      EventGraphUpdated,
 		Actor:     "worker",
-		Message:   fmt.Sprintf("发现新资产 [%s] %s", input.NodeType, input.Name),
-		Data:      map[string]any{"asset_id": assetID, "node_type": input.NodeType, "name": input.Name},
+		Message:   fmt.Sprintf("发现新资产 [%s] %s", graph.NodeTypeURL, input.Name),
+		Data:      map[string]any{"asset_id": urlNodeID, "node_type": graph.NodeTypeURL, "name": input.Name, "url": rawURL},
 		Timestamp: now,
 	})
+	if !existed {
+		r.emitBroadcast("info", "asset", fmt.Sprintf("发现新资产：%s", input.Name), rawURL, "worker")
+	}
 	r.wakePlanner()
-	return assetID, nil
+	return urlNodeID, nil
 }
 
 func (r *TaskRunner) RecordFact(_ context.Context, input agent.FactInput) (string, error) {
@@ -1020,6 +1575,11 @@ func (r *TaskRunner) RecordFinding(ctx context.Context, input agent.FindingInput
 		Data:      map[string]any{"node_id": findingID, "node_type": NodeTypeFinding},
 		Timestamp: now,
 	})
+	bcLevel := "warn"
+	if sev == graph.SeverityCritical || sev == graph.SeverityHigh {
+		bcLevel = "critical"
+	}
+	r.emitBroadcast(bcLevel, "finding", fmt.Sprintf("确认 [%s] 缺陷：%s", strings.ToUpper(sev), input.Title), input.Summary, "worker")
 	r.wakePlanner()
 	return findingID, nil
 }
@@ -1129,33 +1689,52 @@ func plannerToolDefinitions() []agent.ToolDefinition {
 func (r *TaskRunner) plannerLoop(ctx context.Context) {
 	defer r.wg.Done()
 
+	maxRounds := r.manager.maxPlannerRounds
+	if maxRounds <= 0 {
+		if pa, ok := r.manager.agents.GetAgent(agent.RolePlanner); ok && pa.MaxTurns > 0 {
+			maxRounds = pa.MaxTurns
+		} else {
+			maxRounds = defaultMaxPlannerRounds
+		}
+	}
+
 	idleRounds := 0
-	for round := 1; round <= r.manager.maxPlannerRounds; round++ {
+	for round := 1; round <= maxRounds; round++ {
 		select {
 		case <-ctx.Done():
 			return
 		case <-r.plannerWake:
 		}
 
-		if !r.waitIfPaused(ctx) {
+		if !r.waitIfPaused(ctx) || r.isWrappingUp() {
 			return
 		}
 
 		if r.isDoneByState() {
-			r.finishTask(TaskStatusCompleted, "", "所有测试目标已验证完成")
+			r.finishTask(TaskStatusCompleted, TerminalReasonGoalProven, "", "所有测试目标已验证完成")
 			return
 		}
 
 		// Sync request count from guard.
 		r.syncRequestsUsed()
 		if r.guard != nil && r.guard.Used() >= r.task.MaxRequests {
-			r.finishTask(TaskStatusCompleted, "", "已达到请求预算上限，结束探索")
+			go r.triggerGracefulWrapup(
+				TerminalReasonBudgetExhausted,
+				"请求预算已耗尽，进入优雅收尾阶段",
+				fmt.Sprintf("已消耗 %d/%d 次染色请求，等待在途 Worker 收尾汇总", r.guard.Used(), r.task.MaxRequests),
+			)
 			return
 		}
 
+		sysPrompt := plannerSystemPrompt
+		if pa, ok := r.manager.agents.GetAgent(agent.RolePlanner); ok && strings.TrimSpace(pa.SystemPrompt) != "" {
+			sysPrompt = pa.SystemPrompt
+		}
+		sysPrompt += r.manager.skills.BuildPromptAppendix()
+
 		digest := r.buildDualGraphDigest()
-		resp, err := r.llmClient.ChatWithTools(ctx, agent.ChatRequest{
-			SystemPrompt: plannerSystemPrompt,
+		resp, err := r.chatForRole(ctx, agent.RolePlanner, agent.ChatRequest{
+			SystemPrompt: sysPrompt,
 			Messages: []agent.Message{
 				{Role: "user", Content: digest},
 			},
@@ -1163,10 +1742,10 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 			Temperature: 0.2,
 		})
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || r.isWrappingUp() {
 				return
 			}
-			r.finishTask(TaskStatusFailed, err.Error(), fmt.Sprintf("Planner 调用模型失败：%v", err))
+			r.finishTask(TaskStatusFailed, TerminalReasonError, err.Error(), fmt.Sprintf("Planner 调用模型失败：%v", err))
 			return
 		}
 
@@ -1191,7 +1770,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 			case "update_todo_list":
 				r.applyTodoUpdates(tc.Arguments)
 			case "dispatch_intent":
-				if r.applyDispatchIntent(tc.Arguments) {
+				if !r.isWrappingUp() && r.applyDispatchIntent(tc.Arguments) {
 					dispatched++
 				}
 			case "mark_goal_proven":
@@ -1221,21 +1800,21 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 			if msg == "" {
 				msg = "所有测试目标已验证完成"
 			}
-			r.finishTask(TaskStatusCompleted, "", msg)
+			r.finishTask(TaskStatusCompleted, TerminalReasonGoalProven, "", msg)
 			return
 		}
 
 		if dispatched == 0 && pendingWork == 0 {
 			idleRounds++
 			if idleRounds >= 2 {
-				r.finishTask(TaskStatusCompleted, "", "探索队列已清空，任务完成")
+				r.finishTask(TaskStatusCompleted, TerminalReasonGoalProven, "", "探索队列已清空，任务完成")
 				return
 			}
 			r.wakePlanner()
 		}
 	}
 
-	r.finishTask(TaskStatusCompleted, "", "已达到最大规划轮次，任务完成")
+	r.finishTask(TaskStatusCompleted, TerminalReasonGoalProven, "", "已达到最大规划轮次，任务完成")
 }
 
 func (r *TaskRunner) applyTodoUpdates(rawArgs string) {
@@ -1370,6 +1949,7 @@ func (r *TaskRunner) applyDispatchIntent(rawArgs string) bool {
 		Data:      map[string]any{"intent_id": intentID, "goal_id": intent.GoalID, "priority": intent.Priority},
 		Timestamp: now,
 	})
+	r.emitBroadcast("info", "planner", fmt.Sprintf("派发意图：%s", intent.Title), intent.Instruction, "planner")
 	return true
 }
 
@@ -1429,15 +2009,22 @@ func (r *TaskRunner) applyMarkGoalProven(rawArgs string) {
 // --- Worker Pool ---
 
 func (r *TaskRunner) workerLoop(ctx context.Context, workerID string) {
+	defer r.workersWG.Done()
 	defer r.wg.Done()
 
 	for {
 		if !r.waitIfPaused(ctx) {
 			return
 		}
+		if r.isWrappingUp() {
+			return
+		}
 
 		intent := r.claimNextIntent(workerID)
 		if intent == nil {
+			if r.isWrappingUp() {
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -1453,6 +2040,10 @@ func (r *TaskRunner) workerLoop(ctx context.Context, workerID string) {
 func (r *TaskRunner) claimNextIntent(workerID string) *Intent {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	if r.wrappingUp {
+		return nil
+	}
 
 	bestIdx := -1
 	bestScore := -1
@@ -1507,7 +2098,21 @@ func (r *TaskRunner) executeIntent(ctx context.Context, workerID string, intent 
 	var execErr error
 	toolDefs := r.toolbox.Definitions()
 
-	for turn := 1; turn <= r.manager.maxWorkerTurns; turn++ {
+	maxTurns := r.manager.maxWorkerTurns
+	if maxTurns <= 0 {
+		if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok && wa.MaxTurns > 0 {
+			maxTurns = wa.MaxTurns
+		} else {
+			maxTurns = defaultMaxWorkerTurns
+		}
+	}
+	sysPrompt := workerSystemPrompt
+	if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok && strings.TrimSpace(wa.SystemPrompt) != "" {
+		sysPrompt = wa.SystemPrompt
+	}
+	sysPrompt += r.manager.skills.BuildPromptAppendix()
+
+	for turn := 1; turn <= maxTurns; turn++ {
 		if !r.waitIfPaused(ctx) {
 			return
 		}
@@ -1515,8 +2120,8 @@ func (r *TaskRunner) executeIntent(ctx context.Context, workerID string, intent 
 			return
 		}
 
-		resp, err := r.llmClient.ChatWithTools(ctx, agent.ChatRequest{
-			SystemPrompt: workerSystemPrompt,
+		resp, err := r.chatForRole(ctx, agent.RoleWorker, agent.ChatRequest{
+			SystemPrompt: sysPrompt,
 			Messages:     messages,
 			Tools:        toolDefs,
 			Temperature:  0.1,
@@ -1582,6 +2187,14 @@ func (r *TaskRunner) executeIntent(ctx context.Context, workerID string, intent 
 				Name:       tc.Name,
 				Content:    toolResult,
 			})
+		}
+
+		// If wrap-up was triggered during this turn, finish cleanly after completing in-flight tool calls.
+		if r.isWrappingUp() {
+			if finalSummary == "" {
+				finalSummary = "收到优雅收尾指令，已完成当前探测步骤并保存证据"
+			}
+			break
 		}
 	}
 
@@ -1788,27 +2401,54 @@ func (r *TaskRunner) retestFinding(ctx context.Context, findingID string) (Retes
 
 // --- Helpers & Digest Builders ---
 
-func (r *TaskRunner) finishTask(status TaskStatus, errMsg, message string) {
+func (r *TaskRunner) finishTask(status TaskStatus, terminalReason, errMsg, message string) {
 	now := time.Now().UTC()
+	var summary string
+	if status == TaskStatusCompleted {
+		summary = r.buildWrapupSummary(terminalReason)
+	}
+
 	r.mu.Lock()
-	if r.task.Status == TaskStatusStopped {
+	if r.task.Status == TaskStatusStopped || r.task.Status == TaskStatusCompleted {
 		r.mu.Unlock()
 		return
 	}
 	r.task.Status = status
+	r.task.TerminalReason = terminalReason
 	r.task.Error = errMsg
+	if summary != "" {
+		r.task.WrapupSummary = summary
+	}
 	r.task.FinishedAt = &now
 	if r.guard != nil {
 		r.task.RequestsUsed = r.guard.Used()
 	}
 	r.task.Score = computeDefenseScore(r.findings)
-	cancel := r.cancel
+	deadlineCancel := r.deadlineCancel
+	plannerCancel := r.plannerCancel
+	workerCancel := r.workerCancel
 	taskID := r.task.ID
 	r.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
+	if deadlineCancel != nil {
+		deadlineCancel()
 	}
+	if plannerCancel != nil {
+		plannerCancel()
+	}
+	if workerCancel != nil {
+		workerCancel()
+	}
+
+	bcLevel := "success"
+	if status == TaskStatusFailed {
+		bcLevel = "critical"
+	}
+	bcDetail := summary
+	if bcDetail == "" {
+		bcDetail = message
+	}
+	r.emitBroadcast(bcLevel, "lifecycle", message, bcDetail, "engine")
 
 	r.manager.publish(ActivityEvent{
 		ID:        newID("evt"),
@@ -1816,7 +2456,7 @@ func (r *TaskRunner) finishTask(status TaskStatus, errMsg, message string) {
 		Type:      EventTaskStatus,
 		Actor:     "engine",
 		Message:   message,
-		Data:      map[string]any{"status": status, "error": errMsg},
+		Data:      map[string]any{"status": status, "error": errMsg, "terminal_reason": terminalReason},
 		Timestamp: now,
 	})
 }
@@ -1955,13 +2595,19 @@ func (r *TaskRunner) snapshotTask() Task {
 	cp.TemplateIDs = slices.Clone(r.task.TemplateIDs)
 	cp.AllowedHosts = slices.Clone(r.task.AllowedHosts)
 	cp.AllowedPaths = slices.Clone(r.task.AllowedPaths)
+	cp.LLMChain = slices.Clone(r.task.LLMChain)
 	cp.Goals = slices.Clone(r.task.Goals)
 	cp.Constraints = slices.Clone(r.task.Constraints)
 	cp.TodoList = slices.Clone(r.task.TodoList)
 	cp.HumanHints = slices.Clone(r.task.HumanHints)
+	cp.Broadcasts = slices.Clone(r.broadcasts)
 	if r.task.StartedAt != nil {
 		t := *r.task.StartedAt
 		cp.StartedAt = &t
+	}
+	if r.task.DeadlineAt != nil {
+		t := *r.task.DeadlineAt
+		cp.DeadlineAt = &t
 	}
 	if r.task.FinishedAt != nil {
 		t := *r.task.FinishedAt
@@ -1971,6 +2617,15 @@ func (r *TaskRunner) snapshotTask() Task {
 		cp.RequestsUsed = r.guard.Used()
 	}
 	return cp
+}
+
+func (r *TaskRunner) snapshotBroadcasts() []BroadcastItem {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.broadcasts) == 0 {
+		return make([]BroadcastItem, 0)
+	}
+	return slices.Clone(r.broadcasts)
 }
 
 func (r *TaskRunner) snapshotGraph() TaskGraph {
@@ -2129,6 +2784,29 @@ func newID(prefix string) string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return prefix + "_" + hex.EncodeToString(b)
+}
+
+func nonEmptyPath(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return "/"
+	}
+	return p
+}
+
+func nonEmptyWorker(w string) string {
+	if strings.TrimSpace(w) == "" {
+		return "engine"
+	}
+	return w
+}
+
+func isHTTPMethod(s string) bool {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
 }
 
 const plannerSystemPrompt = `你是 GatePilot 注册防线自主红队测试引擎的 Planner（规划器）。

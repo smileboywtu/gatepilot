@@ -77,15 +77,19 @@ type ToolBoxConfig struct {
 	MailChannel   mail.VerificationChannel
 	Sink          GraphSink
 	HTTPTimeout   time.Duration
+	ToolRegistry  *ToolRegistry
+	AllowedTools  []string
 }
 
 // ToolBox provides guarded HTTP, mail, graph, and trace tools to autonomous worker agents.
 // ALL outbound HTTP traffic is routed strictly through guardrails.Guard + recorder.Transport.
 type ToolBox struct {
-	httpClient  *http.Client
-	guard       *guardrails.Guard
-	mailChannel mail.VerificationChannel
-	sink        GraphSink
+	httpClient   *http.Client
+	guard        *guardrails.Guard
+	mailChannel  mail.VerificationChannel
+	sink         GraphSink
+	toolRegistry *ToolRegistry
+	allowedTools map[string]struct{}
 }
 
 type trafficCaptureKey struct{}
@@ -135,19 +139,55 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 		Store: &capturingStore{Store: cfg.Store},
 		Meta:  cfg.Meta,
 	}
+	var allowed map[string]struct{}
+	if len(cfg.AllowedTools) > 0 {
+		allowed = make(map[string]struct{}, len(cfg.AllowedTools))
+		for _, name := range cfg.AllowedTools {
+			name = strings.TrimSpace(name)
+			if name != "" {
+				allowed[name] = struct{}{}
+			}
+		}
+	}
 	return &ToolBox{
 		httpClient: &http.Client{
 			Transport: transport,
 			Timeout:   timeout,
 		},
-		guard:       cfg.Guard,
-		mailChannel: cfg.MailChannel,
-		sink:        cfg.Sink,
+		guard:        cfg.Guard,
+		mailChannel:  cfg.MailChannel,
+		sink:         cfg.Sink,
+		toolRegistry: cfg.ToolRegistry,
+		allowedTools: allowed,
 	}
 }
 
-// Definitions returns the JSON Schema tool definitions exposed to Worker LLMs.
+// Definitions returns the JSON Schema tool definitions exposed to Worker LLMs,
+// respecting ToolRegistry enabled flags and optional per-agent AllowedTools.
 func (tb *ToolBox) Definitions() []ToolDefinition {
+	all := defaultWorkerToolDefinitions()
+	out := make([]ToolDefinition, 0, len(all))
+	for _, d := range all {
+		if tb != nil && !tb.isToolEnabled(d.Name) {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+func (tb *ToolBox) isToolEnabled(name string) bool {
+	if tb.toolRegistry != nil && !tb.toolRegistry.IsEnabled(name) {
+		return false
+	}
+	if len(tb.allowedTools) > 0 {
+		_, ok := tb.allowedTools[name]
+		return ok
+	}
+	return true
+}
+
+func defaultWorkerToolDefinitions() []ToolDefinition {
 	return []ToolDefinition{
 		{
 			Name:        "fetch_page_and_js",
@@ -230,18 +270,18 @@ func (tb *ToolBox) Definitions() []ToolDefinition {
 		},
 		{
 			Name:        "record_asset",
-			Description: "将新发现的注册入口、API 端点、认证方式或防御控件写入任务的资产图谱。",
+			Description: "将新发现的资产按 公司(company) -> 域名(domain) -> URL(url) -> 防护控件(defense_control) 层次写入任务的资产图谱。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"node_type": map[string]any{
 						"type":        "string",
-						"enum":        []string{"entry_point", "endpoint", "auth_method", "defense_control"},
-						"description": "资产节点类型",
+						"enum":        []string{"company", "domain", "url", "endpoint", "entry_point", "auth_method", "defense_control"},
+						"description": "资产节点类型（推荐 url 或 defense_control，系统会自动补全 company -> domain -> url 三级拓扑）",
 					},
 					"name": map[string]any{
 						"type":        "string",
-						"description": "资产名称（如接口路径、入口名称或风控组件名）",
+						"description": "资产名称（如 POST /api/register、接口路径或风控组件名）",
 					},
 					"parent_id": map[string]any{
 						"type":        "string",
@@ -249,11 +289,11 @@ func (tb *ToolBox) Definitions() []ToolDefinition {
 					},
 					"relation": map[string]any{
 						"type":        "string",
-						"description": "可选关系名（supports / exposes / protected_by）",
+						"description": "可选关系名（owns / exposes / protected_by）",
 					},
 					"metadata": map[string]any{
 						"type":        "object",
-						"description": "附加元数据（如 method、url、fields）",
+						"description": "附加元数据（如 company、domain、url、method、entry_type、auth_method）",
 					},
 				},
 				"required": []string{"node_type", "name"},
@@ -364,6 +404,12 @@ func (tb *ToolBox) Definitions() []ToolDefinition {
 
 // Execute dispatches a tool call by name and returns a JSON-encoded result string.
 func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs string) (string, error) {
+	if !tb.isToolEnabled(toolName) {
+		return "", fmt.Errorf("tool %s is disabled", toolName)
+	}
+	if tb.toolRegistry != nil {
+		tb.toolRegistry.IncrementCallCount(toolName)
+	}
 	if strings.TrimSpace(rawArgs) == "" {
 		rawArgs = "{}"
 	}

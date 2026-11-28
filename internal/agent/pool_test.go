@@ -1,0 +1,334 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestOpenAIReasoningEffortAndDefaultMaxTokens(t *testing.T) {
+	var mu sync.Mutex
+	var payloads []map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var p map[string]any
+		_ = json.Unmarshal(body, &p)
+		mu.Lock()
+		payloads = append(payloads, p)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+			"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+		}`))
+	}))
+	defer srv.Close()
+
+	// 1. Default max_tokens = 16384, thinking enabled with effort="max" -> mapped to "high"
+	c1, err := NewLLMClient(LLMConfig{
+		Provider:        ProviderOpenAI,
+		BaseURL:         srv.URL,
+		APIKey:          "sk-test-1234567890",
+		Model:           "o3-mini",
+		ThinkingEnabled: true,
+		ReasoningEffort: ReasoningEffortMax,
+	}, srv.Client())
+	if err != nil {
+		t.Fatalf("NewLLMClient c1: %v", err)
+	}
+	if _, err := c1.ChatWithTools(context.Background(), ChatRequest{
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("c1 ChatWithTools: %v", err)
+	}
+
+	// 2. Thinking disabled -> reasoning_effort omitted
+	c2, err := NewLLMClient(LLMConfig{
+		Provider:        ProviderOpenAI,
+		BaseURL:         srv.URL,
+		APIKey:          "sk-test-1234567890",
+		Model:           "gpt-4o",
+		ThinkingEnabled: false,
+		ReasoningEffort: ReasoningEffortHigh,
+	}, srv.Client())
+	if err != nil {
+		t.Fatalf("NewLLMClient c2: %v", err)
+	}
+	if _, err := c2.ChatWithTools(context.Background(), ChatRequest{
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("c2 ChatWithTools: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(payloads) != 2 {
+		t.Fatalf("expected 2 payloads, got %d", len(payloads))
+	}
+	if got := int(payloads[0]["max_tokens"].(float64)); got != 16384 {
+		t.Fatalf("expected default max_tokens=16384, got %d", got)
+	}
+	if got := payloads[0]["reasoning_effort"]; got != "high" {
+		t.Fatalf("expected reasoning_effort=high for max effort, got %v", got)
+	}
+	if _, exists := payloads[1]["reasoning_effort"]; exists {
+		t.Fatalf("expected reasoning_effort omitted when ThinkingEnabled=false, got %v", payloads[1]["reasoning_effort"])
+	}
+}
+
+func TestAnthropicThinkingBudgetClampingAndDefaultMaxTokens(t *testing.T) {
+	var mu sync.Mutex
+	var payloads []map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var p map[string]any
+		_ = json.Unmarshal(body, &p)
+		mu.Lock()
+		payloads = append(payloads, p)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "msg_1",
+			"stop_reason": "end_turn",
+			"content": [
+				{"type": "thinking", "text": "internal thought"},
+				{"type": "text", "text": "final answer"}
+			],
+			"usage": {"input_tokens": 25, "output_tokens": 12}
+		}`))
+	}))
+	defer srv.Close()
+
+	// 1. Default max_tokens=16384, effort=high -> budget_tokens=12288
+	c1, err := NewLLMClient(LLMConfig{
+		Provider:        ProviderAnthropic,
+		BaseURL:         srv.URL,
+		APIKey:          "sk-ant-1234567890",
+		Model:           "claude-3-7-sonnet-latest",
+		ThinkingEnabled: true,
+		ReasoningEffort: ReasoningEffortHigh,
+	}, srv.Client())
+	if err != nil {
+		t.Fatalf("NewLLMClient c1: %v", err)
+	}
+	resp, err := c1.ChatWithTools(context.Background(), ChatRequest{
+		Messages: []Message{{Role: "user", Content: "analyze"}},
+	})
+	if err != nil {
+		t.Fatalf("c1 ChatWithTools: %v", err)
+	}
+	if resp.Content != "final answer" {
+		t.Fatalf("expected only text content, got %q", resp.Content)
+	}
+
+	// 2. effort=max (24576) with max_tokens=16384 -> clamped to 16384 - 1024 = 15360
+	c2, err := NewLLMClient(LLMConfig{
+		Provider:        ProviderAnthropic,
+		BaseURL:         srv.URL,
+		APIKey:          "sk-ant-1234567890",
+		Model:           "claude-3-7-sonnet-latest",
+		ThinkingEnabled: true,
+		ReasoningEffort: ReasoningEffortMax,
+	}, srv.Client())
+	if err != nil {
+		t.Fatalf("NewLLMClient c2: %v", err)
+	}
+	if _, err := c2.ChatWithTools(context.Background(), ChatRequest{
+		Messages: []Message{{Role: "user", Content: "analyze deeply"}},
+	}); err != nil {
+		t.Fatalf("c2 ChatWithTools: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(payloads) != 2 {
+		t.Fatalf("expected 2 payloads, got %d", len(payloads))
+	}
+	if got := int(payloads[0]["max_tokens"].(float64)); got != 16384 {
+		t.Fatalf("expected default max_tokens=16384, got %d", got)
+	}
+	t0 := payloads[0]["thinking"].(map[string]any)
+	if t0["type"] != "enabled" || int(t0["budget_tokens"].(float64)) != 12288 {
+		t.Fatalf("unexpected thinking block for high: %+v", t0)
+	}
+	t1 := payloads[1]["thinking"].(map[string]any)
+	if int(t1["budget_tokens"].(float64)) != 15360 {
+		t.Fatalf("expected clamped budget_tokens=15360 for max with max_tokens=16384, got %+v", t1)
+	}
+}
+
+func TestLLMPoolRoleOverrideFailoverAndUsage(t *testing.T) {
+	// 1. Failing primary planner endpoint (returns 429)
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded"}}`))
+	}))
+	defer failSrv.Close()
+
+	// 2. Healthy OpenAI worker endpoint
+	workerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "worker-ok"}}],
+			"usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
+		}`))
+	}))
+	defer workerSrv.Close()
+
+	// 3. Healthy Anthropic fallback endpoint
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "msg_fb",
+			"stop_reason": "end_turn",
+			"content": [{"type": "text", "text": "fallback-ok"}],
+			"usage": {"input_tokens": 200, "output_tokens": 80}
+		}`))
+	}))
+	defer fallbackSrv.Close()
+
+	pool := NewLLMPool()
+	pool.SetCooldownDuration(30 * time.Second)
+
+	_, err := pool.UpsertProfile(LLMProfile{
+		ID:       "planner-429",
+		Name:     "Planner Primary",
+		Provider: ProviderOpenAI,
+		BaseURL:  failSrv.URL,
+		APIKey:   "sk-planner-123456789",
+		Model:    "gpt-4o",
+		Enabled:  true,
+		Priority: 1,
+	})
+	if err != nil {
+		t.Fatalf("upsert planner-429: %v", err)
+	}
+	_, err = pool.UpsertProfile(LLMProfile{
+		ID:       "worker-fast",
+		Name:     "Worker Fast",
+		Provider: ProviderOpenAI,
+		BaseURL:  workerSrv.URL,
+		APIKey:   "sk-worker-123456789",
+		Model:    "gpt-4o-mini",
+		Enabled:  true,
+		Priority: 2,
+	})
+	if err != nil {
+		t.Fatalf("upsert worker-fast: %v", err)
+	}
+	_, err = pool.UpsertProfile(LLMProfile{
+		ID:       "fallback-claude",
+		Name:     "Fallback Claude",
+		Provider: ProviderAnthropic,
+		BaseURL:  fallbackSrv.URL,
+		APIKey:   "sk-ant-fallback-123456",
+		Model:    "claude-3-7-sonnet-latest",
+		Enabled:  true,
+		Priority: 3,
+	})
+	if err != nil {
+		t.Fatalf("upsert fallback-claude: %v", err)
+	}
+
+	pool.SetRouting(LLMRouting{
+		DefaultChain:     []string{"fallback-claude", "worker-fast"},
+		PlannerProfileID: "planner-429",
+		WorkerProfileID:  "worker-fast",
+	})
+
+	// Planner call: planner-429 returns 429 -> fails over to fallback-claude!
+	var failFrom, failTo string
+	resp, used, err := pool.ChatForRole(context.Background(), RolePlanner, nil, "", ChatRequest{
+		Messages: []Message{{Role: "user", Content: "plan"}},
+	}, func(from, to LLMProfile, _ error) {
+		failFrom = from.ID
+		failTo = to.ID
+	})
+	if err != nil {
+		t.Fatalf("ChatForRole planner failed: %v", err)
+	}
+	if resp.Content != "fallback-ok" || used.ID != "fallback-claude" {
+		t.Fatalf("expected fallback-claude response, got content=%q used=%q", resp.Content, used.ID)
+	}
+	if failFrom != "planner-429" || failTo != "fallback-claude" {
+		t.Fatalf("expected failover callback planner-429 -> fallback-claude, got %q -> %q", failFrom, failTo)
+	}
+
+	// Verify planner-429 is marked unhealthy with cooldown
+	p429, ok := pool.GetProfile("planner-429")
+	if !ok || p429.Healthy || p429.CooldownUntil == nil || !strings.Contains(p429.LastError, "429") {
+		t.Fatalf("expected planner-429 unhealthy with cooldown, got %+v", p429)
+	}
+
+	// Worker call: routes directly to worker-fast
+	wResp, wUsed, err := pool.ChatForRole(context.Background(), RoleWorker, nil, "", ChatRequest{
+		Messages: []Message{{Role: "user", Content: "work"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("ChatForRole worker failed: %v", err)
+	}
+	if wResp.Content != "worker-ok" || wUsed.ID != "worker-fast" {
+		t.Fatalf("expected worker-fast response, got content=%q used=%q", wResp.Content, wUsed.ID)
+	}
+
+	// Verify usage stats across OpenAI + Anthropic + failed call
+	usage := pool.GetUsage()
+	if usage.Total.Requests != 3 || usage.Total.FailedRequests != 1 {
+		t.Fatalf("expected 3 total requests & 1 failed, got %+v", usage.Total)
+	}
+	if usage.Total.PromptTokens != 300 || usage.Total.CompletionTokens != 130 || usage.Total.TotalTokens != 430 {
+		t.Fatalf("unexpected total tokens: %+v", usage.Total)
+	}
+	if len(usage.ByModel) != 3 || len(usage.ByRole) != 2 {
+		t.Fatalf("unexpected breakdown lengths: by_model=%d by_role=%d", len(usage.ByModel), len(usage.ByRole))
+	}
+}
+
+func TestAgentToolAndSkillRegistries(t *testing.T) {
+	agents := NewAgentRegistry()
+	if len(agents.ListAgents()) != 3 {
+		t.Fatalf("expected 3 built-in agents, got %d", len(agents.ListAgents()))
+	}
+
+	tools := NewToolRegistry()
+	if len(tools.ListTools()) != 8 {
+		t.Fatalf("expected 8 built-in tools, got %d", len(tools.ListTools()))
+	}
+	tools.SetToolEnabled("mail_allocate", false)
+	tb := NewToolBox(ToolBoxConfig{ToolRegistry: tools})
+	if _, err := tb.Execute(context.Background(), "int_1", "mail_allocate", `{}`); err == nil {
+		t.Fatal("expected error executing disabled tool")
+	}
+
+	skills := NewSkillRegistry()
+	if len(skills.ListSkills()) != 6 {
+		t.Fatalf("expected 6 built-in skills, got %d", len(skills.ListSkills()))
+	}
+	if err := skills.DeleteSkill("multi_entry_recon"); err == nil {
+		t.Fatal("expected deleting builtin skill to fail")
+	}
+	custom, err := skills.CreateSkill(SkillSpec{
+		Name:    "自定义短信轰炸检测",
+		Content: "检测同一手机号 60 秒内发送频率限制。",
+		Enabled: true,
+	})
+	if err != nil || custom.Builtin {
+		t.Fatalf("CreateSkill failed: %+v err=%v", custom, err)
+	}
+	if !strings.Contains(skills.BuildPromptAppendix(), "自定义短信轰炸检测") {
+		t.Fatal("expected enabled custom skill in BuildPromptAppendix")
+	}
+	if err := skills.DeleteSkill(custom.ID); err != nil {
+		t.Fatalf("DeleteSkill custom failed: %v", err)
+	}
+}

@@ -2,8 +2,11 @@ package graph
 
 import "time"
 
-// Asset node types matching internal/db/migrations/001_init.sql.
+// Asset node types matching internal/db/migrations/001_init.sql and 3-tier asset hierarchy.
 const (
+	NodeTypeCompany        = "company"
+	NodeTypeDomain         = "domain"
+	NodeTypeURL            = "url"
 	NodeTypeEntryPoint     = "entry_point"
 	NodeTypeAuthMethod     = "auth_method"
 	NodeTypeEndpoint       = "endpoint"
@@ -12,6 +15,7 @@ const (
 
 // Asset edge relation types.
 const (
+	RelOwns        = "owns"
 	RelSupports    = "supports"
 	RelExposes     = "exposes"
 	RelProtectedBy = "protected_by"

@@ -171,21 +171,21 @@ func TestBuildAssetGraph(t *testing.T) {
 	for _, n := range ag.Nodes {
 		counts[n.NodeType]++
 	}
-	if counts[graph.NodeTypeEntryPoint] != 2 {
-		t.Fatalf("expected 2 entry_point nodes, got %d", counts[graph.NodeTypeEntryPoint])
+	if counts[graph.NodeTypeCompany] != 1 {
+		t.Fatalf("expected 1 company node, got %d", counts[graph.NodeTypeCompany])
 	}
-	if counts[graph.NodeTypeAuthMethod] != 2 {
-		t.Fatalf("expected 2 auth_method nodes, got %d", counts[graph.NodeTypeAuthMethod])
+	if counts[graph.NodeTypeDomain] != 1 {
+		t.Fatalf("expected 1 domain node, got %d", counts[graph.NodeTypeDomain])
 	}
-	if counts[graph.NodeTypeEndpoint] != 2 {
-		t.Fatalf("expected 2 endpoint nodes, got %d", counts[graph.NodeTypeEndpoint])
+	if counts[graph.NodeTypeURL] != 2 {
+		t.Fatalf("expected 2 url nodes, got %d", counts[graph.NodeTypeURL])
 	}
 	if counts[graph.NodeTypeDefenseControl] != 2 {
 		t.Fatalf("expected 2 defense_control nodes (captcha + device_fingerprint), got %d", counts[graph.NodeTypeDefenseControl])
 	}
 
-	// Verify edges: 2 supports + 2 exposes + 2 protected_by = 6
-	if len(ag.Edges) != 6 {
-		t.Fatalf("expected 6 edges, got %d: %+v", len(ag.Edges), ag.Edges)
+	// Verify edges: 1 owns (company->domain) + 2 exposes (domain->url) + 2 protected_by (url->defense) = 5
+	if len(ag.Edges) != 5 {
+		t.Fatalf("expected 5 edges, got %d: %+v", len(ag.Edges), ag.Edges)
 	}
 }

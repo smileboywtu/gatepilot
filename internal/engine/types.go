@@ -12,12 +12,25 @@ import (
 type TaskStatus string
 
 const (
-	TaskStatusPending   TaskStatus = "pending"
-	TaskStatusRunning   TaskStatus = "running"
-	TaskStatusPaused    TaskStatus = "paused"
-	TaskStatusCompleted TaskStatus = "completed"
-	TaskStatusStopped   TaskStatus = "stopped"
-	TaskStatusFailed    TaskStatus = "failed"
+	TaskStatusPending    TaskStatus = "pending"
+	TaskStatusRunning    TaskStatus = "running"
+	TaskStatusPaused     TaskStatus = "paused"
+	TaskStatusWrappingUp TaskStatus = "wrapping_up"
+	TaskStatusCompleted  TaskStatus = "completed"
+	TaskStatusStopped    TaskStatus = "stopped"
+	TaskStatusFailed     TaskStatus = "failed"
+
+	// StatusWrappingUp is an exported alias for TaskStatusWrappingUp.
+	StatusWrappingUp = TaskStatusWrappingUp
+)
+
+// Terminal reasons explaining why an exploration task ended.
+const (
+	TerminalReasonGoalProven      = "goal_proven"
+	TerminalReasonTimeoutWrapup   = "timeout_wrapup"
+	TerminalReasonBudgetExhausted = "budget_exhausted"
+	TerminalReasonManualStop      = "manual_stop"
+	TerminalReasonError           = "error"
 )
 
 // Exploration node types in the ARTEX-style exploration graph.
@@ -47,7 +60,71 @@ const (
 	EventFindingCreated   = "finding_created"
 	EventHumanHint        = "human_hint"
 	EventTaskStatus       = "task_status"
+	EventBroadcast        = "broadcast"
 )
+
+// SystemSettings holds runtime-configurable engine defaults for concurrency, timeout, and wrap-up grace period.
+type SystemSettings struct {
+	DefaultWorkerConcurrency int `json:"default_worker_concurrency"` // default 3, clamped 1..8
+	DefaultTimeoutMinutes    int `json:"default_timeout_minutes"`    // default 30, clamped 1..240
+	WrapupGraceSeconds       int `json:"wrapup_grace_seconds"`       // default 15, clamped 3..120
+}
+
+// DefaultSystemSettings returns recommended engine defaults.
+func DefaultSystemSettings() SystemSettings {
+	return SystemSettings{
+		DefaultWorkerConcurrency: 3,
+		DefaultTimeoutMinutes:    30,
+		WrapupGraceSeconds:       15,
+	}
+}
+
+// Normalize clamps SystemSettings fields to safe bounds.
+func (s SystemSettings) Normalize() SystemSettings {
+	out := s
+	if out.DefaultWorkerConcurrency <= 0 {
+		out.DefaultWorkerConcurrency = 3
+	}
+	if out.DefaultWorkerConcurrency < 1 {
+		out.DefaultWorkerConcurrency = 1
+	}
+	if out.DefaultWorkerConcurrency > 8 {
+		out.DefaultWorkerConcurrency = 8
+	}
+
+	if out.DefaultTimeoutMinutes <= 0 {
+		out.DefaultTimeoutMinutes = 30
+	}
+	if out.DefaultTimeoutMinutes < 1 {
+		out.DefaultTimeoutMinutes = 1
+	}
+	if out.DefaultTimeoutMinutes > 240 {
+		out.DefaultTimeoutMinutes = 240
+	}
+
+	if out.WrapupGraceSeconds <= 0 {
+		out.WrapupGraceSeconds = 15
+	}
+	if out.WrapupGraceSeconds < 3 {
+		out.WrapupGraceSeconds = 3
+	}
+	if out.WrapupGraceSeconds > 120 {
+		out.WrapupGraceSeconds = 120
+	}
+	return out
+}
+
+// BroadcastItem is a structured real-time operational announcement for a task and the global Dashboard board.
+type BroadcastItem struct {
+	ID        string    `json:"id"`
+	TaskID    string    `json:"task_id"`
+	Level     string    `json:"level"`    // "info" | "success" | "warn" | "critical"
+	Category  string    `json:"category"` // "lifecycle" | "planner" | "asset" | "finding" | "llm_failover" | "wrapup" | "human"
+	Title     string    `json:"title"`
+	Detail    string    `json:"detail,omitempty"`
+	Worker    string    `json:"worker,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
 
 // TodoItem is a cross-round shared task item maintained by the Planner.
 type TodoItem struct {
@@ -148,47 +225,67 @@ type Finding struct {
 	RetestedAt   *time.Time `json:"retested_at,omitempty"`
 }
 
-// Task holds the configuration, runtime state, goals, shared todo list, and metrics of an exploration run.
+// Task holds the configuration, runtime state, goals, shared todo list, broadcasts, and metrics of an exploration run.
 type Task struct {
-	ID           string               `json:"id"`
-	ProjectID    string               `json:"project_id"`
-	TargetURL    string               `json:"target_url"`
-	TemplateIDs  []string             `json:"template_ids"`
-	Note         string               `json:"note,omitempty"`
-	Status       TaskStatus           `json:"status"`
-	Error        string               `json:"error,omitempty"`
-	Authorized   bool                 `json:"authorized"`
-	AllowedHosts []string             `json:"allowed_hosts"`
-	AllowedPaths []string             `json:"allowed_paths,omitempty"`
-	MaxRequests  int                  `json:"max_requests"`
-	MaxQPS       float64              `json:"max_qps"`
-	WorkerCount  int                  `json:"worker_count"`
-	RequestsUsed int                  `json:"requests_used"`
-	Score        int                  `json:"score"`
-	Goals        []agent.GoalSpec     `json:"goals"`
-	Constraints  []agent.Constraint   `json:"constraints"`
-	TodoList     []TodoItem           `json:"todo_list"`
-	HumanHints   []string             `json:"human_hints"`
-	CreatedAt    time.Time            `json:"created_at"`
-	StartedAt    *time.Time           `json:"started_at,omitempty"`
-	FinishedAt   *time.Time           `json:"finished_at,omitempty"`
-	Dye          guardrails.DyeConfig `json:"dye"`
+	ID                string               `json:"id"`
+	ProjectID         string               `json:"project_id"`
+	Company           string               `json:"company,omitempty"`
+	TargetURL         string               `json:"target_url"`
+	TemplateIDs       []string             `json:"template_ids"`
+	Note              string               `json:"note,omitempty"`
+	Status            TaskStatus           `json:"status"`
+	Error             string               `json:"error,omitempty"`
+	TerminalReason    string               `json:"terminal_reason,omitempty"`
+	WrapupSummary     string               `json:"wrapup_summary,omitempty"`
+	Authorized        bool                 `json:"authorized"`
+	AllowedHosts      []string             `json:"allowed_hosts"`
+	AllowedPaths      []string             `json:"allowed_paths,omitempty"`
+	MaxRequests       int                  `json:"max_requests"`
+	MaxQPS            float64              `json:"max_qps"`
+	WorkerCount       int                  `json:"worker_count"`
+	WorkerConcurrency int                  `json:"worker_concurrency"`
+	TimeoutMinutes    int                  `json:"timeout_minutes"`
+	LLMChain          []string             `json:"llm_chain,omitempty"`
+	PlannerProfileID  string               `json:"planner_profile_id,omitempty"`
+	WorkerProfileID   string               `json:"worker_profile_id,omitempty"`
+	RequestsUsed      int                  `json:"requests_used"`
+	Score             int                  `json:"score"`
+	Goals             []agent.GoalSpec     `json:"goals"`
+	Constraints       []agent.Constraint   `json:"constraints"`
+	TodoList          []TodoItem           `json:"todo_list"`
+	HumanHints        []string             `json:"human_hints"`
+	Broadcasts        []BroadcastItem      `json:"broadcasts,omitempty"`
+	CreatedAt         time.Time            `json:"created_at"`
+	StartedAt         *time.Time           `json:"started_at,omitempty"`
+	DeadlineAt        *time.Time           `json:"deadline_at,omitempty"`
+	FinishedAt        *time.Time           `json:"finished_at,omitempty"`
+	Dye               guardrails.DyeConfig `json:"dye"`
 }
 
 // CreateTaskRequest specifies parameters for creating a new autonomous exploration task.
 type CreateTaskRequest struct {
-	ProjectID    string               `json:"project_id,omitempty"`
-	TargetURL    string               `json:"target_url"`
-	TemplateIDs  []string             `json:"template_ids,omitempty"`
-	PresetID     string               `json:"preset_id,omitempty"`
-	Note         string               `json:"note,omitempty"`
-	Authorized   bool                 `json:"authorized"`
-	AllowedHosts []string             `json:"allowed_hosts,omitempty"`
-	AllowedPaths []string             `json:"allowed_paths,omitempty"`
-	MaxRequests  int                  `json:"max_requests,omitempty"`
-	MaxQPS       float64              `json:"max_qps,omitempty"`
-	WorkerCount  int                  `json:"worker_count,omitempty"`
-	Dye          guardrails.DyeConfig `json:"dye,omitempty"`
+	ProjectID         string               `json:"project_id,omitempty"`
+	Company           string               `json:"company,omitempty"`
+	TargetURL         string               `json:"target_url"`
+	TemplateIDs       []string             `json:"template_ids,omitempty"`
+	PresetID          string               `json:"preset_id,omitempty"`
+	Note              string               `json:"note,omitempty"`
+	Authorized        bool                 `json:"authorized"`
+	AllowedHosts      []string             `json:"allowed_hosts,omitempty"`
+	AllowedPaths      []string             `json:"allowed_paths,omitempty"`
+	MaxRequests       int                  `json:"max_requests,omitempty"`
+	MaxQPS            float64              `json:"max_qps,omitempty"`
+	WorkerCount       int                  `json:"worker_count,omitempty"`
+	WorkerConcurrency int                  `json:"worker_concurrency,omitempty"`
+	TimeoutMinutes    int                  `json:"timeout_minutes,omitempty"`
+	LLMChain          []string             `json:"llm_chain,omitempty"`
+	PlannerProfileID  string               `json:"planner_profile_id,omitempty"`
+	WorkerProfileID   string               `json:"worker_profile_id,omitempty"`
+	Dye               guardrails.DyeConfig `json:"dye,omitempty"`
+
+	// Optional test overrides (ignored in JSON).
+	TimeoutOverride     time.Duration `json:"-"`
+	WrapupGraceOverride time.Duration `json:"-"`
 }
 
 // RetestResult reports the outcome of re-verifying a previously recorded Finding.

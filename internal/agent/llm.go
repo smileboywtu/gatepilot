@@ -23,8 +23,14 @@ const (
 	DefaultAnthropicBaseURL = "https://api.anthropic.com"
 	DefaultAnthropicModel   = "claude-3-5-sonnet-latest"
 	DefaultAnthropicVersion = "2023-06-01"
-	DefaultMaxTokens        = 4096
+	DefaultMaxTokens        = 16384
 	DefaultLLMTimeout       = 45 * time.Second
+
+	ReasoningEffortOff    = "off"
+	ReasoningEffortLow    = "low"
+	ReasoningEffortMedium = "medium"
+	ReasoningEffortHigh   = "high"
+	ReasoningEffortMax    = "max"
 )
 
 // ErrLLMNotConfigured is returned when no API key is configured for the LLM client.
@@ -33,17 +39,19 @@ var ErrLLMNotConfigured = errors.New("请先在「LLM 配置」页面配置可�
 // LLMConfig holds model provider configuration.
 // APIKey is excluded from JSON serialization via `json:"-"` so GET endpoints never leak raw secrets.
 type LLMConfig struct {
-	Provider   string `json:"provider"` // "openai" | "anthropic"
-	BaseURL    string `json:"base_url"`
-	APIKey     string `json:"-"`
-	Model      string `json:"model"`
-	MaxTokens  int    `json:"max_tokens"`
-	Configured bool   `json:"configured"`
+	Provider        string `json:"provider"` // "openai" | "anthropic"
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"-"`
+	Model           string `json:"model"`
+	MaxTokens       int    `json:"max_tokens"`
+	ThinkingEnabled bool   `json:"thinking_enabled"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"` // "off" | "low" | "medium" | "high" | "max"
+	Configured      bool   `json:"configured"`
 }
 
-// MaskedKey returns a safe display mask of the configured API key (never the raw secret).
-func (c LLMConfig) MaskedKey() string {
-	key := strings.TrimSpace(c.APIKey)
+// MaskAPIKey returns a safe display mask of a secret API key (never the raw secret).
+func MaskAPIKey(raw string) string {
+	key := strings.TrimSpace(raw)
 	if key == "" {
 		return ""
 	}
@@ -51,6 +59,25 @@ func (c LLMConfig) MaskedKey() string {
 		return "****"
 	}
 	return key[:4] + "..." + key[len(key)-4:]
+}
+
+// MaskedKey returns a safe display mask of the configured API key (never the raw secret).
+func (c LLMConfig) MaskedKey() string {
+	return MaskAPIKey(c.APIKey)
+}
+
+// NormalizeReasoningEffort canonicalizes a reasoning effort string.
+func NormalizeReasoningEffort(effort string, thinkingEnabled bool) string {
+	e := strings.ToLower(strings.TrimSpace(effort))
+	switch e {
+	case ReasoningEffortOff, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh, ReasoningEffortMax:
+		return e
+	default:
+		if thinkingEnabled {
+			return ReasoningEffortMedium
+		}
+		return ReasoningEffortOff
+	}
 }
 
 // Normalize fills in provider defaults and computes Configured.
@@ -84,6 +111,7 @@ func (c LLMConfig) Normalize() LLMConfig {
 	if out.MaxTokens <= 0 {
 		out.MaxTokens = DefaultMaxTokens
 	}
+	out.ReasoningEffort = NormalizeReasoningEffort(out.ReasoningEffort, out.ThinkingEnabled)
 	out.Configured = out.APIKey != ""
 	return out
 }
@@ -187,11 +215,12 @@ type OpenAIClient struct {
 }
 
 type openAIRequest struct {
-	Model       string          `json:"model"`
-	Messages    []openAIMessage `json:"messages"`
-	Tools       []openAITool    `json:"tools,omitempty"`
-	Temperature float64         `json:"temperature,omitempty"`
-	MaxTokens   int             `json:"max_tokens,omitempty"`
+	Model           string          `json:"model"`
+	Messages        []openAIMessage `json:"messages"`
+	Tools           []openAITool    `json:"tools,omitempty"`
+	Temperature     float64         `json:"temperature,omitempty"`
+	MaxTokens       int             `json:"max_tokens,omitempty"`
+	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
 }
 
 type openAIMessage struct {
@@ -302,13 +331,28 @@ func (c *OpenAIClient) ChatWithTools(ctx context.Context, req ChatRequest) (Chat
 	if maxTokens <= 0 {
 		maxTokens = c.cfg.MaxTokens
 	}
+	if maxTokens <= 0 {
+		maxTokens = DefaultMaxTokens
+	}
+
+	reasoningEffort := ""
+	if c.cfg.ThinkingEnabled {
+		eff := NormalizeReasoningEffort(c.cfg.ReasoningEffort, true)
+		if eff != "" && eff != ReasoningEffortOff {
+			if eff == ReasoningEffortMax {
+				eff = ReasoningEffortHigh
+			}
+			reasoningEffort = eff
+		}
+	}
 
 	payload := openAIRequest{
-		Model:       c.cfg.Model,
-		Messages:    msgs,
-		Tools:       tools,
-		Temperature: req.Temperature,
-		MaxTokens:   maxTokens,
+		Model:           c.cfg.Model,
+		Messages:        msgs,
+		Tools:           tools,
+		Temperature:     req.Temperature,
+		MaxTokens:       maxTokens,
+		ReasoningEffort: reasoningEffort,
 	}
 
 	rawReq, err := json.Marshal(payload)
@@ -387,6 +431,11 @@ type AnthropicClient struct {
 	httpClient *http.Client
 }
 
+type anthropicThinking struct {
+	Type         string `json:"type"`
+	BudgetTokens int    `json:"budget_tokens"`
+}
+
 type anthropicRequest struct {
 	Model       string             `json:"model"`
 	MaxTokens   int                `json:"max_tokens"`
@@ -394,6 +443,7 @@ type anthropicRequest struct {
 	Messages    []anthropicMessage `json:"messages"`
 	Tools       []anthropicTool    `json:"tools,omitempty"`
 	Temperature float64            `json:"temperature,omitempty"`
+	Thinking    *anthropicThinking `json:"thinking,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -512,6 +562,24 @@ func (c *AnthropicClient) ChatWithTools(ctx context.Context, req ChatRequest) (C
 	if maxTokens <= 0 {
 		maxTokens = c.cfg.MaxTokens
 	}
+	if maxTokens <= 0 {
+		maxTokens = DefaultMaxTokens
+	}
+
+	var thinking *anthropicThinking
+	temp := req.Temperature
+	if c.cfg.ThinkingEnabled && maxTokens >= 2048 {
+		eff := NormalizeReasoningEffort(c.cfg.ReasoningEffort, true)
+		if eff != "" && eff != ReasoningEffortOff {
+			budget := anthropicThinkingBudget(eff, maxTokens)
+			thinking = &anthropicThinking{
+				Type:         "enabled",
+				BudgetTokens: budget,
+			}
+			// Anthropic extended thinking requires temperature to be omitted (or 1).
+			temp = 0
+		}
+	}
 
 	payload := anthropicRequest{
 		Model:       c.cfg.Model,
@@ -519,7 +587,8 @@ func (c *AnthropicClient) ChatWithTools(ctx context.Context, req ChatRequest) (C
 		System:      strings.Join(systemParts, "\n\n"),
 		Messages:    msgs,
 		Tools:       tools,
-		Temperature: req.Temperature,
+		Temperature: temp,
+		Thinking:    thinking,
 	}
 
 	rawReq, err := json.Marshal(payload)
@@ -594,6 +663,33 @@ func (c *AnthropicClient) ChatWithTools(ctx context.Context, req ChatRequest) (C
 			TotalTokens:      parsed.Usage.InputTokens + parsed.Usage.OutputTokens,
 		},
 	}, nil
+}
+
+func anthropicThinkingBudget(effort string, maxTokens int) int {
+	var budget int
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case ReasoningEffortLow:
+		budget = 2048
+	case ReasoningEffortMedium:
+		budget = 6144
+	case ReasoningEffortHigh:
+		budget = 12288
+	case ReasoningEffortMax:
+		budget = 24576
+	default:
+		budget = 6144
+	}
+	upper := maxTokens - 1024
+	if upper < 1024 {
+		upper = 1024
+	}
+	if budget > upper {
+		budget = upper
+	}
+	if budget < 1024 {
+		budget = 1024
+	}
+	return budget
 }
 
 func (c *AnthropicClient) TestConnection(ctx context.Context) error {

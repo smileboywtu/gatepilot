@@ -19,29 +19,38 @@ import (
 // --- API DTOs matching web/src/api/types.ts 100% ---
 
 type apiTask struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	TargetURL     string   `json:"target_url"`
-	TemplateIDs   []string `json:"template_ids"`
-	Note          string   `json:"note,omitempty"`
-	AllowedHosts  []string `json:"allowed_hosts,omitempty"`
-	MaxQPS        float64  `json:"max_qps,omitempty"`
-	MaxRequests   int      `json:"max_requests"`
-	RequestsUsed  int      `json:"requests_used"`
-	DyeHeader     string   `json:"dye_header,omitempty"`
-	DyeValue      string   `json:"dye_value,omitempty"`
-	Status        string   `json:"status"`
-	ErrorMessage  string   `json:"error_message,omitempty"`
-	FindingsCount int      `json:"findings_count"`
-	CriticalCount int      `json:"critical_count"`
-	HighCount     int      `json:"high_count"`
-	MediumCount   int      `json:"medium_count"`
-	LowCount      int      `json:"low_count"`
-	AssetsCount   int      `json:"assets_count"`
-	CreatedAt     string   `json:"created_at"`
-	UpdatedAt     string   `json:"updated_at,omitempty"`
-	StartedAt     string   `json:"started_at,omitempty"`
-	FinishedAt    string   `json:"finished_at,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Company           string   `json:"company,omitempty"`
+	TargetURL         string   `json:"target_url"`
+	TemplateIDs       []string `json:"template_ids"`
+	Note              string   `json:"note,omitempty"`
+	AllowedHosts      []string `json:"allowed_hosts,omitempty"`
+	MaxQPS            float64  `json:"max_qps,omitempty"`
+	MaxRequests       int      `json:"max_requests"`
+	RequestsUsed      int      `json:"requests_used"`
+	WorkerConcurrency int      `json:"worker_concurrency"`
+	TimeoutMinutes    int      `json:"timeout_minutes"`
+	LLMChain          []string `json:"llm_chain,omitempty"`
+	PlannerProfileID  string   `json:"planner_profile_id,omitempty"`
+	WorkerProfileID   string   `json:"worker_profile_id,omitempty"`
+	DyeHeader         string   `json:"dye_header,omitempty"`
+	DyeValue          string   `json:"dye_value,omitempty"`
+	Status            string   `json:"status"`
+	ErrorMessage      string   `json:"error_message,omitempty"`
+	TerminalReason    string   `json:"terminal_reason,omitempty"`
+	WrapupSummary     string   `json:"wrapup_summary,omitempty"`
+	FindingsCount     int      `json:"findings_count"`
+	CriticalCount     int      `json:"critical_count"`
+	HighCount         int      `json:"high_count"`
+	MediumCount       int      `json:"medium_count"`
+	LowCount          int      `json:"low_count"`
+	AssetsCount       int      `json:"assets_count"`
+	CreatedAt         string   `json:"created_at"`
+	UpdatedAt         string   `json:"updated_at,omitempty"`
+	StartedAt         string   `json:"started_at,omitempty"`
+	DeadlineAt        string   `json:"deadline_at,omitempty"`
+	FinishedAt        string   `json:"finished_at,omitempty"`
 }
 
 type apiTodoItem struct {
@@ -98,11 +107,12 @@ type apiFinding struct {
 }
 
 type apiTaskDetail struct {
-	Task       apiTask            `json:"task"`
-	Todos      []apiTodoItem      `json:"todos"`
-	Intents    []apiIntent        `json:"intents"`
-	Activities []apiActivityEvent `json:"activities"`
-	Findings   []apiFinding       `json:"findings"`
+	Task       apiTask                `json:"task"`
+	Todos      []apiTodoItem          `json:"todos"`
+	Intents    []apiIntent            `json:"intents"`
+	Activities []apiActivityEvent     `json:"activities"`
+	Broadcasts []engine.BroadcastItem `json:"broadcasts"`
+	Findings   []apiFinding           `json:"findings"`
 }
 
 type apiExplorationNode struct {
@@ -139,21 +149,27 @@ type apiTaskGraphResponse struct {
 }
 
 type createTaskPayload struct {
-	Name         string   `json:"name"`
-	TargetURL    string   `json:"target_url"`
-	TemplateIDs  []string `json:"template_ids"`
-	PresetID     string   `json:"preset_id"`
-	Note         string   `json:"note"`
-	HAROrCURL    string   `json:"har_or_curl"`
-	Authorized   *bool    `json:"authorized"`
-	AllowedHosts []string `json:"allowed_hosts"`
-	AllowedPaths []string `json:"allowed_paths"`
-	MaxQPS       float64  `json:"max_qps"`
-	MaxRequests  int      `json:"max_requests"`
-	WorkerCount  int      `json:"worker_count"`
-	DyeHeader    string   `json:"dye_header"`
-	DyeValue     string   `json:"dye_value"`
-	AutoStart    bool     `json:"auto_start"`
+	Name              string   `json:"name"`
+	Company           string   `json:"company"`
+	TargetURL         string   `json:"target_url"`
+	TemplateIDs       []string `json:"template_ids"`
+	PresetID          string   `json:"preset_id"`
+	Note              string   `json:"note"`
+	HAROrCURL         string   `json:"har_or_curl"`
+	Authorized        *bool    `json:"authorized"`
+	AllowedHosts      []string `json:"allowed_hosts"`
+	AllowedPaths      []string `json:"allowed_paths"`
+	MaxQPS            float64  `json:"max_qps"`
+	MaxRequests       int      `json:"max_requests"`
+	WorkerCount       int      `json:"worker_count"`
+	WorkerConcurrency int      `json:"worker_concurrency"`
+	TimeoutMinutes    int      `json:"timeout_minutes"`
+	LLMChain          []string `json:"llm_chain"`
+	PlannerProfileID  string   `json:"planner_profile_id"`
+	WorkerProfileID   string   `json:"worker_profile_id"`
+	DyeHeader         string   `json:"dye_header"`
+	DyeValue          string   `json:"dye_value"`
+	AutoStart         bool     `json:"auto_start"`
 }
 
 // --- Handlers ---
@@ -192,7 +208,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	if rawSeed := strings.TrimSpace(in.HAROrCURL); rawSeed != "" {
 		importedEps, parseErr := parseHAROrCURL("auto", rawSeed)
 		if parseErr == nil && len(importedEps) > 0 {
-			built := importer.BuildAssetGraph("global", importedEps)
+			built := importer.BuildAssetGraphWithCompany("global", in.Company, importedEps)
 			for _, node := range built.Nodes {
 				_ = s.graphStore.UpsertAssetNode(r.Context(), node)
 			}
@@ -231,17 +247,23 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created, err := s.engine.CreateTask(r.Context(), engine.CreateTaskRequest{
-		TargetURL:    targetURL,
-		TemplateIDs:  in.TemplateIDs,
-		PresetID:     in.PresetID,
-		Note:         note,
-		Authorized:   authorized,
-		AllowedHosts: in.AllowedHosts,
-		AllowedPaths: in.AllowedPaths,
-		MaxRequests:  in.MaxRequests,
-		MaxQPS:       in.MaxQPS,
-		WorkerCount:  in.WorkerCount,
-		Dye:          dye,
+		Company:           in.Company,
+		TargetURL:         targetURL,
+		TemplateIDs:       in.TemplateIDs,
+		PresetID:          in.PresetID,
+		Note:              note,
+		Authorized:        authorized,
+		AllowedHosts:      in.AllowedHosts,
+		AllowedPaths:      in.AllowedPaths,
+		MaxRequests:       in.MaxRequests,
+		MaxQPS:            in.MaxQPS,
+		WorkerCount:       in.WorkerCount,
+		WorkerConcurrency: in.WorkerConcurrency,
+		TimeoutMinutes:    in.TimeoutMinutes,
+		LLMChain:          in.LLMChain,
+		PlannerProfileID:  in.PlannerProfileID,
+		WorkerProfileID:   in.WorkerProfileID,
+		Dye:               dye,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -289,6 +311,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 
 	intents, _ := s.engine.GetTaskIntents(taskID)
 	activities, _ := s.engine.GetTaskActivities(taskID)
+	broadcasts, _ := s.engine.GetTaskBroadcasts(taskID)
 	findings, _ := s.engine.GetTaskFindings(taskID)
 
 	apiTodos := make([]apiTodoItem, 0, len(task.TodoList))
@@ -307,12 +330,16 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	for _, f := range findings {
 		apiFindings = append(apiFindings, toAPIFinding(f))
 	}
+	if broadcasts == nil {
+		broadcasts = make([]engine.BroadcastItem, 0)
+	}
 
 	writeJSON(w, http.StatusOK, apiTaskDetail{
 		Task:       s.toAPITask(task),
 		Todos:      apiTodos,
 		Intents:    apiIntents,
 		Activities: apiActs,
+		Broadcasts: broadcasts,
 		Findings:   apiFindings,
 	})
 }
@@ -676,29 +703,40 @@ func (s *Server) toAPITask(t engine.Task) apiTask {
 	}
 
 	out := apiTask{
-		ID:            t.ID,
-		Name:          s.getTaskName(t.ID, t.TargetURL),
-		TargetURL:     t.TargetURL,
-		TemplateIDs:   tpls,
-		Note:          t.Note,
-		AllowedHosts:  hosts,
-		MaxQPS:        t.MaxQPS,
-		MaxRequests:   t.MaxRequests,
-		RequestsUsed:  t.RequestsUsed,
-		DyeHeader:     t.Dye.HeaderName,
-		DyeValue:      t.Dye.HeaderValue,
-		Status:        string(t.Status),
-		ErrorMessage:  t.Error,
-		FindingsCount: len(findings),
-		CriticalCount: crit,
-		HighCount:     high,
-		MediumCount:   med,
-		LowCount:      low,
-		AssetsCount:   len(tg.Assets.Nodes),
-		CreatedAt:     t.CreatedAt.UTC().Format(time.RFC3339),
+		ID:                t.ID,
+		Name:              s.getTaskName(t.ID, t.TargetURL),
+		Company:           t.Company,
+		TargetURL:         t.TargetURL,
+		TemplateIDs:       tpls,
+		Note:              t.Note,
+		AllowedHosts:      hosts,
+		MaxQPS:            t.MaxQPS,
+		MaxRequests:       t.MaxRequests,
+		RequestsUsed:      t.RequestsUsed,
+		WorkerConcurrency: t.WorkerConcurrency,
+		TimeoutMinutes:    t.TimeoutMinutes,
+		LLMChain:          t.LLMChain,
+		PlannerProfileID:  t.PlannerProfileID,
+		WorkerProfileID:   t.WorkerProfileID,
+		DyeHeader:         t.Dye.HeaderName,
+		DyeValue:          t.Dye.HeaderValue,
+		Status:            string(t.Status),
+		ErrorMessage:      t.Error,
+		TerminalReason:    t.TerminalReason,
+		WrapupSummary:     t.WrapupSummary,
+		FindingsCount:     len(findings),
+		CriticalCount:     crit,
+		HighCount:         high,
+		MediumCount:       med,
+		LowCount:          low,
+		AssetsCount:       len(tg.Assets.Nodes),
+		CreatedAt:         t.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if t.StartedAt != nil {
 		out.StartedAt = t.StartedAt.UTC().Format(time.RFC3339)
+	}
+	if t.DeadlineAt != nil {
+		out.DeadlineAt = t.DeadlineAt.UTC().Format(time.RFC3339)
 	}
 	if t.FinishedAt != nil {
 		out.FinishedAt = t.FinishedAt.UTC().Format(time.RFC3339)

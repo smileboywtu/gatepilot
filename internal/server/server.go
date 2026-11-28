@@ -162,10 +162,32 @@ func (s *Server) routes() {
 	// Recorded Traffic Replay (supports ?task_id= and ?run_id=)
 	s.mux.HandleFunc("GET /api/v1/traffic", s.handleListTraffic)
 
-	// LLM Configuration & Connectivity Test
+	// LLM Configuration, Multi-Profile Pool, Routing, Usage & Connectivity Test
 	s.mux.HandleFunc("GET /api/v1/llm/config", s.handleGetLLMConfig)
 	s.mux.HandleFunc("PUT /api/v1/llm/config", s.handleUpdateLLMConfig)
 	s.mux.HandleFunc("POST /api/v1/llm/test", s.handleTestLLMConfig)
+	s.mux.HandleFunc("GET /api/v1/llm/profiles", s.handleListLLMProfiles)
+	s.mux.HandleFunc("POST /api/v1/llm/profiles", s.handleCreateLLMProfile)
+	s.mux.HandleFunc("PUT /api/v1/llm/profiles/{id}", s.handleUpdateLLMProfile)
+	s.mux.HandleFunc("DELETE /api/v1/llm/profiles/{id}", s.handleDeleteLLMProfile)
+	s.mux.HandleFunc("POST /api/v1/llm/profiles/{id}/test", s.handleTestLLMProfile)
+	s.mux.HandleFunc("PUT /api/v1/llm/routing", s.handleUpdateLLMRouting)
+	s.mux.HandleFunc("GET /api/v1/llm/usage", s.handleGetLLMUsage)
+
+	// System Settings & Global Broadcast Board
+	s.mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
+	s.mux.HandleFunc("PUT /api/v1/settings", s.handleUpdateSettings)
+	s.mux.HandleFunc("GET /api/v1/broadcasts", s.handleListBroadcasts)
+
+	// Agent, Tool & Skill Management
+	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
+	s.mux.HandleFunc("PUT /api/v1/agents/{id}", s.handleUpdateAgent)
+	s.mux.HandleFunc("GET /api/v1/tools", s.handleListTools)
+	s.mux.HandleFunc("PUT /api/v1/tools/{name}", s.handleUpdateTool)
+	s.mux.HandleFunc("GET /api/v1/skills", s.handleListSkills)
+	s.mux.HandleFunc("POST /api/v1/skills", s.handleCreateSkill)
+	s.mux.HandleFunc("PUT /api/v1/skills/{id}", s.handleUpdateSkill)
+	s.mux.HandleFunc("DELETE /api/v1/skills/{id}", s.handleDeleteSkill)
 
 	// Mail Verification Channel Config, Test & Webhook
 	s.mux.HandleFunc("GET /api/v1/mail/config", s.handleGetMailConfig)
@@ -180,14 +202,13 @@ func (s *Server) routes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	llmCfg := s.engine.GetLLMConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":             "ok",
 		"service":            "gatepilot-oss",
 		"version":            serverVersion,
 		"target_lab":         s.lab != nil,
 		"target_lab_enabled": s.lab != nil,
-		"llm_configured":     llmCfg.Configured,
+		"llm_configured":     s.engine.HasConfiguredLLM(),
 		"timestamp":          time.Now().UTC().Format(time.RFC3339),
 	})
 }

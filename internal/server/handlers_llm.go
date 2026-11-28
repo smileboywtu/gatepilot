@@ -12,20 +12,38 @@ import (
 
 // apiLLMConfig matches web/src/api/types.ts LLMConfig and NEVER exposes raw api_key.
 type apiLLMConfig struct {
-	Provider   string `json:"provider"`
-	BaseURL    string `json:"base_url"`
-	MaskedKey  string `json:"masked_key"`
-	Model      string `json:"model"`
-	MaxTokens  int    `json:"max_tokens"`
-	Configured bool   `json:"configured"`
+	Provider        string `json:"provider"`
+	BaseURL         string `json:"base_url"`
+	MaskedKey       string `json:"masked_key"`
+	Model           string `json:"model"`
+	MaxTokens       int    `json:"max_tokens"`
+	ThinkingEnabled bool   `json:"thinking_enabled"`
+	ReasoningEffort string `json:"reasoning_effort"`
+	Configured      bool   `json:"configured"`
 }
 
 type updateLLMConfigPayload struct {
-	Provider  string `json:"provider"`
-	BaseURL   string `json:"base_url"`
-	APIKey    string `json:"api_key"`
-	Model     string `json:"model"`
-	MaxTokens int    `json:"max_tokens"`
+	Provider        string `json:"provider"`
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"api_key"`
+	Model           string `json:"model"`
+	MaxTokens       int    `json:"max_tokens"`
+	ThinkingEnabled *bool  `json:"thinking_enabled,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+}
+
+type upsertLLMProfilePayload struct {
+	ID              string `json:"id,omitempty"`
+	Name            string `json:"name"`
+	Provider        string `json:"provider"`
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"api_key"`
+	Model           string `json:"model"`
+	MaxTokens       int    `json:"max_tokens"`
+	ThinkingEnabled *bool  `json:"thinking_enabled,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	Enabled         *bool  `json:"enabled,omitempty"`
+	Priority        int    `json:"priority,omitempty"`
 }
 
 type apiLLMTestResult struct {
@@ -38,12 +56,14 @@ type apiLLMTestResult struct {
 func toAPILLMConfig(cfg agent.LLMConfig) apiLLMConfig {
 	norm := cfg.Normalize()
 	return apiLLMConfig{
-		Provider:   norm.Provider,
-		BaseURL:    norm.BaseURL,
-		MaskedKey:  norm.MaskedKey(),
-		Model:      norm.Model,
-		MaxTokens:  norm.MaxTokens,
-		Configured: norm.Configured,
+		Provider:        norm.Provider,
+		BaseURL:         norm.BaseURL,
+		MaskedKey:       norm.MaskedKey(),
+		Model:           norm.Model,
+		MaxTokens:       norm.MaxTokens,
+		ThinkingEnabled: norm.ThinkingEnabled,
+		ReasoningEffort: norm.ReasoningEffort,
+		Configured:      norm.Configured,
 	}
 }
 
@@ -80,6 +100,11 @@ func (s *Server) handleUpdateLLMConfig(w http.ResponseWriter, r *http.Request) {
 	if maxTokens <= 0 {
 		maxTokens = existing.MaxTokens
 	}
+	thinkingEnabled := existing.ThinkingEnabled
+	if in.ThinkingEnabled != nil {
+		thinkingEnabled = *in.ThinkingEnabled
+	}
+	effort := nonEmptyStr(in.ReasoningEffort, existing.ReasoningEffort)
 
 	// Preserve existing API key when omitted on PUT.
 	apiKey := strings.TrimSpace(in.APIKey)
@@ -88,11 +113,13 @@ func (s *Server) handleUpdateLLMConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated := agent.LLMConfig{
-		Provider:  provider,
-		BaseURL:   baseURL,
-		APIKey:    apiKey,
-		Model:     model,
-		MaxTokens: maxTokens,
+		Provider:        provider,
+		BaseURL:         baseURL,
+		APIKey:          apiKey,
+		Model:           model,
+		MaxTokens:       maxTokens,
+		ThinkingEnabled: thinkingEnabled,
+		ReasoningEffort: effort,
 	}.Normalize()
 
 	s.engine.SetLLMConfig(updated)
@@ -114,12 +141,18 @@ func (s *Server) handleTestLLMConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
 			return
 		}
+		thinkingEnabled := existing.ThinkingEnabled
+		if in.ThinkingEnabled != nil {
+			thinkingEnabled = *in.ThinkingEnabled
+		}
 		merged := agent.LLMConfig{
-			Provider:  nonEmptyStr(in.Provider, existing.Provider),
-			BaseURL:   nonEmptyStr(in.BaseURL, existing.BaseURL),
-			APIKey:    nonEmptyStr(in.APIKey, existing.APIKey),
-			Model:     nonEmptyStr(in.Model, existing.Model),
-			MaxTokens: in.MaxTokens,
+			Provider:        nonEmptyStr(in.Provider, existing.Provider),
+			BaseURL:         nonEmptyStr(in.BaseURL, existing.BaseURL),
+			APIKey:          nonEmptyStr(in.APIKey, existing.APIKey),
+			Model:           nonEmptyStr(in.Model, existing.Model),
+			MaxTokens:       in.MaxTokens,
+			ThinkingEnabled: thinkingEnabled,
+			ReasoningEffort: nonEmptyStr(in.ReasoningEffort, existing.ReasoningEffort),
 		}.Normalize()
 		testedModel = merged.Model
 		var client agent.LLMClient
@@ -148,4 +181,151 @@ func (s *Server) handleTestLLMConfig(w http.ResponseWriter, r *http.Request) {
 		Model:     testedModel,
 		LatencyMs: latencyMs,
 	})
+}
+
+// --- Multi-Profile LLM Pool & Routing Handlers ---
+
+func (s *Server) handleListLLMProfiles(w http.ResponseWriter, _ *http.Request) {
+	pool := s.engine.LLMPool()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"profiles": pool.ListProfiles(),
+		"routing":  pool.GetRouting(),
+	})
+}
+
+func (s *Server) handleCreateLLMProfile(w http.ResponseWriter, r *http.Request) {
+	var in upsertLLMProfilePayload
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	thinking := false
+	if in.ThinkingEnabled != nil {
+		thinking = *in.ThinkingEnabled
+	}
+
+	prof, err := s.engine.LLMPool().UpsertProfile(agent.LLMProfile{
+		ID:              strings.TrimSpace(in.ID),
+		Name:            strings.TrimSpace(in.Name),
+		Provider:        in.Provider,
+		BaseURL:         in.BaseURL,
+		APIKey:          in.APIKey,
+		Model:           in.Model,
+		MaxTokens:       in.MaxTokens,
+		ThinkingEnabled: thinking,
+		ReasoningEffort: in.ReasoningEffort,
+		Enabled:         enabled,
+		Priority:        in.Priority,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, prof)
+}
+
+func (s *Server) handleUpdateLLMProfile(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	pool := s.engine.LLMPool()
+	existing, ok := pool.GetProfile(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到对应的模型配置"})
+		return
+	}
+
+	var in upsertLLMProfilePayload
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+
+	enabled := existing.Enabled
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	thinking := existing.ThinkingEnabled
+	if in.ThinkingEnabled != nil {
+		thinking = *in.ThinkingEnabled
+	}
+	effort := existing.ReasoningEffort
+	if strings.TrimSpace(in.ReasoningEffort) != "" {
+		effort = in.ReasoningEffort
+	}
+
+	updated, err := pool.UpsertProfile(agent.LLMProfile{
+		ID:              id,
+		Name:            nonEmptyStr(in.Name, existing.Name),
+		Provider:        nonEmptyStr(in.Provider, existing.Provider),
+		BaseURL:         in.BaseURL,
+		APIKey:          in.APIKey, // Empty string preserves existing key inside UpsertProfile
+		Model:           in.Model,
+		MaxTokens:       in.MaxTokens,
+		ThinkingEnabled: thinking,
+		ReasoningEffort: effort,
+		Enabled:         enabled,
+		Priority:        in.Priority,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteLLMProfile(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !s.engine.LLMPool().DeleteProfile(id) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到对应的模型配置"})
+		return
+	}
+	s.engine.SyncAgentsFromRouting(s.engine.LLMPool().GetRouting())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_id": id})
+}
+
+func (s *Server) handleTestLLMProfile(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	prof, ok := s.engine.LLMPool().GetProfile(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到对应的模型配置"})
+		return
+	}
+
+	start := time.Now()
+	err := s.engine.LLMPool().TestProfile(r.Context(), id)
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, apiLLMTestResult{
+			OK:        false,
+			Message:   err.Error(),
+			Model:     prof.Model,
+			LatencyMs: latencyMs,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, apiLLMTestResult{
+		OK:        true,
+		Message:   "模型连通性测试通过。",
+		Model:     prof.Model,
+		LatencyMs: latencyMs,
+	})
+}
+
+func (s *Server) handleUpdateLLMRouting(w http.ResponseWriter, r *http.Request) {
+	var in agent.LLMRouting
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+	updated := s.engine.LLMPool().SetRouting(in)
+	s.engine.SyncAgentsFromRouting(updated)
+	writeJSON(w, http.StatusOK, map[string]any{"routing": updated})
+}
+
+func (s *Server) handleGetLLMUsage(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.LLMPool().GetUsage())
 }
