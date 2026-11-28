@@ -28,11 +28,27 @@ export interface TemplatesResponse {
   presets: TemplatePreset[]
 }
 
-export type TaskStatus = 'pending' | 'running' | 'paused' | 'completed' | 'stopped' | 'failed'
+export type TaskStatus =
+  | 'pending'
+  | 'running'
+  | 'wrapping_up'
+  | 'paused'
+  | 'completed'
+  | 'stopped'
+  | 'failed'
+
+export type TerminalReason =
+  | 'goal_proven'
+  | 'timeout_wrapup'
+  | 'budget_exhausted'
+  | 'manual_stop'
+  | 'error'
+  | string
 
 export interface Task {
   id: string
   name: string
+  company?: string
   target_url: string
   template_ids: string[]
   note?: string
@@ -42,6 +58,13 @@ export interface Task {
   requests_used: number
   dye_header?: string
   dye_value?: string
+  worker_concurrency?: number
+  timeout_minutes?: number
+  llm_chain?: string[]
+  planner_profile_id?: string
+  worker_profile_id?: string
+  terminal_reason?: TerminalReason
+  wrapup_summary?: string
   status: TaskStatus
   error_message?: string
   findings_count: number
@@ -53,11 +76,13 @@ export interface Task {
   created_at: string
   updated_at?: string
   started_at?: string
+  deadline_at?: string
   finished_at?: string
 }
 
 export interface CreateTaskInput {
   name: string
+  company?: string
   target_url: string
   template_ids: string[]
   note?: string
@@ -67,6 +92,11 @@ export interface CreateTaskInput {
   max_requests?: number
   dye_header?: string
   dye_value?: string
+  worker_concurrency?: number
+  timeout_minutes?: number
+  llm_chain?: string[]
+  planner_profile_id?: string
+  worker_profile_id?: string
   auto_start: boolean
 }
 
@@ -78,6 +108,8 @@ export interface TodoItem {
   status: TodoStatus
   priority?: number
   worker?: string
+  depends_on?: string[]
+  intent_id?: string
   note?: string
   updated_at?: string
 }
@@ -106,6 +138,7 @@ export type ActivityEventType =
   | 'finding_created'
   | 'human_hint'
   | 'task_status'
+  | 'broadcast'
 
 export interface ActivityEvent {
   id: string
@@ -118,6 +151,30 @@ export interface ActivityEvent {
   detail?: string
   summary?: string
   metadata?: Record<string, unknown>
+  created_at: string
+}
+
+export type BroadcastLevel = 'info' | 'success' | 'warn' | 'critical'
+
+export type BroadcastCategory =
+  | 'lifecycle'
+  | 'planner'
+  | 'asset'
+  | 'finding'
+  | 'llm_failover'
+  | 'wrapup'
+  | 'human'
+  | string
+
+export interface BroadcastItem {
+  id: string
+  task_id: string
+  task_name?: string
+  level: BroadcastLevel
+  category: BroadcastCategory
+  title: string
+  detail?: string
+  worker?: string
   created_at: string
 }
 
@@ -146,6 +203,7 @@ export interface TaskDetail {
   todos: TodoItem[]
   intents: Intent[]
   activities: ActivityEvent[]
+  broadcasts: BroadcastItem[]
   findings?: Finding[]
 }
 
@@ -205,16 +263,27 @@ export interface TrafficRecord {
   created_at: string
 }
 
-export type AssetNodeKind = 'entry_point' | 'endpoint' | 'auth_method' | 'defense_control'
+export type AssetNodeKind =
+  | 'company'
+  | 'domain'
+  | 'url'
+  | 'entry_point'
+  | 'endpoint'
+  | 'auth_method'
+  | 'defense_control'
 
 export interface AssetNode {
   id: string
   kind: AssetNodeKind | string
   label: string
+  company?: string
+  domain?: string
   url?: string
   method?: string
+  entry_type?: string
   auth_method?: string
   defense_type?: string
+  tested?: boolean
   risk_level?: Severity | string
   task_id?: string
   metadata?: Record<string, unknown>
@@ -237,6 +306,7 @@ export interface AssetGraphResponse {
 
 export interface ImportAssetInput {
   task_id?: string
+  company?: string
   format?: 'har' | 'curl' | 'auto'
   content: string
 }
@@ -266,6 +336,7 @@ export interface MailTestResult {
 }
 
 export type LLMProvider = 'openai' | 'anthropic'
+export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high' | 'max'
 
 export interface LLMConfig {
   provider: LLMProvider
@@ -277,9 +348,114 @@ export interface LLMConfig {
   configured: boolean
 }
 
+export interface LLMProfile {
+  id: string
+  name: string
+  provider: LLMProvider
+  base_url: string
+  api_key?: string
+  masked_key?: string
+  model: string
+  max_tokens: number
+  thinking_enabled: boolean
+  reasoning_effort: ReasoningEffort
+  enabled: boolean
+  priority?: number
+  healthy?: boolean
+  cooldown_until?: string | null
+  last_error?: string
+}
+
+export interface LLMRouting {
+  default_chain: string[]
+  planner_profile_id: string
+  worker_profile_id: string
+  retester_profile_id: string
+}
+
+export interface LLMProfilesResponse {
+  profiles: LLMProfile[]
+  routing: LLMRouting
+}
+
 export interface LLMTestResult {
   ok: boolean
   message: string
   model?: string
   latency_ms?: number
+}
+
+export interface SystemSettings {
+  default_worker_concurrency: number
+  default_timeout_minutes: number
+  wrapup_grace_seconds: number
+}
+
+export interface LLMUsageTotal {
+  requests: number
+  failed_requests: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+}
+
+export interface LLMUsageByModel {
+  profile_id: string
+  profile_name: string
+  provider: string
+  model: string
+  requests: number
+  failed_requests: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  avg_latency_ms: number
+}
+
+export interface LLMUsageByRole {
+  role: string
+  requests: number
+  failed_requests: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  avg_latency_ms?: number
+}
+
+export interface LLMUsageResponse {
+  total: LLMUsageTotal
+  by_model: LLMUsageByModel[]
+  by_role?: LLMUsageByRole[]
+}
+
+export interface AgentProfile {
+  id: string
+  name: string
+  role: string
+  description: string
+  system_prompt: string
+  llm_profile_id: string
+  max_turns: number
+  enabled_tools: string[]
+  enabled: boolean
+}
+
+export interface ToolSpec {
+  name: string
+  display_name: string
+  category: string
+  description: string
+  parameters_schema?: Record<string, unknown> | string
+  enabled: boolean
+  call_count: number
+}
+
+export interface SkillItem {
+  id: string
+  name: string
+  category: string
+  description: string
+  content: string
+  enabled: boolean
+  builtin: boolean
 }

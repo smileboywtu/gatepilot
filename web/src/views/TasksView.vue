@@ -120,6 +120,7 @@ defineExpose({ refresh: loadTasks })
             v-for="item in [
               { id: 'all' as const, label: '全部' },
               { id: 'running' as const, label: '运行中' },
+              { id: 'wrapping_up' as const, label: '收尾中' },
               { id: 'paused' as const, label: '已暂停' },
               { id: 'completed' as const, label: '已完成' },
               { id: 'stopped' as const, label: '已停止' },
@@ -193,6 +194,10 @@ defineExpose({ refresh: loadTasks })
               <span
                 v-if="task.status === 'running'"
                 class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400"
+              />
+              <span
+                v-else-if="task.status === 'wrapping_up'"
+                class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400"
               />
               <span>{{ TASK_STATUS_META[task.status]?.label ?? task.status }}</span>
             </Badge>

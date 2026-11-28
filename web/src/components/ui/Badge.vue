@@ -13,6 +13,7 @@ const badgeVariants = cva(
         emerald: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300',
         amber: 'border-amber-500/35 bg-amber-500/12 text-amber-300',
         coral: 'border-red-500/40 bg-red-500/14 text-red-300',
+        purple: 'border-purple-500/40 bg-purple-500/14 text-purple-300',
         slate: 'border-[#1E293B] bg-[#020617]/80 text-slate-400',
         outline: 'border-[#334155] bg-transparent text-slate-300',
       },

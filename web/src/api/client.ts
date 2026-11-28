@@ -1,20 +1,29 @@
 import { FALLBACK_PRESETS, FALLBACK_TEMPLATES } from './fallbackData'
 import type {
   ActivityEvent,
+  AgentProfile,
   AssetGraphResponse,
+  BroadcastItem,
   CreateTaskInput,
   Finding,
   HealthStatus,
   ImportAssetInput,
   ImportAssetResult,
   LLMConfig,
+  LLMProfile,
+  LLMProfilesResponse,
+  LLMRouting,
   LLMTestResult,
+  LLMUsageResponse,
   MailConfig,
   MailTestResult,
+  SkillItem,
+  SystemSettings,
   Task,
   TaskDetail,
   TaskGraphResponse,
   TemplatesResponse,
+  ToolSpec,
   TrafficRecord,
 } from './types'
 
@@ -89,6 +98,7 @@ export async function getTask(id: string): Promise<TaskDetail> {
     todos: data.todos ?? [],
     intents: data.intents ?? [],
     activities: data.activities ?? [],
+    broadcasts: data.broadcasts ?? [],
     findings: data.findings ?? [],
   }
 }
@@ -140,6 +150,7 @@ const KNOWN_SSE_EVENT_NAMES = [
   'finding_created',
   'human_hint',
   'task_status',
+  'broadcast',
   'activity',
 ]
 
@@ -210,7 +221,10 @@ export async function getTaskFindings(id: string): Promise<Finding[]> {
   return data.findings ?? []
 }
 
-export async function retestFinding(findingId: string, note?: string): Promise<{ ok?: boolean; finding?: Finding; message?: string }> {
+export async function retestFinding(
+  findingId: string,
+  note?: string,
+): Promise<{ ok?: boolean; finding?: Finding; message?: string }> {
   return requestJson<{ ok?: boolean; finding?: Finding; message?: string }>(
     `/api/v1/findings/${encodeURIComponent(findingId)}/retest`,
     {
@@ -228,8 +242,20 @@ export async function getTaskReport(id: string, format: 'markdown' | 'json'): Pr
   return await res.text()
 }
 
-export async function getAssetGraph(): Promise<AssetGraphResponse> {
-  const data = await requestJson<AssetGraphResponse>('/api/v1/assets/graph')
+export async function listBroadcasts(limit = 30): Promise<BroadcastItem[]> {
+  const data = await requestJson<{ broadcasts?: BroadcastItem[] } | BroadcastItem[]>(
+    `/api/v1/broadcasts?limit=${encodeURIComponent(String(limit))}`,
+  )
+  if (Array.isArray(data)) return data
+  return data.broadcasts ?? []
+}
+
+export async function getAssetGraph(params?: { company?: string; domain?: string }): Promise<AssetGraphResponse> {
+  const search = new URLSearchParams()
+  if (params?.company) search.set('company', params.company)
+  if (params?.domain) search.set('domain', params.domain)
+  const qs = search.toString() ? `?${search.toString()}` : ''
+  const data = await requestJson<AssetGraphResponse>(`/api/v1/assets/graph${qs}`)
   return {
     nodes: data.nodes ?? [],
     edges: data.edges ?? [],
@@ -250,6 +276,59 @@ export async function listTraffic(taskId?: string): Promise<TrafficRecord[]> {
   return data.records ?? []
 }
 
+// Multi-Profile LLM Pool & Routing APIs
+export async function listLLMProfiles(): Promise<LLMProfilesResponse> {
+  const data = await requestJson<Partial<LLMProfilesResponse>>('/api/v1/llm/profiles')
+  return {
+    profiles: data.profiles ?? [],
+    routing: {
+      default_chain: data.routing?.default_chain ?? [],
+      planner_profile_id: data.routing?.planner_profile_id ?? '',
+      worker_profile_id: data.routing?.worker_profile_id ?? '',
+      retester_profile_id: data.routing?.retester_profile_id ?? '',
+    },
+  }
+}
+
+export async function createLLMProfile(profile: Partial<LLMProfile>): Promise<LLMProfile> {
+  return requestJson<LLMProfile>('/api/v1/llm/profiles', {
+    method: 'POST',
+    body: JSON.stringify(profile),
+  })
+}
+
+export async function updateLLMProfile(id: string, profile: Partial<LLMProfile>): Promise<LLMProfile> {
+  return requestJson<LLMProfile>(`/api/v1/llm/profiles/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(profile),
+  })
+}
+
+export async function deleteLLMProfile(id: string): Promise<void> {
+  await requestJson<unknown>(`/api/v1/llm/profiles/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function testLLMProfile(id: string): Promise<LLMTestResult> {
+  return requestJson<LLMTestResult>(`/api/v1/llm/profiles/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+}
+
+export async function updateLLMRouting(routing: LLMRouting): Promise<LLMRouting> {
+  const data = await requestJson<LLMRouting | { routing?: LLMRouting }>('/api/v1/llm/routing', {
+    method: 'PUT',
+    body: JSON.stringify(routing),
+  })
+  if ('routing' in data && data.routing) {
+    return data.routing
+  }
+  return data as LLMRouting
+}
+
+// Legacy single-profile aliases
 export async function getLLMConfig(): Promise<LLMConfig> {
   return requestJson<LLMConfig>('/api/v1/llm/config')
 }
@@ -268,6 +347,23 @@ export async function testLLMConfig(config?: Partial<LLMConfig>): Promise<LLMTes
   })
 }
 
+// Engine Runtime System Settings
+export async function getSystemSettings(): Promise<SystemSettings> {
+  const data = await requestJson<Partial<SystemSettings>>('/api/v1/settings')
+  return {
+    default_worker_concurrency: data.default_worker_concurrency ?? 3,
+    default_timeout_minutes: data.default_timeout_minutes ?? 30,
+    wrapup_grace_seconds: data.wrapup_grace_seconds ?? 15,
+  }
+}
+
+export async function updateSystemSettings(settings: SystemSettings): Promise<SystemSettings> {
+  return requestJson<SystemSettings>('/api/v1/settings', {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  })
+}
+
 export async function getMailConfig(): Promise<MailConfig> {
   return requestJson<MailConfig>('/api/v1/mail/config')
 }
@@ -283,5 +379,76 @@ export async function testMailConfig(config?: Partial<MailConfig>): Promise<Mail
   return requestJson<MailTestResult>('/api/v1/mail/test', {
     method: 'POST',
     body: JSON.stringify(config ?? {}),
+  })
+}
+
+// LLM Usage Statistics
+export async function getLLMUsage(): Promise<LLMUsageResponse> {
+  const data = await requestJson<Partial<LLMUsageResponse>>('/api/v1/llm/usage')
+  return {
+    total: {
+      requests: data.total?.requests ?? 0,
+      failed_requests: data.total?.failed_requests ?? 0,
+      prompt_tokens: data.total?.prompt_tokens ?? 0,
+      completion_tokens: data.total?.completion_tokens ?? 0,
+      total_tokens: data.total?.total_tokens ?? 0,
+    },
+    by_model: data.by_model ?? [],
+    by_role: data.by_role ?? [],
+  }
+}
+
+// Agent Management
+export async function listAgents(): Promise<AgentProfile[]> {
+  const data = await requestJson<{ agents?: AgentProfile[] } | AgentProfile[]>('/api/v1/agents')
+  if (Array.isArray(data)) return data
+  return data.agents ?? []
+}
+
+export async function updateAgent(id: string, agent: Partial<AgentProfile>): Promise<AgentProfile> {
+  return requestJson<AgentProfile>(`/api/v1/agents/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(agent),
+  })
+}
+
+// Tool Catalog
+export async function listTools(): Promise<ToolSpec[]> {
+  const data = await requestJson<{ tools?: ToolSpec[] } | ToolSpec[]>('/api/v1/tools')
+  if (Array.isArray(data)) return data
+  return data.tools ?? []
+}
+
+export async function updateTool(name: string, payload: { enabled: boolean }): Promise<ToolSpec> {
+  return requestJson<ToolSpec>(`/api/v1/tools/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+// Skill Management
+export async function listSkills(): Promise<SkillItem[]> {
+  const data = await requestJson<{ skills?: SkillItem[] } | SkillItem[]>('/api/v1/skills')
+  if (Array.isArray(data)) return data
+  return data.skills ?? []
+}
+
+export async function createSkill(skill: Partial<SkillItem>): Promise<SkillItem> {
+  return requestJson<SkillItem>('/api/v1/skills', {
+    method: 'POST',
+    body: JSON.stringify(skill),
+  })
+}
+
+export async function updateSkill(id: string, skill: Partial<SkillItem>): Promise<SkillItem> {
+  return requestJson<SkillItem>(`/api/v1/skills/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(skill),
+  })
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+  await requestJson<unknown>(`/api/v1/skills/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   })
 }

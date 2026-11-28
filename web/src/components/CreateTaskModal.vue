@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
+  Building2,
   Check,
   ChevronDown,
   ChevronRight,
@@ -14,9 +15,9 @@ import Dialog from '@/components/ui/Dialog.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Badge from '@/components/ui/Badge.vue'
-import { createTask, getTemplates } from '@/api/client'
+import { createTask, getSystemSettings, getTemplates, listLLMProfiles } from '@/api/client'
 import { FALLBACK_PRESETS, FALLBACK_TEMPLATES } from '@/api/fallbackData'
-import type { Task, TemplatePreset, TestTemplate } from '@/api/types'
+import type { LLMProfile, SystemSettings, Task, TemplatePreset, TestTemplate } from '@/api/types'
 
 const props = defineProps<{
   open: boolean
@@ -30,9 +31,16 @@ const emit = defineEmits<{
 const step = ref<1 | 2 | 3>(1)
 const templates = ref<TestTemplate[]>(FALLBACK_TEMPLATES)
 const presets = ref<TemplatePreset[]>(FALLBACK_PRESETS)
+const llmProfiles = ref<LLMProfile[]>([])
+const globalSettings = ref<SystemSettings>({
+  default_worker_concurrency: 3,
+  default_timeout_minutes: 30,
+  wrapup_grace_seconds: 15,
+})
 
 const targetUrl = ref('')
 const taskName = ref('')
+const company = ref('')
 const nameManuallyEdited = ref(false)
 const harOrCurl = ref('')
 const showAdvanced = ref(false)
@@ -42,6 +50,13 @@ const maxQps = ref(5)
 const maxRequests = ref(80)
 const dyeHeader = ref('X-GatePilot-Dye')
 const dyeValue = ref('gatepilot-oss-eval')
+
+// 高级覆盖参数（留空/0 表示继承全局默认）
+const workerConcurrency = ref<string>('')
+const timeoutMinutes = ref<string>('')
+const plannerProfileId = ref<string>('')
+const workerProfileId = ref<string>('')
+const taskLlmChain = ref<string[]>([])
 
 const selectedTemplateIds = ref<string[]>(
   FALLBACK_TEMPLATES.filter((t) => t.default_checked).map((t) => t.id),
@@ -56,6 +71,8 @@ const quickNotes = [
   '重点排查旧版注册接口是否存在验证码或频控缺失',
   '优先验证邮箱注册流程与别名绕过情况',
 ]
+
+const enabledProfiles = computed(() => llmProfiles.value.filter((p) => p.enabled))
 
 function extractHost(rawUrl: string): string {
   const trimmed = rawUrl.trim()
@@ -84,11 +101,24 @@ watch(
     if (!isOpen) return
     errorMsg.value = ''
     step.value = 1
-    const res = await getTemplates()
-    templates.value = res.templates
-    presets.value = res.presets
+    const [tplRes, poolRes, settingsRes] = await Promise.all([
+      getTemplates(),
+      listLLMProfiles().catch(() => ({
+        profiles: [],
+        routing: { default_chain: [], planner_profile_id: '', worker_profile_id: '', retester_profile_id: '' },
+      })),
+      getSystemSettings().catch(() => ({
+        default_worker_concurrency: 3,
+        default_timeout_minutes: 30,
+        wrapup_grace_seconds: 15,
+      })),
+    ])
+    templates.value = tplRes.templates
+    presets.value = tplRes.presets
+    llmProfiles.value = poolRes.profiles
+    globalSettings.value = settingsRes
     if (selectedTemplateIds.value.length === 0) {
-      selectedTemplateIds.value = res.templates.filter((t) => t.default_checked).map((t) => t.id)
+      selectedTemplateIds.value = tplRes.templates.filter((t) => t.default_checked).map((t) => t.id)
     }
   },
 )
@@ -104,6 +134,14 @@ function toggleTemplate(id: string) {
     selectedTemplateIds.value = selectedTemplateIds.value.filter((item) => item !== id)
   } else {
     selectedTemplateIds.value = [...selectedTemplateIds.value, id]
+  }
+}
+
+function toggleChainProfile(id: string) {
+  if (taskLlmChain.value.includes(id)) {
+    taskLlmChain.value = taskLlmChain.value.filter((item) => item !== id)
+  } else {
+    taskLlmChain.value = [...taskLlmChain.value, id]
   }
 }
 
@@ -150,6 +188,7 @@ function resetForm() {
   step.value = 1
   targetUrl.value = ''
   taskName.value = ''
+  company.value = ''
   nameManuallyEdited.value = false
   harOrCurl.value = ''
   showAdvanced.value = false
@@ -159,6 +198,11 @@ function resetForm() {
   maxRequests.value = 80
   dyeHeader.value = 'X-GatePilot-Dye'
   dyeValue.value = 'gatepilot-oss-eval'
+  workerConcurrency.value = ''
+  timeoutMinutes.value = ''
+  plannerProfileId.value = ''
+  workerProfileId.value = ''
+  taskLlmChain.value = []
   note.value = ''
   errorMsg.value = ''
   activePresetId.value = null
@@ -185,10 +229,14 @@ async function handleSubmit() {
     .map((h) => h.trim())
     .filter(Boolean)
 
+  const parsedConcurrency = workerConcurrency.value.trim() ? Number(workerConcurrency.value) : undefined
+  const parsedTimeout = timeoutMinutes.value.trim() ? Number(timeoutMinutes.value) : undefined
+
   submitting.value = true
   try {
     const created = await createTask({
       name: taskName.value.trim() || `${extractHost(normalizedUrl)} 注册防护评估`,
+      company: company.value.trim() || undefined,
       target_url: normalizedUrl,
       template_ids: selectedTemplateIds.value,
       note: note.value.trim() || undefined,
@@ -198,6 +246,13 @@ async function handleSubmit() {
       max_requests: Number(maxRequests.value) || 80,
       dye_header: dyeHeader.value.trim() || 'X-GatePilot-Dye',
       dye_value: dyeValue.value.trim() || 'gatepilot-oss-eval',
+      worker_concurrency:
+        parsedConcurrency && !Number.isNaN(parsedConcurrency) ? Math.min(8, Math.max(1, parsedConcurrency)) : undefined,
+      timeout_minutes:
+        parsedTimeout && !Number.isNaN(parsedTimeout) ? Math.min(240, Math.max(1, parsedTimeout)) : undefined,
+      planner_profile_id: plannerProfileId.value || undefined,
+      worker_profile_id: workerProfileId.value || undefined,
+      llm_chain: taskLlmChain.value.length ? taskLlmChain.value : undefined,
       auto_start: true,
     })
     resetForm()
@@ -284,13 +339,25 @@ async function handleSubmit() {
         </p>
       </div>
 
-      <div>
-        <label class="mb-1.5 block text-xs font-medium text-slate-200">任务名称</label>
-        <Input
-          v-model="taskName"
-          placeholder="自动根据目标域名生成，可自定义"
-          @input="nameManuallyEdited = true"
-        />
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label class="mb-1.5 block text-xs font-medium text-slate-200">任务名称</label>
+          <Input
+            v-model="taskName"
+            placeholder="自动根据目标域名生成，可自定义"
+            @input="nameManuallyEdited = true"
+          />
+        </div>
+        <div>
+          <label class="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-200">
+            <Building2 class="h-3.5 w-3.5 text-purple-400" />
+            <span>所属公司 / 业务主体（可选）</span>
+          </label>
+          <Input
+            v-model="company"
+            placeholder="如：某出海社交 App（留空默认按根域名归类）"
+          />
+        </div>
       </div>
 
       <div>
@@ -300,29 +367,113 @@ async function handleSubmit() {
         </label>
         <textarea
           v-model="harOrCurl"
-          rows="3"
+          rows="2"
           placeholder="可选：直接粘贴注册或发码请求的 cURL 命令，或浏览器导出的 HAR JSON 片段"
           class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-3 py-2 font-mono-code text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
         />
       </div>
 
-      <!-- 折叠式高级护栏 -->
+      <!-- 折叠式高级设置（护栏 + 并发/超时 + 任务级 LLM 覆盖） -->
       <div class="rounded-xl border border-[#1E293B] bg-[#020617]/60">
         <button
           type="button"
           class="flex w-full items-center justify-between px-4 py-3 text-left cursor-pointer"
           @click="showAdvanced = !showAdvanced"
         >
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <ShieldCheck class="h-4 w-4 text-emerald-400" />
-            <span class="text-xs font-medium text-slate-200">高级护栏与流量染色</span>
-            <Badge variant="emerald">开箱即用 · QPS {{ maxQps }} / 预算 {{ maxRequests }}</Badge>
+            <span class="text-xs font-medium text-slate-200">高级设置（护栏 · 并发/超时 · LLM 覆盖）</span>
+            <Badge variant="emerald">
+              {{ workerConcurrency || globalSettings.default_worker_concurrency }}W ·
+              {{ timeoutMinutes || globalSettings.default_timeout_minutes }}m ·
+              QPS {{ maxQps }}
+            </Badge>
           </div>
-          <ChevronUp v-if="showAdvanced" class="h-4 w-4 text-slate-400" />
-          <ChevronDown v-else class="h-4 w-4 text-slate-400" />
+          <ChevronUp v-if="showAdvanced" class="h-4 w-4 shrink-0 text-slate-400" />
+          <ChevronDown v-else class="h-4 w-4 shrink-0 text-slate-400" />
         </button>
 
-        <div v-if="showAdvanced" class="space-y-3 border-t border-[#1E293B] px-4 py-3.5">
+        <div v-if="showAdvanced" class="space-y-4 border-t border-[#1E293B] px-4 py-3.5">
+          <!-- 并发与超时覆盖 -->
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label class="mb-1 block text-xs text-slate-300">
+                Worker 并发数（留空继承全局默认 {{ globalSettings.default_worker_concurrency }}）
+              </label>
+              <Input
+                v-model="workerConcurrency"
+                type="number"
+                :placeholder="`默认继承全局 (${globalSettings.default_worker_concurrency})，范围 1-8`"
+              />
+            </div>
+            <div>
+              <label class="mb-1 block text-xs text-slate-300">
+                任务超时时长/分钟（留空继承全局默认 {{ globalSettings.default_timeout_minutes }}）
+              </label>
+              <Input
+                v-model="timeoutMinutes"
+                type="number"
+                :placeholder="`默认继承全局 (${globalSettings.default_timeout_minutes} 分钟)`"
+              />
+            </div>
+          </div>
+
+          <!-- 任务级 LLM 覆盖 -->
+          <div v-if="enabledProfiles.length" class="space-y-2.5 rounded-lg border border-[#1E293B] bg-[#0F172A]/60 p-3">
+            <div class="text-xs font-medium text-slate-200">任务级 LLM 模型覆盖（可选，默认继承全局路由与故障转移链）</div>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label class="mb-1 block text-[11px] text-slate-400">Planner 专属模型覆盖</label>
+                <select
+                  v-model="plannerProfileId"
+                  class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                >
+                  <option value="">继承全局设置</option>
+                  <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
+                    {{ p.name }} ({{ p.model }})
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label class="mb-1 block text-[11px] text-slate-400">Worker 专属模型覆盖</label>
+                <select
+                  v-model="workerProfileId"
+                  class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                >
+                  <option value="">继承全局设置</option>
+                  <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
+                    {{ p.name }} ({{ p.model }})
+                  </option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="mb-1 block text-[11px] text-slate-400">
+                任务级故障转移链（按点击先后排序；不选则继承全局链）
+              </label>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="p in enabledProfiles"
+                  :key="p.id"
+                  type="button"
+                  class="rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer"
+                  :class="
+                    taskLlmChain.includes(p.id)
+                      ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
+                      : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:text-slate-200'
+                  "
+                  @click="toggleChainProfile(p.id)"
+                >
+                  <span v-if="taskLlmChain.includes(p.id)" class="mr-1 font-mono-code text-cyan-400">
+                    #{{ taskLlmChain.indexOf(p.id) + 1 }}
+                  </span>
+                  {{ p.name }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 护栏与染色 -->
           <div>
             <label class="mb-1 block text-xs text-slate-300">授权 Host 白名单（逗号或换行分隔）</label>
             <Input
@@ -403,7 +554,7 @@ async function handleSubmit() {
         </div>
       </div>
 
-      <!-- 7 张测试模板卡片 -->
+      <!-- 测试模板卡片 -->
       <div>
         <div class="mb-2 flex items-center justify-between">
           <span class="text-xs font-medium text-slate-200">自由勾选测试模板</span>
@@ -479,6 +630,14 @@ async function handleSubmit() {
             <dd class="mt-0.5 truncate font-mono-code text-cyan-300">{{ targetUrl }}</dd>
           </div>
           <div>
+            <dt class="text-slate-500">业务主体 / 并发与超时</dt>
+            <dd class="mt-0.5 text-slate-200">
+              {{ company || '按根域名自动归类' }} ·
+              {{ workerConcurrency || globalSettings.default_worker_concurrency }}W ·
+              {{ timeoutMinutes || globalSettings.default_timeout_minutes }} 分钟
+            </dd>
+          </div>
+          <div class="sm:col-span-2">
             <dt class="text-slate-500">护栏与染色</dt>
             <dd class="mt-0.5 text-slate-200">
               QPS ≤ {{ maxQps }} · 预算 {{ maxRequests }} 次 · {{ dyeHeader }}
@@ -487,11 +646,7 @@ async function handleSubmit() {
           <div class="sm:col-span-2">
             <dt class="text-slate-500">已勾选模板（{{ selectedTemplateIds.length }} 项）</dt>
             <dd class="mt-1.5 flex flex-wrap gap-1.5">
-              <Badge
-                v-for="id in selectedTemplateIds"
-                :key="id"
-                variant="cyan"
-              >
+              <Badge v-for="id in selectedTemplateIds" :key="id" variant="cyan">
                 {{ templates.find((t) => t.id === id)?.name || id }}
               </Badge>
             </dd>

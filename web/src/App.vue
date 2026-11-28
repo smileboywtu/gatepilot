@@ -2,13 +2,16 @@
 import { onMounted, ref } from 'vue'
 import {
   AlertCircle,
+  BookOpen,
   Bot,
+  Cpu,
   LayoutDashboard,
   ListChecks,
   Mail,
   Network,
   Plus,
   Radio,
+  Wrench,
 } from 'lucide-vue-next'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -18,13 +21,25 @@ import TasksView from '@/views/TasksView.vue'
 import TaskWorkbenchView from '@/views/TaskWorkbenchView.vue'
 import AssetsView from '@/views/AssetsView.vue'
 import TrafficView from '@/views/TrafficView.vue'
+import AgentsView from '@/views/AgentsView.vue'
+import ToolsView from '@/views/ToolsView.vue'
+import SkillsView from '@/views/SkillsView.vue'
 import MailConfigView from '@/views/MailConfigView.vue'
 import LLMConfigView from '@/views/LLMConfigView.vue'
-import { getHealth, getLLMConfig, getTemplates } from '@/api/client'
+import { getHealth, getLLMConfig, getTemplates, listLLMProfiles } from '@/api/client'
 import { FALLBACK_TEMPLATES } from '@/api/fallbackData'
 import type { HealthStatus, Task, TestTemplate } from '@/api/types'
 
-type NavView = 'dashboard' | 'tasks' | 'assets' | 'traffic' | 'mail' | 'llm'
+type NavView =
+  | 'dashboard'
+  | 'tasks'
+  | 'assets'
+  | 'traffic'
+  | 'agents'
+  | 'tools'
+  | 'skills'
+  | 'llm'
+  | 'mail'
 
 const activeView = ref<NavView>('dashboard')
 const activeTaskId = ref<string | null>(null)
@@ -38,13 +53,29 @@ const templates = ref<TestTemplate[]>(FALLBACK_TEMPLATES)
 const dashboardRef = ref<InstanceType<typeof DashboardView> | null>(null)
 const tasksRef = ref<InstanceType<typeof TasksView> | null>(null)
 
-const navItems: Array<{ id: NavView; label: string; icon: typeof LayoutDashboard }> = [
-  { id: 'dashboard', label: '仪表盘', icon: LayoutDashboard },
-  { id: 'tasks', label: '任务', icon: ListChecks },
-  { id: 'assets', label: '资产图', icon: Network },
-  { id: 'traffic', label: '流量录制', icon: Radio },
-  { id: 'mail', label: '邮箱配置', icon: Mail },
-  { id: 'llm', label: 'LLM 配置', icon: Bot },
+const navGroups: Array<{
+  title: string
+  items: Array<{ id: NavView; label: string; icon: typeof LayoutDashboard }>
+}> = [
+  {
+    title: '评估工作台',
+    items: [
+      { id: 'dashboard', label: '仪表盘', icon: LayoutDashboard },
+      { id: 'tasks', label: '任务', icon: ListChecks },
+      { id: 'assets', label: '资产图', icon: Network },
+      { id: 'traffic', label: '流量录制', icon: Radio },
+    ],
+  },
+  {
+    title: '能力与配置',
+    items: [
+      { id: 'agents', label: 'Agent 管理', icon: Bot },
+      { id: 'tools', label: '工具列表', icon: Wrench },
+      { id: 'skills', label: '技能管理', icon: BookOpen },
+      { id: 'llm', label: 'LLM 配置', icon: Cpu },
+      { id: 'mail', label: '邮箱配置', icon: Mail },
+    ],
+  },
 ]
 
 function navigateTo(view: NavView) {
@@ -65,10 +96,10 @@ function onTaskCreated(task: Task) {
 }
 
 async function bootstrap() {
-  const [healthRes, tplRes, llmRes] = await Promise.allSettled([
+  const [healthRes, tplRes, poolRes] = await Promise.allSettled([
     getHealth(),
     getTemplates(),
-    getLLMConfig(),
+    listLLMProfiles(),
   ])
 
   if (healthRes.status === 'fulfilled') {
@@ -85,8 +116,16 @@ async function bootstrap() {
     templates.value = tplRes.value.templates
   }
 
-  if (llmRes.status === 'fulfilled') {
-    llmConfigured.value = Boolean(llmRes.value.configured)
+  if (poolRes.status === 'fulfilled') {
+    const hasConfigured = poolRes.value.profiles.some(
+      (p) => p.enabled && Boolean(p.masked_key || p.api_key),
+    )
+    llmConfigured.value = hasConfigured
+  } else {
+    const legacyRes = await getLLMConfig().catch(() => null)
+    if (legacyRes) {
+      llmConfigured.value = Boolean(legacyRes.configured)
+    }
   }
 }
 
@@ -116,30 +155,35 @@ onMounted(() => {
         </Button>
       </div>
 
-      <!-- 6 个一级菜单 -->
-      <nav class="flex-1 space-y-1 px-3 py-2">
-        <button
-          v-for="item in navItems"
-          :key="item.id"
-          type="button"
-          class="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition-all cursor-pointer"
-          :class="
-            activeView === item.id
-              ? 'bg-cyan-500/12 text-cyan-300 border border-cyan-500/30 shadow-[0_0_20px_rgba(6,182,212,0.08)]'
-              : 'text-slate-400 border border-transparent hover:bg-[#1E293B]/60 hover:text-slate-100'
-          "
-          @click="navigateTo(item.id)"
-        >
-          <span class="flex items-center gap-2.5">
-            <component :is="item.icon" class="h-4 w-4" />
-            <span>{{ item.label }}</span>
-          </span>
-          <span
-            v-if="item.id === 'llm' && llmConfigured === false"
-            class="h-2 w-2 rounded-full bg-amber-400"
-            title="尚未配置 LLM API Key"
-          />
-        </button>
+      <!-- 两大分组导航菜单 -->
+      <nav class="flex-1 space-y-4 overflow-y-auto px-3 py-2">
+        <div v-for="group in navGroups" :key="group.title" class="space-y-1">
+          <div class="px-3 pb-1 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+            {{ group.title }}
+          </div>
+          <button
+            v-for="item in group.items"
+            :key="item.id"
+            type="button"
+            class="flex w-full items-center justify-between rounded-xl px-3 py-2 text-sm font-medium transition-all cursor-pointer"
+            :class="
+              activeView === item.id
+                ? 'border border-cyan-500/30 bg-cyan-500/12 text-cyan-300 shadow-[0_0_20px_rgba(6,182,212,0.08)]'
+                : 'border border-transparent text-slate-400 hover:bg-[#1E293B]/60 hover:text-slate-100'
+            "
+            @click="navigateTo(item.id)"
+          >
+            <span class="flex items-center gap-2.5">
+              <component :is="item.icon" class="h-4 w-4" />
+              <span>{{ item.label }}</span>
+            </span>
+            <span
+              v-if="item.id === 'llm' && llmConfigured === false"
+              class="h-2 w-2 rounded-full bg-amber-400"
+              title="尚未配置 LLM API Key"
+            />
+          </button>
+        </div>
       </nav>
 
       <!-- 底部服务状态 -->
@@ -169,10 +213,15 @@ onMounted(() => {
         <div class="flex items-center gap-2">
           <AlertCircle class="h-4 w-4 shrink-0 text-amber-400" />
           <span>
-            尚未配置 LLM 模型 API Key，启动 AI 自主探索任务前请先完成模型接入（支持 OpenAI 兼容 / Anthropic 原生协议）。
+            尚未配置 LLM 模型 API Key，启动 AI 自主探索任务前请先完成模型接入（支持多模型池、深度思考与故障转移链）。
           </span>
         </div>
-        <Button variant="outline" size="sm" class="border-amber-500/40 text-amber-200 hover:bg-amber-500/15" @click="navigateTo('llm')">
+        <Button
+          variant="outline"
+          size="sm"
+          class="border-amber-500/40 text-amber-200 hover:bg-amber-500/15"
+          @click="navigateTo('llm')"
+        >
           <span>前往配置 LLM</span>
         </Button>
       </div>
@@ -206,6 +255,12 @@ onMounted(() => {
         <AssetsView v-else-if="activeView === 'assets'" />
 
         <TrafficView v-else-if="activeView === 'traffic'" />
+
+        <AgentsView v-else-if="activeView === 'agents'" />
+
+        <ToolsView v-else-if="activeView === 'tools'" />
+
+        <SkillsView v-else-if="activeView === 'skills'" />
 
         <MailConfigView v-else-if="activeView === 'mail'" />
 

@@ -4,19 +4,24 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Circle,
+  Clock,
+  Cpu,
   Download,
   ExternalLink,
+  GitBranch,
+  ListTodo,
   Loader2,
   MessageSquarePlus,
+  Network,
   Pause,
   Play,
+  Radio,
   RefreshCw,
   RotateCcw,
   Send,
   ShieldAlert,
+  Sparkles,
   Square,
   Tag,
   Terminal,
@@ -43,17 +48,22 @@ import {
   subscribeTaskEvents,
 } from '@/api/client'
 import {
+  BROADCAST_CATEGORY_META,
+  BROADCAST_LEVEL_META,
   EVENT_TYPE_META,
   RETEST_STATUS_META,
   SEVERITY_META,
   TASK_STATUS_META,
+  TERMINAL_REASON_META,
   TODO_STATUS_META,
-  getTemplateName,
 } from '@/api/fallbackData'
 import { downloadTextFile, formatTime } from '@/lib/utils'
 import type {
   ActivityEvent,
+  BroadcastItem,
+  BroadcastLevel,
   Finding,
+  Intent,
   Task,
   TaskGraphResponse,
   TestTemplate,
@@ -70,7 +80,16 @@ const emit = defineEmits<{
   back: []
 }>()
 
-const activeTab = ref<'execution' | 'graph' | 'findings' | 'traffic' | 'intervene'>('execution')
+type WorkbenchTab =
+  | 'broadcast'
+  | 'execution'
+  | 'todos'
+  | 'graph'
+  | 'findings'
+  | 'traffic'
+  | 'intervene'
+
+const activeTab = ref<WorkbenchTab>('broadcast')
 const loading = ref(false)
 const actionBusy = ref(false)
 const errorMsg = ref('')
@@ -78,15 +97,18 @@ const feedbackMsg = ref('')
 
 const task = ref<Task | null>(null)
 const todos = ref<TodoItem[]>([])
+const intents = ref<Intent[]>([])
 const activities = ref<ActivityEvent[]>([])
+const broadcasts = ref<BroadcastItem[]>([])
 const graphData = ref<TaskGraphResponse>({ nodes: [], edges: [], anchors: [] })
 const findings = ref<Finding[]>([])
 const trafficRecords = ref<TrafficRecord[]>([])
 
 const sseConnected = ref(false)
-const showTodoDetails = ref(true)
 const workerFilter = ref('all')
 const typeFilter = ref('all')
+const toolFilter = ref('all')
+const broadcastLevelFilter = ref<'all' | BroadcastLevel>('all')
 
 const retestingId = ref<string | null>(null)
 const hintText = ref('')
@@ -95,6 +117,8 @@ const sendingHint = ref(false)
 const selectedTraffic = ref<TrafficRecord | null>(null)
 const drawerOpen = ref(false)
 
+const nowTs = ref(Date.now())
+let clockTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeSSE: (() => void) | null = null
 
 const quickHints = [
@@ -104,8 +128,24 @@ const quickHints = [
   '跳过登录接口，聚焦注册与发送验证码接口',
 ]
 
+const todoProgress = computed(() => {
+  const total = todos.value.length
+  if (!total) return { total: 0, done: 0, inProgress: 0, pending: 0, blocked: 0, percent: 0 }
+  const done = todos.value.filter((t) => t.status === 'done').length
+  const inProgress = todos.value.filter((t) => t.status === 'in_progress').length
+  const blocked = todos.value.filter((t) => t.status === 'blocked').length
+  const pending = total - done - inProgress - blocked
+  return { total, done, inProgress, pending, blocked, percent: Math.round((done / total) * 100) }
+})
+
 const tabs = computed<TabItem[]>(() => [
+  { id: 'broadcast', label: '播报板', badge: broadcasts.value.length },
   { id: 'execution', label: '执行过程', badge: activities.value.length },
+  {
+    id: 'todos',
+    label: '规划清单',
+    badge: todoProgress.value.total ? `${todoProgress.value.done}/${todoProgress.value.total}` : 0,
+  },
   { id: 'graph', label: '探索链路', badge: graphData.value.nodes.length },
   { id: 'findings', label: '发现与复测', badge: findings.value.length },
   { id: 'traffic', label: '流量录制', badge: trafficRecords.value.length },
@@ -116,11 +156,52 @@ const tabs = computed<TabItem[]>(() => [
   },
 ])
 
-const todoProgress = computed(() => {
-  const total = todos.value.length
-  if (!total) return { total: 0, done: 0, percent: 0 }
-  const done = todos.value.filter((t) => t.status === 'done').length
-  return { total, done, percent: Math.round((done / total) * 100) }
+const shortTargetUrl = computed(() => {
+  const raw = task.value?.target_url || ''
+  if (!raw) return ''
+  try {
+    const u = new URL(raw)
+    const path = u.pathname && u.pathname !== '/' ? u.pathname : ''
+    return `${u.host}${path}`
+  } catch {
+    return raw.replace(/^https?:\/\//i, '')
+  }
+})
+
+const elapsedLabel = computed(() => {
+  const t = task.value
+  if (!t?.started_at) return `0m/${t?.timeout_minutes ?? 30}m`
+  const start = new Date(t.started_at).getTime()
+  const end = t.finished_at ? new Date(t.finished_at).getTime() : nowTs.value
+  const diffSec = Math.max(0, Math.floor((end - start) / 1000))
+  const mins = Math.floor(diffSec / 60)
+  const secs = diffSec % 60
+  const elapsedStr = mins > 0 ? `${mins}m${secs.toString().padStart(2, '0')}s` : `${secs}s`
+  return `${elapsedStr}/${t.timeout_minutes ?? 30}m`
+})
+
+const activeWorkers = computed(() => {
+  const set = new Set<string>()
+  for (const intent of intents.value) {
+    if (intent.status === 'running' && intent.worker) {
+      set.add(intent.worker)
+    }
+  }
+  for (const todo of todos.value) {
+    if (todo.status === 'in_progress' && todo.worker) {
+      set.add(todo.worker)
+    }
+  }
+  return Array.from(set)
+})
+
+const llmFailoverCount = computed(
+  () => broadcasts.value.filter((b) => b.category === 'llm_failover').length,
+)
+
+const filteredBroadcasts = computed(() => {
+  if (broadcastLevelFilter.value === 'all') return broadcasts.value
+  return broadcasts.value.filter((b) => b.level === broadcastLevelFilter.value)
 })
 
 const availableWorkers = computed(() => {
@@ -132,6 +213,14 @@ const availableWorkers = computed(() => {
   return Array.from(set)
 })
 
+const availableTools = computed(() => {
+  const set = new Set<string>()
+  for (const act of activities.value) {
+    if (act.tool_name) set.add(act.tool_name)
+  }
+  return Array.from(set)
+})
+
 const filteredActivities = computed(() =>
   activities.value.filter((act) => {
     if (typeFilter.value !== 'all' && act.type !== typeFilter.value) return false
@@ -139,6 +228,7 @@ const filteredActivities = computed(() =>
       const w = act.worker || act.actor || ''
       if (w !== workerFilter.value) return false
     }
+    if (toolFilter.value !== 'all' && act.tool_name !== toolFilter.value) return false
     return true
   }),
 )
@@ -146,6 +236,25 @@ const filteredActivities = computed(() =>
 const hintHistory = computed(() =>
   activities.value.filter((act) => act.type === 'human_hint' || act.type === 'planner_think'),
 )
+
+function parseBroadcastFromEvent(event: ActivityEvent): BroadcastItem | null {
+  if (event.type !== 'broadcast') return null
+  const meta = event.metadata || {}
+  const rawLevel = String(meta.level || 'info') as BroadcastLevel
+  const level: BroadcastLevel = ['info', 'success', 'warn', 'critical'].includes(rawLevel)
+    ? rawLevel
+    : 'info'
+  return {
+    id: String(meta.broadcast_id || event.id),
+    task_id: event.task_id || props.taskId,
+    level,
+    category: String(meta.category || 'lifecycle'),
+    title: event.title,
+    detail: event.detail || event.summary,
+    worker: event.worker || event.actor,
+    created_at: event.created_at,
+  }
+}
 
 async function loadAll() {
   loading.value = true
@@ -159,7 +268,11 @@ async function loadAll() {
     ])
     task.value = detail.task
     todos.value = detail.todos || []
+    intents.value = detail.intents || []
     activities.value = detail.activities || []
+    broadcasts.value = [...(detail.broadcasts || [])].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    )
     graphData.value = graph
     findings.value = findingList.length ? findingList : detail.findings || []
     trafficRecords.value = traffic
@@ -175,6 +288,12 @@ async function refreshTaskSummary() {
     const detail = await getTask(props.taskId)
     task.value = detail.task
     todos.value = detail.todos || todos.value
+    intents.value = detail.intents || intents.value
+    if (detail.broadcasts?.length) {
+      broadcasts.value = [...detail.broadcasts].sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+      )
+    }
   } catch {
     // 忽略后台增量刷新失败
   }
@@ -203,6 +322,15 @@ function connectSSE() {
     },
     onEvent: (event) => {
       sseConnected.value = true
+      if (event.type === 'broadcast') {
+        const b = parseBroadcastFromEvent(event)
+        if (b && !broadcasts.value.some((item) => item.id === b.id)) {
+          broadcasts.value = [b, ...broadcasts.value].slice(0, 200)
+        }
+        if (b?.category === 'wrapup' || b?.category === 'lifecycle') {
+          refreshTaskSummary()
+        }
+      }
       if (!activities.value.some((a) => a.id === event.id)) {
         activities.value = [event, ...activities.value].slice(0, 300)
       }
@@ -300,6 +428,9 @@ function openTrafficById(trafficId: string) {
 onMounted(() => {
   loadAll()
   connectSSE()
+  clockTimer = setInterval(() => {
+    nowTs.value = Date.now()
+  }, 1000)
 })
 
 watch(
@@ -312,204 +443,356 @@ watch(
 
 onBeforeUnmount(() => {
   unsubscribeSSE?.()
+  if (clockTimer) clearInterval(clockTimer)
 })
 </script>
 
 <template>
-  <div class="space-y-5">
-    <!-- 顶部任务头部与状态控制条 -->
-    <Card class="space-y-4">
-      <div class="flex flex-wrap items-start justify-between gap-4">
-        <div class="min-w-0 space-y-1.5">
-          <div class="flex flex-wrap items-center gap-2">
-            <Button variant="ghost" size="sm" class="-ml-2" @click="emit('back')">
-              <ArrowLeft class="h-4 w-4" />
-              <span>返回任务列表</span>
-            </Button>
-            <Badge v-if="task" :variant="TASK_STATUS_META[task.status]?.badge ?? 'slate'">
-              <span
-                v-if="task.status === 'running'"
-                class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400"
-              />
-              <span>{{ TASK_STATUS_META[task.status]?.label ?? task.status }}</span>
-            </Badge>
-            <Badge :variant="sseConnected ? 'emerald' : 'slate'">
-              <span
-                class="h-1.5 w-1.5 rounded-full"
-                :class="sseConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'"
-              />
-              <span>{{ sseConnected ? 'SSE 实时连接中' : 'SSE 未连接' }}</span>
-            </Badge>
-          </div>
+  <div class="space-y-4">
+    <!-- 严格单行紧凑顶栏 -->
+    <div
+      class="flex items-center justify-between gap-2 overflow-x-auto rounded-xl border border-[#1E293B] bg-[#0F172A]/90 px-3 py-2"
+    >
+      <!-- 左侧：返回 + 任务名 + 目标 URL 简写 + 状态徽章 + 终止原因 -->
+      <div class="flex min-w-0 flex-1 items-center gap-2">
+        <Button variant="ghost" size="sm" class="shrink-0 px-2" title="返回任务列表" @click="emit('back')">
+          <ArrowLeft class="h-4 w-4" />
+          <span class="hidden sm:inline">返回</span>
+        </Button>
 
-          <h1 class="text-lg font-semibold text-slate-100">
-            {{ task?.name || '正在加载任务...' }}
-          </h1>
-          <div class="flex flex-wrap items-center gap-3 text-xs text-slate-400">
-            <span class="font-mono-code text-cyan-400">{{ task?.target_url }}</span>
-            <span v-if="task">
-              请求预算：
-              <strong class="font-mono-code text-slate-200">{{ task.requests_used ?? 0 }}</strong>
-              / {{ task.max_requests ?? 80 }}
-            </span>
-            <span v-if="task?.dye_header" class="font-mono-code text-emerald-400">
-              染色头：{{ task.dye_header }}
-            </span>
-          </div>
-          <div v-if="task?.template_ids?.length" class="flex flex-wrap gap-1.5 pt-1">
-            <Badge v-for="tplId in task.template_ids" :key="tplId" variant="slate" class="text-[10px]">
-              {{ getTemplateName(tplId, templates) }}
-            </Badge>
-          </div>
-        </div>
+        <span class="h-4 w-px shrink-0 bg-[#1E293B]" />
 
-        <!-- 状态控制按钮组 -->
-        <div class="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" :disabled="loading" @click="loadAll">
-            <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
-            <span>刷新</span>
-          </Button>
-          <Button
-            v-if="task && (task.status === 'pending' || task.status === 'failed')"
-            variant="primary"
-            size="sm"
-            :disabled="actionBusy"
-            @click="handleControl('start')"
-          >
-            <Play class="h-3.5 w-3.5" />
-            <span>启动探索</span>
-          </Button>
-          <Button
-            v-if="task?.status === 'running'"
-            variant="outline"
-            size="sm"
-            :disabled="actionBusy"
-            @click="handleControl('pause')"
-          >
-            <Pause class="h-3.5 w-3.5" />
-            <span>暂停</span>
-          </Button>
-          <Button
-            v-if="task?.status === 'paused'"
-            variant="emerald"
-            size="sm"
-            :disabled="actionBusy"
-            @click="handleControl('resume')"
-          >
-            <Play class="h-3.5 w-3.5" />
-            <span>恢复</span>
-          </Button>
-          <Button
-            v-if="task && (task.status === 'running' || task.status === 'paused')"
-            variant="destructive"
-            size="sm"
-            :disabled="actionBusy"
-            @click="handleControl('stop')"
-          >
-            <Square class="h-3.5 w-3.5" />
-            <span>停止</span>
-          </Button>
-          <Button variant="cyan" size="sm" @click="handleExport('markdown')">
-            <Download class="h-3.5 w-3.5" />
-            <span>导出 Markdown</span>
-          </Button>
-          <Button variant="outline" size="sm" @click="handleExport('json')">
-            <Download class="h-3.5 w-3.5" />
-            <span>导出 JSON</span>
-          </Button>
-        </div>
-      </div>
+        <h1 class="max-w-[200px] shrink-0 truncate text-sm font-semibold text-slate-100 xl:max-w-[260px]" :title="task?.name">
+          {{ task?.name || '加载中...' }}
+        </h1>
 
-      <!-- 错误 / 提示横幅 -->
-      <div
-        v-if="task?.error_message || errorMsg"
-        class="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-300"
-      >
-        {{ errorMsg || task?.error_message }}
-      </div>
-      <div
-        v-if="feedbackMsg"
-        class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300"
-      >
-        {{ feedbackMsg }}
-      </div>
+        <span
+          v-if="shortTargetUrl"
+          class="hidden max-w-[200px] truncate rounded bg-[#020617] px-2 py-0.5 font-mono-code text-[11px] text-cyan-400 lg:inline-block"
+          :title="task?.target_url"
+        >
+          {{ shortTargetUrl }}
+        </span>
 
-      <!-- AI 共享规划清单（TodoList 进度条） -->
-      <div class="rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2.5">
-            <span class="text-xs font-semibold text-slate-200">AI 共享规划清单（TodoList）</span>
-            <Badge variant="cyan" class="font-mono-code">
-              {{ todoProgress.done }} / {{ todoProgress.total }}（{{ todoProgress.percent }}%）
-            </Badge>
-          </div>
-          <button
-            type="button"
-            class="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
-            @click="showTodoDetails = !showTodoDetails"
-          >
-            <span>{{ showTodoDetails ? '收起清单' : '展开清单' }}</span>
-            <ChevronUp v-if="showTodoDetails" class="h-3.5 w-3.5" />
-            <ChevronDown v-else class="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        <div class="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[#1E293B]">
-          <div
-            class="h-full rounded-full bg-gradient-to-r from-[#06B6D4] to-[#10B981] transition-all duration-300"
-            :style="{ width: `${todoProgress.percent}%` }"
+        <Badge
+          v-if="task"
+          :variant="TASK_STATUS_META[task.status]?.badge ?? 'slate'"
+          class="shrink-0 whitespace-nowrap"
+        >
+          <span
+            v-if="task.status === 'running'"
+            class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400"
           />
-        </div>
+          <span
+            v-else-if="task.status === 'wrapping_up'"
+            class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400"
+          />
+          <span>{{ TASK_STATUS_META[task.status]?.label ?? task.status }}</span>
+        </Badge>
 
-        <div v-if="showTodoDetails" class="mt-3">
-          <div v-if="!todos.length" class="text-xs text-slate-500">
-            Planner 启动后将自动拆解跨轮共享规划清单。
-          </div>
-          <div v-else class="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-            <div
-              v-for="todo in todos"
-              :key="todo.id"
-              class="flex items-start gap-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/70 px-3 py-2 text-xs"
-            >
-              <CheckCircle2
-                v-if="todo.status === 'done'"
-                class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400"
-              />
-              <Loader2
-                v-else-if="todo.status === 'in_progress'"
-                class="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-cyan-400"
-              />
-              <Circle v-else class="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center justify-between gap-2">
-                  <span
-                    class="truncate font-medium"
-                    :class="todo.status === 'done' ? 'text-slate-400 line-through' : 'text-slate-200'"
-                  >
-                    {{ todo.title }}
-                  </span>
-                  <Badge :variant="TODO_STATUS_META[todo.status]?.badge ?? 'slate'" class="shrink-0 text-[10px]">
-                    {{ TODO_STATUS_META[todo.status]?.label ?? todo.status }}
-                  </Badge>
-                </div>
-                <p v-if="todo.note" class="mt-0.5 truncate text-[11px] text-slate-500">{{ todo.note }}</p>
-              </div>
-            </div>
-          </div>
-        </div>
+        <Badge
+          v-if="task?.terminal_reason"
+          :variant="TERMINAL_REASON_META[task.terminal_reason]?.badge ?? 'slate'"
+          class="hidden shrink-0 whitespace-nowrap text-[10px] xl:inline-flex"
+        >
+          {{ TERMINAL_REASON_META[task.terminal_reason]?.label ?? task.terminal_reason }}
+        </Badge>
+
+        <span
+          class="h-2 w-2 shrink-0 rounded-full"
+          :class="sseConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'"
+          :title="sseConnected ? 'SSE 实时流已连接' : 'SSE 未连接'"
+        />
       </div>
-    </Card>
 
-    <!-- 5 个页签导航 -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
+      <!-- 右侧：紧凑状态胶囊 + 控制与导出按钮 -->
+      <div class="flex shrink-0 items-center gap-1.5">
+        <div
+          v-if="task"
+          class="hidden items-center gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2.5 py-1 font-mono-code text-[11px] text-slate-300 md:inline-flex"
+        >
+          <span class="text-cyan-300" title="Worker 并发数">{{ task.worker_concurrency ?? 3 }}W</span>
+          <span class="text-slate-600">·</span>
+          <span class="text-amber-300" title="已耗时 / 超时上限">{{ elapsedLabel }}</span>
+          <span class="text-slate-600">·</span>
+          <span title="已用请求 / 请求预算">
+            请求 <strong class="text-slate-100">{{ task.requests_used ?? 0 }}</strong>/{{ task.max_requests ?? 80 }}
+          </span>
+        </div>
+
+        <Button variant="outline" size="sm" class="px-2" :disabled="loading" title="刷新任务数据" @click="loadAll">
+          <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
+        </Button>
+
+        <Button
+          v-if="task && (task.status === 'pending' || task.status === 'failed')"
+          variant="primary"
+          size="sm"
+          :disabled="actionBusy"
+          @click="handleControl('start')"
+        >
+          <Play class="h-3.5 w-3.5" />
+          <span>启动</span>
+        </Button>
+        <Button
+          v-if="task?.status === 'running'"
+          variant="outline"
+          size="sm"
+          :disabled="actionBusy"
+          @click="handleControl('pause')"
+        >
+          <Pause class="h-3.5 w-3.5" />
+          <span>暂停</span>
+        </Button>
+        <Button
+          v-if="task?.status === 'paused'"
+          variant="emerald"
+          size="sm"
+          :disabled="actionBusy"
+          @click="handleControl('resume')"
+        >
+          <Play class="h-3.5 w-3.5" />
+          <span>恢复</span>
+        </Button>
+        <Button
+          v-if="task && (task.status === 'running' || task.status === 'paused' || task.status === 'wrapping_up')"
+          variant="destructive"
+          size="sm"
+          :disabled="actionBusy"
+          @click="handleControl('stop')"
+        >
+          <Square class="h-3.5 w-3.5" />
+          <span>停止</span>
+        </Button>
+        <Button variant="cyan" size="sm" title="导出 Markdown 报告" @click="handleExport('markdown')">
+          <Download class="h-3.5 w-3.5" />
+          <span class="hidden sm:inline">MD</span>
+        </Button>
+        <Button variant="outline" size="sm" title="导出 JSON 报告" @click="handleExport('json')">
+          <Download class="h-3.5 w-3.5" />
+          <span class="hidden sm:inline">JSON</span>
+        </Button>
+      </div>
+    </div>
+
+    <!-- 错误 / 提示横幅 -->
+    <div
+      v-if="task?.error_message || errorMsg"
+      class="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-300"
+    >
+      {{ errorMsg || task?.error_message }}
+    </div>
+    <div
+      v-if="feedbackMsg"
+      class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300"
+    >
+      {{ feedbackMsg }}
+    </div>
+
+    <!-- 7 个清晰页签导航 -->
+    <div class="overflow-x-auto">
       <Tabs
         :model-value="activeTab"
         :items="tabs"
-        @update:model-value="(v) => (activeTab = v as typeof activeTab)"
+        @update:model-value="(v) => (activeTab = v as WorkbenchTab)"
       />
     </div>
 
-    <!-- 页签 1：执行过程（SSE 实时流） -->
+    <!-- 页签 1：播报板（默认首 Tab） -->
+    <div v-if="activeTab === 'broadcast'" class="space-y-4">
+      <!-- 任务收尾总结卡片 -->
+      <Card
+        v-if="task?.wrapup_summary"
+        class="border-amber-500/40 bg-gradient-to-r from-amber-500/10 via-[#0F172A] to-emerald-500/10"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 pb-2.5">
+          <div class="flex items-center gap-2">
+            <Sparkles class="h-4 w-4 text-amber-400" />
+            <h2 class="text-sm font-semibold text-amber-200">任务收尾总结</h2>
+            <Badge v-if="task.terminal_reason" :variant="TERMINAL_REASON_META[task.terminal_reason]?.badge ?? 'amber'">
+              {{ TERMINAL_REASON_META[task.terminal_reason]?.label ?? task.terminal_reason }}
+            </Badge>
+          </div>
+          <span v-if="task.finished_at" class="font-mono-code text-[11px] text-slate-400">
+            完成于 {{ formatTime(task.finished_at) }}
+          </span>
+        </div>
+        <div class="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-slate-200">
+          {{ task.wrapup_summary }}
+        </div>
+      </Card>
+
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <!-- 左侧：实时战况播报时间轴 -->
+        <Card class="space-y-4 lg:col-span-8">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
+            <div class="flex items-center gap-2">
+              <Radio class="h-4 w-4 text-cyan-400" />
+              <h2 class="text-sm font-semibold text-slate-100">实时战况播报流</h2>
+            </div>
+            <div class="flex flex-wrap items-center gap-1">
+              <button
+                v-for="item in [
+                  { id: 'all' as const, label: '全部' },
+                  { id: 'critical' as const, label: '关键发现' },
+                  { id: 'success' as const, label: '里程碑' },
+                  { id: 'warn' as const, label: '预警/降级' },
+                  { id: 'info' as const, label: '常规进展' },
+                ]"
+                :key="item.id"
+                type="button"
+                class="rounded-md px-2.5 py-1 text-[11px] transition-colors cursor-pointer"
+                :class="
+                  broadcastLevelFilter === item.id
+                    ? 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                    : 'border border-transparent text-slate-400 hover:bg-[#1E293B] hover:text-slate-200'
+                "
+                @click="broadcastLevelFilter = item.id"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="!filteredBroadcasts.length"
+            class="flex flex-col items-center justify-center py-14 text-center"
+          >
+            <Radio class="mb-3 h-9 w-9 text-slate-600" />
+            <div class="text-sm font-medium text-slate-300">等待实时战况播报</div>
+            <p class="mt-1 max-w-md text-xs text-slate-500">
+              任务启动后，资产发现、关键短板确认、LLM 自动降级及超时优雅收尾事件将实时推送至播报板。
+            </p>
+          </div>
+
+          <div v-else class="relative space-y-3 pl-4 before:absolute before:top-2 before:bottom-2 before:left-1.5 before:w-px before:bg-[#1E293B]">
+            <div
+              v-for="item in filteredBroadcasts"
+              :key="item.id"
+              class="relative rounded-xl border p-3.5 transition-colors"
+              :class="[
+                BROADCAST_LEVEL_META[item.level]?.border ?? 'border-[#1E293B]',
+                BROADCAST_LEVEL_META[item.level]?.bg ?? 'bg-[#020617]/75',
+              ]"
+            >
+              <span
+                class="absolute top-4 -left-[15px] h-2.5 w-2.5 rounded-full ring-4 ring-[#0F172A]"
+                :class="BROADCAST_LEVEL_META[item.level]?.dot ?? 'bg-cyan-400'"
+              />
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="text-[10px]">
+                    {{ BROADCAST_LEVEL_META[item.level]?.label ?? item.level }}
+                  </Badge>
+                  <Badge variant="slate" class="text-[10px]">
+                    {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
+                  </Badge>
+                  <Badge v-if="item.worker" variant="outline" class="font-mono-code text-[10px]">
+                    {{ item.worker }}
+                  </Badge>
+                </div>
+                <span class="font-mono-code text-[11px] text-slate-400">{{ formatTime(item.created_at) }}</span>
+              </div>
+              <div class="mt-2 text-xs font-semibold text-slate-100">{{ item.title }}</div>
+              <p v-if="item.detail" class="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-300">
+                {{ item.detail }}
+              </p>
+            </div>
+          </div>
+        </Card>
+
+        <!-- 右侧：轻量态势栏 -->
+        <div class="space-y-4 lg:col-span-4">
+          <Card class="space-y-3.5">
+            <h3 class="border-b border-[#1E293B] pb-2.5 text-xs font-semibold text-slate-200">任务实时态势</h3>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3">
+                <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Cpu class="h-3.5 w-3.5 text-cyan-400" />
+                  <span>活跃 Worker</span>
+                </div>
+                <div class="mt-1.5 font-mono-code text-lg font-bold text-cyan-300">
+                  {{ activeWorkers.length }}
+                  <span class="text-xs font-normal text-slate-500">/ {{ task?.worker_concurrency ?? 3 }}</span>
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3">
+                <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Network class="h-3.5 w-3.5 text-emerald-400" />
+                  <span>已发现资产</span>
+                </div>
+                <div class="mt-1.5 font-mono-code text-lg font-bold text-emerald-300">
+                  {{ task?.assets_count ?? graphData.anchors.length }}
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3">
+                <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <ShieldAlert class="h-3.5 w-3.5 text-red-400" />
+                  <span>已确认短板</span>
+                </div>
+                <div class="mt-1.5 font-mono-code text-lg font-bold text-red-300">
+                  {{ findings.length || task?.findings_count || 0 }}
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3">
+                <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <ListTodo class="h-3.5 w-3.5 text-amber-400" />
+                  <span>规划完成度</span>
+                </div>
+                <div class="mt-1.5 font-mono-code text-lg font-bold text-amber-300">
+                  {{ todoProgress.percent }}%
+                </div>
+              </div>
+            </div>
+
+            <!-- 当前活跃 Worker 列表 -->
+            <div class="space-y-1.5 border-t border-[#1E293B] pt-3">
+              <div class="text-[11px] font-medium text-slate-400">执行中 Worker</div>
+              <div v-if="activeWorkers.length" class="flex flex-wrap gap-1.5">
+                <Badge v-for="w in activeWorkers" :key="w" variant="cyan" class="font-mono-code text-[10px]">
+                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
+                  <span>{{ w }}</span>
+                </Badge>
+              </div>
+              <div v-else class="text-[11px] text-slate-500">当前无在途探测 Worker</div>
+            </div>
+
+            <!-- LLM 链路状态 -->
+            <div class="space-y-1.5 border-t border-[#1E293B] pt-3">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="flex items-center gap-1.5 font-medium text-slate-400">
+                  <GitBranch class="h-3.5 w-3.5 text-purple-400" />
+                  <span>LLM 链路状态</span>
+                </span>
+                <Badge :variant="llmFailoverCount > 0 ? 'amber' : 'emerald'" class="text-[10px]">
+                  {{ llmFailoverCount > 0 ? `已触发 ${llmFailoverCount} 次降级` : '主链运行正常' }}
+                </Badge>
+              </div>
+              <div class="space-y-1 rounded-lg border border-[#1E293B] bg-[#020617]/75 p-2.5 text-[11px] text-slate-400">
+                <div class="flex justify-between">
+                  <span>Planner 模型</span>
+                  <span class="font-mono-code text-slate-200">{{ task?.planner_profile_id || '跟随全局路由' }}</span>
+                </div>
+                <div class="flex justify-between">
+                  <span>Worker 模型</span>
+                  <span class="font-mono-code text-slate-200">{{ task?.worker_profile_id || '跟随全局路由' }}</span>
+                </div>
+                <div class="flex justify-between">
+                  <span>超时上限</span>
+                  <span class="font-mono-code text-amber-300">{{ task?.timeout_minutes ?? 30 }} 分钟</span>
+                </div>
+              </div>
+            </div>
+          </Card>
+        </div>
+      </div>
+    </div>
+
+    <!-- 页签 2：执行过程（底层 Planner 思考与 Worker 工具明细流） -->
     <Card v-if="activeTab === 'execution'" class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] pb-3">
         <div class="flex flex-wrap items-center gap-1.5">
@@ -529,8 +812,8 @@ onBeforeUnmount(() => {
             class="rounded-md px-2.5 py-1 text-xs transition-colors cursor-pointer"
             :class="
               typeFilter === item.id
-                ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/40'
-                : 'text-slate-400 hover:bg-[#1E293B] hover:text-slate-200 border border-transparent'
+                ? 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                : 'border border-transparent text-slate-400 hover:bg-[#1E293B] hover:text-slate-200'
             "
             @click="typeFilter = item.id"
           >
@@ -538,14 +821,20 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="flex items-center gap-2 text-xs">
-          <span class="text-slate-500">执行角色：</span>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
           <select
             v-model="workerFilter"
             class="rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
           >
             <option value="all">全部角色</option>
             <option v-for="w in availableWorkers" :key="w" :value="w">{{ w }}</option>
+          </select>
+          <select
+            v-model="toolFilter"
+            class="rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+          >
+            <option value="all">全部工具</option>
+            <option v-for="t in availableTools" :key="t" :value="t">{{ t }}</option>
           </select>
         </div>
       </div>
@@ -574,7 +863,7 @@ onBeforeUnmount(() => {
               </Badge>
               <span
                 v-if="act.tool_name"
-                class="rounded bg-amber-500/12 px-2 py-0.5 font-mono-code text-[11px] text-amber-300 border border-amber-500/30"
+                class="rounded border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 font-mono-code text-[11px] text-amber-300"
               >
                 {{ act.tool_name }}
               </span>
@@ -589,7 +878,102 @@ onBeforeUnmount(() => {
       </div>
     </Card>
 
-    <!-- 页签 2：探索链路（Vue Flow 因果图） -->
+    <!-- 页签 3：规划清单（独立 TodoList Tab） -->
+    <Card v-if="activeTab === 'todos'" class="space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] pb-3.5">
+        <div class="flex items-center gap-2.5">
+          <ListTodo class="h-4 w-4 text-cyan-400" />
+          <div>
+            <h2 class="text-sm font-semibold text-slate-100">AI 跨轮共享规划清单（TodoList）</h2>
+            <p class="text-[11px] text-slate-400">
+              Planner 自动维护的全局探索待办与依赖关系，所有并发 Worker 共享最新状态
+            </p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <Badge variant="emerald">已完成 {{ todoProgress.done }}</Badge>
+          <Badge variant="cyan">探索中 {{ todoProgress.inProgress }}</Badge>
+          <Badge variant="slate">待执行 {{ todoProgress.pending }}</Badge>
+          <Badge v-if="todoProgress.blocked > 0" variant="amber">受阻 {{ todoProgress.blocked }}</Badge>
+          <Badge variant="outline" class="font-mono-code">{{ todoProgress.percent }}%</Badge>
+        </div>
+      </div>
+
+      <!-- 总进度条 -->
+      <div class="h-2 overflow-hidden rounded-full bg-[#1E293B]">
+        <div
+          class="h-full rounded-full bg-gradient-to-r from-[#06B6D4] to-[#10B981] transition-all duration-300"
+          :style="{ width: `${todoProgress.percent}%` }"
+        />
+      </div>
+
+      <div v-if="!todos.length" class="py-12 text-center text-xs text-slate-500">
+        Planner 启动后将自动拆解跨轮共享规划清单并实时同步进度。
+      </div>
+
+      <div v-else class="space-y-2.5">
+        <div
+          v-for="(todo, idx) in todos"
+          :key="todo.id"
+          class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#020617]/80 px-4 py-3.5 transition-colors hover:border-slate-700"
+        >
+          <div class="flex min-w-0 flex-1 items-start gap-3">
+            <CheckCircle2
+              v-if="todo.status === 'done'"
+              class="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
+            />
+            <Loader2
+              v-else-if="todo.status === 'in_progress'"
+              class="mt-0.5 h-4 w-4 shrink-0 animate-spin text-cyan-400"
+            />
+            <AlertTriangle
+              v-else-if="todo.status === 'blocked'"
+              class="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+            />
+            <Circle v-else class="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+
+            <div class="min-w-0 flex-1 space-y-1.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono-code text-[11px] text-slate-500">#{{ idx + 1 }}</span>
+                <span
+                  class="text-xs font-semibold"
+                  :class="todo.status === 'done' ? 'text-slate-400 line-through' : 'text-slate-100'"
+                >
+                  {{ todo.title }}
+                </span>
+                <Badge :variant="TODO_STATUS_META[todo.status]?.badge ?? 'slate'" class="text-[10px]">
+                  {{ TODO_STATUS_META[todo.status]?.label ?? todo.status }}
+                </Badge>
+                <Badge v-if="todo.priority !== undefined" variant="slate" class="font-mono-code text-[10px]">
+                  P{{ todo.priority }}
+                </Badge>
+              </div>
+
+              <p v-if="todo.note" class="text-xs leading-relaxed text-slate-400">{{ todo.note }}</p>
+
+              <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                <span v-if="todo.worker" class="rounded bg-[#0F172A] px-2 py-0.5 font-mono-code text-cyan-300">
+                  执行者：{{ todo.worker }}
+                </span>
+                <span v-if="todo.intent_id" class="rounded bg-[#0F172A] px-2 py-0.5 font-mono-code text-slate-300">
+                  关联意图：{{ todo.intent_id }}
+                </span>
+                <span v-if="todo.depends_on?.length" class="rounded bg-[#0F172A] px-2 py-0.5 font-mono-code text-amber-300">
+                  依赖：{{ todo.depends_on.join(', ') }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <span v-if="todo.updated_at" class="shrink-0 font-mono-code text-[11px] text-slate-500">
+            <Clock class="mr-1 inline h-3 w-3" />
+            {{ formatTime(todo.updated_at) }}
+          </span>
+        </div>
+      </div>
+    </Card>
+
+    <!-- 页签 4：探索链路（Vue Flow 因果图） -->
     <div v-if="activeTab === 'graph'">
       <TaskExplorationGraph
         :nodes="graphData.nodes"
@@ -599,7 +983,7 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <!-- 页签 3：发现与复测 -->
+    <!-- 页签 5：发现与复测 -->
     <div v-if="activeTab === 'findings'" class="space-y-3">
       <Card v-if="!findings.length" class="py-14 text-center">
         <ShieldAlert class="mx-auto mb-3 h-10 w-10 text-slate-600" />
@@ -668,7 +1052,7 @@ onBeforeUnmount(() => {
       </Card>
     </div>
 
-    <!-- 页签 4：流量录制 -->
+    <!-- 页签 6：流量录制 -->
     <div v-if="activeTab === 'traffic'">
       <Card v-if="!trafficRecords.length" class="py-14 text-center">
         <div class="text-sm font-medium text-slate-300">当前任务暂无录制流量</div>
@@ -690,7 +1074,7 @@ onBeforeUnmount(() => {
           <tr
             v-for="rec in trafficRecords"
             :key="rec.id"
-            class="transition-colors hover:bg-[#0F172A]/80 cursor-pointer"
+            class="cursor-pointer transition-colors hover:bg-[#0F172A]/80"
             @click="openTrafficRecord(rec)"
           >
             <td class="px-4 py-3 font-mono-code text-[11px] text-slate-400">{{ formatTime(rec.created_at) }}</td>
@@ -718,7 +1102,7 @@ onBeforeUnmount(() => {
       </Table>
     </div>
 
-    <!-- 页签 5：人工介入（人在环路） -->
+    <!-- 页签 7：人工介入（人在环路） -->
     <Card v-if="activeTab === 'intervene'" class="space-y-4">
       <div class="flex items-center gap-2 border-b border-[#1E293B] pb-3">
         <MessageSquarePlus class="h-4 w-4 text-amber-400" />

@@ -1,9 +1,13 @@
 import type {
   ActivityEventType,
+  BroadcastCategory,
+  BroadcastLevel,
+  ReasoningEffort,
   RetestStatus,
   Severity,
   TaskStatus,
   TemplatePreset,
+  TerminalReason,
   TestTemplate,
   TodoStatus,
 } from './types'
@@ -95,10 +99,77 @@ export const TASK_STATUS_META: Record<
 > = {
   pending: { label: '等待启动', badge: 'slate' },
   running: { label: '运行中', badge: 'cyan' },
+  wrapping_up: { label: '收尾中', badge: 'amber' },
   paused: { label: '已暂停', badge: 'amber' },
   completed: { label: '已完成', badge: 'emerald' },
   stopped: { label: '已停止', badge: 'slate' },
   failed: { label: '执行失败', badge: 'coral' },
+}
+
+export const TERMINAL_REASON_META: Record<
+  TerminalReason,
+  { label: string; badge: 'emerald' | 'amber' | 'coral' | 'slate' | 'cyan' }
+> = {
+  goal_proven: { label: '目标已验证完成', badge: 'emerald' },
+  timeout_wrapup: { label: '超时优雅收尾', badge: 'amber' },
+  budget_exhausted: { label: '请求预算耗尽', badge: 'amber' },
+  manual_stop: { label: '人工手动停止', badge: 'slate' },
+  error: { label: '异常终止', badge: 'coral' },
+}
+
+export const REASONING_EFFORT_META: Record<
+  ReasoningEffort,
+  { label: string; shortLabel: string; badge: 'slate' | 'cyan' | 'emerald' | 'amber' | 'purple' }
+> = {
+  off: { label: '关闭 (off)', shortLabel: '关闭', badge: 'slate' },
+  low: { label: '低 (low)', shortLabel: '低思考', badge: 'cyan' },
+  medium: { label: '中 (medium)', shortLabel: '中思考', badge: 'emerald' },
+  high: { label: '高 (high)', shortLabel: '高思考', badge: 'amber' },
+  max: { label: '极高 (max)', shortLabel: '极高思考', badge: 'purple' },
+}
+
+export const BROADCAST_LEVEL_META: Record<
+  BroadcastLevel,
+  { label: string; badge: 'cyan' | 'emerald' | 'amber' | 'coral'; border: string; bg: string; dot: string }
+> = {
+  critical: {
+    label: '关键发现',
+    badge: 'coral',
+    border: 'border-red-500/40',
+    bg: 'bg-red-500/8',
+    dot: 'bg-red-400',
+  },
+  success: {
+    label: '里程碑',
+    badge: 'emerald',
+    border: 'border-emerald-500/35',
+    bg: 'bg-emerald-500/8',
+    dot: 'bg-emerald-400',
+  },
+  warn: {
+    label: '预警/降级',
+    badge: 'amber',
+    border: 'border-amber-500/40',
+    bg: 'bg-amber-500/8',
+    dot: 'bg-amber-400',
+  },
+  info: {
+    label: '进展播报',
+    badge: 'cyan',
+    border: 'border-cyan-500/30',
+    bg: 'bg-cyan-500/6',
+    dot: 'bg-cyan-400',
+  },
+}
+
+export const BROADCAST_CATEGORY_META: Record<BroadcastCategory, string> = {
+  lifecycle: '任务生命周期',
+  planner: '主控规划',
+  asset: '资产发现',
+  finding: '短板确认',
+  llm_failover: 'LLM 故障转移',
+  wrapup: '优雅收尾',
+  human: '人工介入',
 }
 
 export const SEVERITY_META: Record<
@@ -148,6 +219,7 @@ export const EVENT_TYPE_META: Record<
   finding_created: { label: '发现短板', badge: 'coral' },
   human_hint: { label: '人工介入', badge: 'amber' },
   task_status: { label: '状态变更', badge: 'slate' },
+  broadcast: { label: '战况播报', badge: 'cyan' },
 }
 
 export function getTemplateName(templateId: string, templates: TestTemplate[] = FALLBACK_TEMPLATES): string {
