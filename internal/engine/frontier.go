@@ -80,7 +80,7 @@ func (ic IntentContext) FormatWorkerPrompt() string {
 
 	b.WriteString("\n安全约束:\n")
 	for _, c := range ic.Constraints {
-		fmt.Fprintf(&b, "- %s\n", c.Rule)
+		fmt.Fprintf(&b, "- %s\n", formatConstraintLine(c))
 	}
 	return b.String()
 }

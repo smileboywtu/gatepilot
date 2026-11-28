@@ -54,7 +54,20 @@ type AgentRegistry struct {
 
 // NewAgentRegistry seeds the 3 built-in agents: planner, worker, retester.
 func NewAgentRegistry() *AgentRegistry {
-	workerTools := []string{
+	sharedDomainTools := []string{
+		"list_untested_assets",
+		"list_assets",
+		"list_companies",
+		"list_facts",
+		"list_findings",
+		"node_detail",
+		"list_worker_traces",
+		"get_worker_trace",
+		"query_traffic",
+		"get_traffic_detail",
+		"bind_finding_traffic",
+	}
+	workerTools := append([]string{
 		"fetch_page_and_js",
 		"http_probe",
 		"web_search",
@@ -64,15 +77,17 @@ func NewAgentRegistry() *AgentRegistry {
 		"record_fact",
 		"record_finding",
 		"search_worker_traces",
-	}
-	plannerTools := []string{
+	}, sharedDomainTools...)
+	plannerTools := append([]string{
 		"dispatch_intent",
 		"list_active_works",
 		"steer_work",
 		"kill_work",
 		"update_todos",
 		"prove_goal",
-	}
+		"set_goals",
+		"set_constraints",
+	}, sharedDomainTools...)
 	retesterTools := []string{
 		"http_probe",
 	}
@@ -242,8 +257,8 @@ type ToolRegistry struct {
 	order []string
 }
 
-// PlannerToolDefinitions returns the canonical JSON Schema tool definitions for the Planner agent.
-func PlannerToolDefinitions() []ToolDefinition {
+// plannerOnlyToolDefinitions returns the canonical JSON Schema tool definitions exclusive to the Planner agent.
+func plannerOnlyToolDefinitions() []ToolDefinition {
 	return []ToolDefinition{
 		{
 			Name:        "dispatch_intent",
@@ -333,10 +348,210 @@ func PlannerToolDefinitions() []ToolDefinition {
 				"required": []string{"goal_id", "evidence_summary"},
 			},
 		},
+		{
+			Name:        "set_goals",
+			Description: "在任务运行期间动态向当前任务的探索图谱追加新的测试目标（Goal）节点（例如根据人工提示或新发现的攻击面扩展目标）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"goals": map[string]any{
+						"type":        "array",
+						"description": "待追加的测试目标列表",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"text":     map[string]any{"type": "string", "description": "目标描述文本"},
+								"category": map[string]any{"type": "string", "description": "可选目标分类（如 recon / ratelimit / captcha / enum）"},
+							},
+							"required": []string{"text"},
+						},
+					},
+				},
+				"required": []string{"goals"},
+			},
+		},
+		{
+			Name:        "set_constraints",
+			Description: "在任务运行期间动态记录操作级约束（allow / deny），并自动注入后续 Planner 与 Worker 提示词中执行。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"constraints": map[string]any{
+						"type":        "array",
+						"description": "待追加的运行约束列表",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"type":        map[string]any{"type": "string", "enum": []string{"allow", "deny"}, "description": "约束类型：allow（允许）或 deny（禁止）"},
+								"description": map[string]any{"type": "string", "description": "约束规则说明"},
+							},
+							"required": []string{"type", "description"},
+						},
+					},
+				},
+				"required": []string{"constraints"},
+			},
+		},
 	}
 }
 
-// NewToolRegistry seeds all built-in Worker and Planner tools from canonical definitions.
+// PlannerToolDefinitions returns the canonical JSON Schema tool definitions for the Planner agent,
+// including both Planner-exclusive orchestration tools and shared dual-graph/trace/traffic domain tools.
+func PlannerToolDefinitions() []ToolDefinition {
+	return append(plannerOnlyToolDefinitions(), SharedDomainToolDefinitions()...)
+}
+
+// SharedDomainToolDefinitions returns the canonical JSON Schema definitions for dual-graph,
+// trace inspection, and traffic evidence tools shared by both Planner and Worker agents.
+func SharedDomainToolDefinitions() []ToolDefinition {
+	return []ToolDefinition{
+		{
+			Name:        "list_untested_assets",
+			Description: "查询资产图谱中位于当前任务授权范围内且尚未完成测试（tested != true）的资产，确保多入口注册面零遗漏。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"asset_type": map[string]any{
+						"type":        "string",
+						"enum":        []string{"url", "domain", "entry_point", "endpoint"},
+						"description": "可选资产类型过滤（url / domain / entry_point / endpoint，留空返回全部可测资产）",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "返回条数上限（默认 50，最大 200）",
+					},
+				},
+			},
+		},
+		{
+			Name:        "list_assets",
+			Description: "按公司、域名、节点类型或关键词检索当前项目资产图谱中的资产节点。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"company":   map[string]any{"type": "string", "description": "可选公司主体过滤"},
+					"domain":    map[string]any{"type": "string", "description": "可选域名过滤"},
+					"node_type": map[string]any{"type": "string", "description": "可选节点类型过滤（company / domain / url / entry_point / endpoint / defense_control）"},
+					"q":         map[string]any{"type": "string", "description": "可选全文模糊匹配关键词"},
+					"limit":     map[string]any{"type": "integer", "description": "返回条数上限（默认 50，最大 200）"},
+				},
+			},
+		},
+		{
+			Name:        "list_companies",
+			Description: "汇总资产图谱中已发现的所有公司主体及其名下的域名数量和 URL 数量。",
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "list_facts",
+			Description: "读取当前任务探索图谱中已记录的观察事实（Fact）列表。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"limit": map[string]any{"type": "integer", "description": "返回条数上限（默认 50，最大 200）"},
+				},
+			},
+		},
+		{
+			Name:        "list_findings",
+			Description: "读取当前任务已确认的安全缺陷（Finding）列表，支持按严重级别过滤。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"severity": map[string]any{
+						"type":        "string",
+						"enum":        []string{"critical", "high", "medium", "low", "info"},
+						"description": "可选风险等级过滤",
+					},
+					"limit": map[string]any{"type": "integer", "description": "返回条数上限（默认 50，最大 200）"},
+				},
+			},
+		},
+		{
+			Name:        "node_detail",
+			Description: "查询探索图谱节点（goal / intent / fact / finding / hint）或资产图谱节点的完整详情，包括元数据、负载、锚定资产 ID 与关联流量证据 ID。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"node_id": map[string]any{"type": "string", "description": "目标探索节点或资产节点的 ID"},
+				},
+				"required": []string{"node_id"},
+			},
+		},
+		{
+			Name:        "list_worker_traces",
+			Description: "列出当前任务中已执行过的探索意图轨迹索引（running / done / cancelled / failed），含 intent_id、标题、状态、Worker 名称与步数。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"q":     map[string]any{"type": "string", "description": "可选关键词过滤（匹配意图标题、状态、Worker 或步骤摘要）"},
+					"limit": map[string]any{"type": "integer", "description": "返回条数上限（默认 30，最大 100）"},
+				},
+			},
+		},
+		{
+			Name:        "get_worker_trace",
+			Description: "查看指定意图的分步 Worker 执行轨迹（支持按 step_ids 精确筛选），便于 Planner 纠偏/中止前审查或 Worker 复用历史观测。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"intent_id": map[string]any{"type": "string", "description": "目标意图 ID"},
+					"step_ids": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "可选步骤 ID 列表（如 [\"step_1\", \"step_2\"]），留空返回全部步骤",
+					},
+				},
+				"required": []string{"intent_id"},
+			},
+		},
+		{
+			Name:        "query_traffic",
+			Description: "检索当前任务已记录的脱敏染色 HTTP 流量摘要（id、method、url、status_code、duration_ms、dyed）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"url_contains": map[string]any{"type": "string", "description": "可选 URL 子串过滤"},
+					"method":       map[string]any{"type": "string", "description": "可选 HTTP 方法过滤（如 GET / POST）"},
+					"status_code":  map[string]any{"type": "integer", "description": "可选 HTTP 状态码精确过滤"},
+					"limit":        map[string]any{"type": "integer", "description": "返回条数上限（默认 30，最大 100）"},
+				},
+			},
+		},
+		{
+			Name:        "get_traffic_detail",
+			Description: "按 traffic_id 查询单条脱敏染色流量的完整请求头、请求体、响应头与响应体详情。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"traffic_id": map[string]any{"type": "string", "description": "流量记录 ID"},
+				},
+				"required": []string{"traffic_id"},
+			},
+		},
+		{
+			Name:        "bind_finding_traffic",
+			Description: "将额外的流量记录 traffic_ids（自动去重）追加绑定到已有安全缺陷（Finding）的 evidence_ids 中，补全证据链。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"finding_id": map[string]any{"type": "string", "description": "已有安全缺陷 ID"},
+					"traffic_ids": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "待追加绑定的 traffic_id 列表",
+					},
+				},
+				"required": []string{"finding_id", "traffic_ids"},
+			},
+		},
+	}
+}
+
+// NewToolRegistry seeds all built-in Worker, Planner, and shared domain tools from canonical definitions.
 func NewToolRegistry() *ToolRegistry {
 	meta := map[string]struct {
 		display  string
@@ -351,20 +566,36 @@ func NewToolRegistry() *ToolRegistry {
 		"record_fact":          {display: "探索事实记录", category: "graph"},
 		"record_finding":       {display: "安全缺陷上报", category: "graph"},
 		"search_worker_traces": {display: "Worker 轨迹检索", category: "collab"},
+		"list_untested_assets": {display: "未测资产覆盖查询", category: "graph"},
+		"list_assets":          {display: "资产图谱检索", category: "graph"},
+		"list_companies":       {display: "企业主体汇总", category: "graph"},
+		"list_facts":           {display: "探索事实列表", category: "graph"},
+		"list_findings":        {display: "安全缺陷列表", category: "graph"},
+		"node_detail":          {display: "双图谱节点详情", category: "graph"},
+		"list_worker_traces":   {display: "Worker 轨迹索引", category: "collab"},
+		"get_worker_trace":     {display: "Worker 过程轨迹详情", category: "collab"},
+		"query_traffic":        {display: "染色流量检索", category: "traffic"},
+		"get_traffic_detail":   {display: "染色流量报文详情", category: "traffic"},
+		"bind_finding_traffic": {display: "绑定缺陷流量证据", category: "traffic"},
 		"dispatch_intent":      {display: "派发探索意图", category: "planner"},
 		"list_active_works":    {display: "查看在途 Worker", category: "planner"},
 		"steer_work":           {display: "纠偏运行中 Worker", category: "planner"},
 		"kill_work":            {display: "中止低效意图", category: "planner"},
 		"update_todos":         {display: "更新共享 TodoList", category: "planner"},
 		"prove_goal":           {display: "确认目标达成", category: "planner"},
+		"set_goals":            {display: "动态追加测试目标", category: "planner"},
+		"set_constraints":      {display: "动态设置运行约束", category: "planner"},
 	}
 
-	defs := append(defaultWorkerToolDefinitions(), PlannerToolDefinitions()...)
+	defs := append(allWorkerToolDefinitions(), PlannerToolDefinitions()...)
 	reg := &ToolRegistry{
 		tools: make(map[string]*ToolSpec, len(defs)),
 		order: make([]string, 0, len(defs)),
 	}
 	for _, d := range defs {
+		if _, exists := reg.tools[d.Name]; exists {
+			continue
+		}
 		m := meta[d.Name]
 		disp := m.display
 		if disp == "" {

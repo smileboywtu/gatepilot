@@ -301,8 +301,8 @@ func TestAgentToolAndSkillRegistries(t *testing.T) {
 	}
 
 	tools := NewToolRegistry()
-	if len(tools.ListTools()) != 15 {
-		t.Fatalf("expected 15 built-in tools (9 worker + 6 planner), got %d", len(tools.ListTools()))
+	if len(tools.ListTools()) != 28 {
+		t.Fatalf("expected 28 built-in tools (9 worker + 8 planner + 11 shared domain), got %d", len(tools.ListTools()))
 	}
 	tools.SetToolEnabled("mail_allocate", false)
 	tb := NewToolBox(ToolBoxConfig{ToolRegistry: tools})

@@ -54,9 +54,11 @@ type FindingInput struct {
 
 // TraceEntry is a lightweight worker activity log searchable across concurrent workers.
 type TraceEntry struct {
+	StepID    string    `json:"step_id,omitempty"`
 	WorkerID  string    `json:"worker_id"`
 	IntentID  string    `json:"intent_id"`
 	ToolName  string    `json:"tool_name"`
+	Arguments string    `json:"arguments,omitempty"`
 	Summary   string    `json:"summary"`
 	Timestamp time.Time `json:"timestamp"`
 }
@@ -67,6 +69,12 @@ type GraphSink interface {
 	RecordFact(ctx context.Context, input FactInput) (string, error)
 	RecordFinding(ctx context.Context, input FindingInput) (string, error)
 	SearchTraces(keyword string, limit int) []TraceEntry
+}
+
+// DomainToolHandler is an optional extension implemented by the engine's TaskRunner
+// to execute task-scoped dual-graph query, trace inspection, and traffic evidence tools.
+type DomainToolHandler interface {
+	ExecuteDomainTool(ctx context.Context, toolName, rawArgs string) (string, error)
 }
 
 // ToolBoxConfig configures a worker ToolBox.
@@ -172,7 +180,7 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 // Definitions returns the JSON Schema tool definitions exposed to Worker LLMs,
 // respecting ToolRegistry enabled flags, optional per-agent AllowedTools, and enabled MCP remote tools.
 func (tb *ToolBox) Definitions() []ToolDefinition {
-	all := defaultWorkerToolDefinitions()
+	all := allWorkerToolDefinitions()
 	out := make([]ToolDefinition, 0, len(all))
 	for _, d := range all {
 		if tb != nil && !tb.isToolEnabled(d.Name) {
@@ -453,6 +461,10 @@ func defaultWorkerToolDefinitions() []ToolDefinition {
 	}
 }
 
+func allWorkerToolDefinitions() []ToolDefinition {
+	return append(defaultWorkerToolDefinitions(), SharedDomainToolDefinitions()...)
+}
+
 // Execute dispatches a tool call by name and returns a JSON-encoded result string.
 func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs string) (string, error) {
 	if !tb.isToolEnabled(toolName) {
@@ -483,12 +495,35 @@ func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs stri
 		return tb.execRecordFinding(ctx, intentID, rawArgs)
 	case "search_worker_traces":
 		return tb.execSearchTraces(rawArgs)
+	case "list_untested_assets",
+		"list_assets",
+		"list_companies",
+		"list_facts",
+		"list_findings",
+		"node_detail",
+		"list_worker_traces",
+		"get_worker_trace",
+		"query_traffic",
+		"get_traffic_detail",
+		"bind_finding_traffic":
+		return tb.execDomainTool(ctx, toolName, rawArgs)
 	default:
 		if strings.HasPrefix(toolName, "mcp_") && tb.mcpManager != nil {
 			return tb.execMCPTool(ctx, toolName, rawArgs)
 		}
 		return "", fmt.Errorf("unknown tool: %s", toolName)
 	}
+}
+
+func (tb *ToolBox) execDomainTool(ctx context.Context, toolName, rawArgs string) (string, error) {
+	if tb.sink == nil {
+		return "", fmt.Errorf("domain tool handler is not configured for %s", toolName)
+	}
+	handler, ok := tb.sink.(DomainToolHandler)
+	if !ok {
+		return "", fmt.Errorf("graph sink does not support domain tool %s", toolName)
+	}
+	return handler.ExecuteDomainTool(ctx, toolName, rawArgs)
 }
 
 func (tb *ToolBox) execMCPTool(ctx context.Context, toolName, rawArgs string) (string, error) {

@@ -39,6 +39,7 @@ type GoalSpec struct {
 // Constraint captures a safety or operational guardrail enforced during autonomous exploration.
 type Constraint struct {
 	ID       string `json:"id"`
+	Type     string `json:"type,omitempty"` // "allow" | "deny" (empty for built-in safety rules)
 	Rule     string `json:"rule"`
 	Severity string `json:"severity"`
 }

@@ -487,6 +487,7 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		activeWorks:         make(map[string]*activeWorkHandle),
 		goalProven:          goalProven,
 		traces:              make([]agent.TraceEntry, 0),
+		intentStepSeq:       make(map[string]int),
 		broadcasts:          make([]BroadcastItem, 0),
 		timeoutOverride:     req.TimeoutOverride,
 		wrapupGraceOverride: req.WrapupGraceOverride,
@@ -822,9 +823,10 @@ type TaskRunner struct {
 	assetEdges []graph.AssetEdge
 	findings   []Finding
 	frontier   FrontierStore
-	goalProven map[string]bool
-	traces     []agent.TraceEntry
-	activities []ActivityEvent
+	goalProven    map[string]bool
+	traces        []agent.TraceEntry
+	intentStepSeq map[string]int
+	activities    []ActivityEvent
 	broadcasts []BroadcastItem
 
 	activeMu    sync.RWMutex
@@ -1903,6 +1905,13 @@ func (r *TaskRunner) SearchTraces(keyword string, limit int) []agent.TraceEntry 
 
 func (r *TaskRunner) appendTrace(entry agent.TraceEntry) {
 	r.mu.Lock()
+	if r.intentStepSeq == nil {
+		r.intentStepSeq = make(map[string]int)
+	}
+	if strings.TrimSpace(entry.StepID) == "" {
+		r.intentStepSeq[entry.IntentID]++
+		entry.StepID = fmt.Sprintf("step_%d", r.intentStepSeq[entry.IntentID])
+	}
 	r.traces = append(r.traces, entry)
 	if len(r.traces) > 500 {
 		r.traces = r.traces[len(r.traces)-500:]
@@ -1993,8 +2002,8 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 		finishedRequested := false
 		finishSummary := ""
 
-		// Allow multi-turn tool calls within a Planner round when inspection tools (list_active_works) are invoked.
-		for subTurn := 1; subTurn <= 4; subTurn++ {
+		// Allow multi-turn tool calls within a Planner round when inspection tools are invoked.
+		for subTurn := 1; subTurn <= 6; subTurn++ {
 			resp, err := r.chatForRole(ctx, agent.RolePlanner, agent.ChatRequest{
 				SystemPrompt: sysPrompt,
 				Messages:     messages,
@@ -2062,6 +2071,33 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 				case "prove_goal", "mark_goal_proven":
 					r.manager.tools.IncrementCallCount("prove_goal")
 					toolOut = r.applyProveGoal(tc.Arguments)
+				case "set_goals":
+					r.manager.tools.IncrementCallCount("set_goals")
+					toolOut = r.applySetGoals(tc.Arguments)
+				case "set_constraints":
+					r.manager.tools.IncrementCallCount("set_constraints")
+					toolOut = r.applySetConstraints(tc.Arguments)
+				case "list_untested_assets",
+					"list_assets",
+					"list_companies",
+					"list_facts",
+					"list_findings",
+					"node_detail",
+					"list_worker_traces",
+					"get_worker_trace",
+					"query_traffic",
+					"get_traffic_detail",
+					"bind_finding_traffic":
+					r.manager.tools.IncrementCallCount(tc.Name)
+					out, domErr := r.ExecuteDomainTool(ctx, tc.Name, tc.Arguments)
+					if domErr != nil {
+						toolOut = fmt.Sprintf(`{"ok":false,"error":%q}`, domErr.Error())
+					} else {
+						toolOut = out
+					}
+					if isReadOnlyDomainTool(tc.Name) {
+						needsFollowUp = true
+					}
 				case "finish_exploration":
 					var args struct {
 						Summary string `json:"summary"`
@@ -2839,6 +2875,7 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 				WorkerID:  workerID,
 				IntentID:  intent.ID,
 				ToolName:  tc.Name,
+				Arguments: truncateSnippet(tc.Arguments, 240),
 				Summary:   truncateSnippet(toolResult, 300),
 				Timestamp: time.Now().UTC(),
 			})
@@ -3285,6 +3322,13 @@ func (r *TaskRunner) buildDualGraphDigest(triggers []TriggerEvent) string {
 		b.WriteString("- 暂无\n")
 	}
 
+	if len(r.task.Constraints) > 0 {
+		b.WriteString("\n## 安全与运行约束 (Constraints)\n")
+		for _, c := range r.task.Constraints {
+			fmt.Fprintf(&b, "- %s\n", formatConstraintLine(c))
+		}
+	}
+
 	if len(r.task.HumanHints) > 0 {
 		b.WriteString("\n## 人工提示 (Human Hints)\n")
 		for _, h := range r.task.HumanHints {
@@ -3308,7 +3352,7 @@ func (r *TaskRunner) buildWorkerPromptFallback(intent *Intent) string {
 	}
 	b.WriteString("\n安全约束:\n")
 	for _, c := range r.task.Constraints {
-		fmt.Fprintf(&b, "- %s\n", c.Rule)
+		fmt.Fprintf(&b, "- %s\n", formatConstraintLine(c))
 	}
 	return b.String()
 }

@@ -1,0 +1,643 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/db"
+	"github.com/smileboywtu/gatepilot/internal/graph"
+)
+
+func TestDomainToolsRegistryAndAgentCatalog(t *testing.T) {
+	mgr := NewManager(ManagerConfig{})
+
+	sharedTools := []string{
+		"list_untested_assets",
+		"list_assets",
+		"list_companies",
+		"list_facts",
+		"list_findings",
+		"node_detail",
+		"list_worker_traces",
+		"get_worker_trace",
+		"query_traffic",
+		"get_traffic_detail",
+		"bind_finding_traffic",
+	}
+	plannerOnlyNew := []string{
+		"set_goals",
+		"set_constraints",
+	}
+
+	allNew := append(slices.Clone(sharedTools), plannerOnlyNew...)
+	for _, name := range allNew {
+		spec, ok := mgr.Tools().GetTool(name)
+		if !ok {
+			t.Fatalf("expected tool %q to be registered in ToolRegistry", name)
+		}
+		if !spec.Enabled {
+			t.Fatalf("expected tool %q to be enabled by default", name)
+		}
+		if spec.DisplayName == "" || spec.DisplayName == name {
+			t.Fatalf("expected Chinese display_name for tool %q, got %q", name, spec.DisplayName)
+		}
+		if spec.Description == "" {
+			t.Fatalf("expected non-empty description for tool %q", name)
+		}
+		if len(spec.ParametersSchema) == 0 {
+			t.Fatalf("expected JSON schema for tool %q", name)
+		}
+	}
+
+	plannerAgent, ok := mgr.Agents().GetAgent(agent.RolePlanner)
+	if !ok {
+		t.Fatal("planner agent missing")
+	}
+	workerAgent, ok := mgr.Agents().GetAgent(agent.RoleWorker)
+	if !ok {
+		t.Fatal("worker agent missing")
+	}
+
+	for _, name := range sharedTools {
+		if !slices.Contains(plannerAgent.EnabledTools, name) {
+			t.Fatalf("expected planner EnabledTools to contain shared tool %q", name)
+		}
+		if !slices.Contains(workerAgent.EnabledTools, name) {
+			t.Fatalf("expected worker EnabledTools to contain shared tool %q", name)
+		}
+	}
+	for _, name := range plannerOnlyNew {
+		if !slices.Contains(plannerAgent.EnabledTools, name) {
+			t.Fatalf("expected planner EnabledTools to contain %q", name)
+		}
+		if slices.Contains(workerAgent.EnabledTools, name) {
+			t.Fatalf("did not expect worker EnabledTools to contain planner-only tool %q", name)
+		}
+	}
+}
+
+func TestDomainToolsDualGraphAndUntestedAssets(t *testing.T) {
+	ctx := context.Background()
+	gStore := graph.NewMemGraphStore()
+	mgr := NewManager(ManagerConfig{GraphStore: gStore})
+
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		ProjectID:    "proj_dom",
+		Company:      "Acme Corp",
+		TargetURL:    "https://auth.acme.test/register",
+		Authorized:   true,
+		AllowedHosts: []string{"auth.acme.test", "*.acme.test"},
+		TemplateIDs:  []string{"multi_entry_discovery"},
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	runner, err := mgr.getRunner(task.ID)
+	if err != nil {
+		t.Fatalf("getRunner failed: %v", err)
+	}
+
+	// Seed additional in-scope tested URL, in-scope untested URL, and out-of-scope untested URL.
+	testedNodes, testedEdges, testedURLID := graph.BuildThreeTierAssets(graph.HierarchyInput{
+		ProjectID: "proj_dom",
+		Company:   "Acme Corp",
+		RawURL:    "https://api.acme.test/v1/signup",
+		Method:    http.MethodPost,
+		Name:      "POST /v1/signup",
+		Tested:    true,
+		TaskID:    task.ID,
+	})
+	untestedNodes, untestedEdges, untestedURLID := graph.BuildThreeTierAssets(graph.HierarchyInput{
+		ProjectID: "proj_dom",
+		Company:   "Acme Corp",
+		RawURL:    "https://m.acme.test/h5/register",
+		Method:    http.MethodPost,
+		Name:      "POST /h5/register",
+		Tested:    false,
+		TaskID:    task.ID,
+	})
+	outOfScopeNodes, outOfScopeEdges, outURLID := graph.BuildThreeTierAssets(graph.HierarchyInput{
+		ProjectID: "proj_dom",
+		Company:   "Other Corp",
+		RawURL:    "https://evil.other.invalid/signup",
+		Method:    http.MethodPost,
+		Name:      "POST /signup",
+		Tested:    false,
+		TaskID:    task.ID,
+	})
+	for _, batch := range []struct {
+		n []graph.AssetNode
+		e []graph.AssetEdge
+	}{
+		{testedNodes, testedEdges},
+		{untestedNodes, untestedEdges},
+		{outOfScopeNodes, outOfScopeEdges},
+	} {
+		for _, n := range batch.n {
+			_ = gStore.UpsertAssetNode(ctx, n)
+		}
+		for _, e := range batch.e {
+			_ = gStore.UpsertAssetEdge(ctx, e)
+		}
+	}
+
+	// 1. list_untested_assets(asset_type="url") should include seed /register and /h5/register,
+	//    but exclude tested /v1/signup and out-of-scope evil.other.invalid.
+	raw, err := runner.ExecuteDomainTool(ctx, "list_untested_assets", `{"asset_type":"url","limit":50}`)
+	if err != nil {
+		t.Fatalf("list_untested_assets failed: %v", err)
+	}
+	var untestedResp struct {
+		OK     bool           `json:"ok"`
+		Total  int            `json:"total"`
+		Assets []assetSummary `json:"assets"`
+	}
+	if err := json.Unmarshal([]byte(raw), &untestedResp); err != nil {
+		t.Fatalf("unmarshal untestedResp: %v", err)
+	}
+	if !untestedResp.OK || untestedResp.Total != 2 {
+		t.Fatalf("expected 2 untested in-scope URLs, got %+v", untestedResp)
+	}
+	gotIDs := make([]string, 0, len(untestedResp.Assets))
+	for _, a := range untestedResp.Assets {
+		gotIDs = append(gotIDs, a.ID)
+		if a.Tested {
+			t.Fatalf("unexpected tested asset in list_untested_assets: %+v", a)
+		}
+	}
+	if !slices.Contains(gotIDs, untestedURLID) {
+		t.Fatalf("expected untestedURLID %q in %v", untestedURLID, gotIDs)
+	}
+	if slices.Contains(gotIDs, testedURLID) || slices.Contains(gotIDs, outURLID) {
+		t.Fatalf("should not contain tested %q or out-of-scope %q in %v", testedURLID, outURLID, gotIDs)
+	}
+
+	// 2. list_assets with filters.
+	raw, err = runner.ExecuteDomainTool(ctx, "list_assets", `{"company":"Acme","domain":"m.acme.test","node_type":"url","q":"h5"}`)
+	if err != nil {
+		t.Fatalf("list_assets failed: %v", err)
+	}
+	var assetsResp struct {
+		OK     bool           `json:"ok"`
+		Total  int            `json:"total"`
+		Assets []assetSummary `json:"assets"`
+	}
+	_ = json.Unmarshal([]byte(raw), &assetsResp)
+	if !assetsResp.OK || assetsResp.Total != 1 || assetsResp.Assets[0].ID != untestedURLID {
+		t.Fatalf("unexpected list_assets result: %+v", assetsResp)
+	}
+
+	// 3. list_companies summarizes Acme Corp and Other Corp.
+	raw, err = runner.ExecuteDomainTool(ctx, "list_companies", `{}`)
+	if err != nil {
+		t.Fatalf("list_companies failed: %v", err)
+	}
+	var compResp struct {
+		OK        bool             `json:"ok"`
+		Total     int              `json:"total"`
+		Companies []companySummary `json:"companies"`
+	}
+	_ = json.Unmarshal([]byte(raw), &compResp)
+	if !compResp.OK || compResp.Total != 2 {
+		t.Fatalf("expected 2 companies, got %+v", compResp)
+	}
+	var acme companySummary
+	for _, c := range compResp.Companies {
+		if c.Name == "Acme Corp" {
+			acme = c
+		}
+	}
+	if acme.DomainCount != 3 || acme.URLCount != 3 || acme.UntestedURLCount != 2 {
+		t.Fatalf("unexpected Acme Corp summary: %+v", acme)
+	}
+
+	// 4. list_facts & list_findings & node_detail.
+	factID, err := runner.RecordFact(ctx, agent.FactInput{
+		IntentID:   "intent_seed",
+		AssetID:    testedURLID,
+		TrafficID:  "tr_fact_1",
+		Summary:    "未检测到图形验证码字段",
+		Detail:     "POST /v1/signup 仅要求 email 和 password",
+		Confidence: "high",
+	})
+	if err != nil {
+		t.Fatalf("RecordFact failed: %v", err)
+	}
+	highFindingID, err := runner.RecordFinding(ctx, agent.FindingInput{
+		IntentID:    "intent_seed",
+		AssetID:     testedURLID,
+		Severity:    "high",
+		Title:       "X-Forwarded-For 频控绕过",
+		EntryPoint:  "/v1/signup",
+		AuthMethod:  "email",
+		Summary:     "伪造 XFF 可绕过限流",
+		Remediation: "仅信任内网网关 IP",
+		EvidenceIDs: []string{"tr_find_1"},
+	})
+	if err != nil {
+		t.Fatalf("RecordFinding high failed: %v", err)
+	}
+	_, err = runner.RecordFinding(ctx, agent.FindingInput{
+		IntentID:    "intent_seed",
+		AssetID:     testedURLID,
+		Severity:    "low",
+		Title:       "响应头暴露版本号",
+		EntryPoint:  "/v1/signup",
+		AuthMethod:  "email",
+		Summary:     "Server 头暴露版本",
+		Remediation: "隐藏版本头",
+	})
+	if err != nil {
+		t.Fatalf("RecordFinding low failed: %v", err)
+	}
+
+	factsRaw, _ := runner.ExecuteDomainTool(ctx, "list_facts", `{"limit":10}`)
+	if !strings.Contains(factsRaw, factID) || !strings.Contains(factsRaw, "未检测到图形验证码字段") {
+		t.Fatalf("unexpected list_facts output: %s", factsRaw)
+	}
+
+	findingsRaw, _ := runner.ExecuteDomainTool(ctx, "list_findings", `{"severity":"high","limit":10}`)
+	var findingsResp struct {
+		OK       bool      `json:"ok"`
+		Total    int       `json:"total"`
+		Findings []Finding `json:"findings"`
+	}
+	_ = json.Unmarshal([]byte(findingsRaw), &findingsResp)
+	if !findingsResp.OK || findingsResp.Total != 1 || findingsResp.Findings[0].ID != highFindingID {
+		t.Fatalf("expected 1 high finding, got %+v", findingsResp)
+	}
+
+	// node_detail on exploration finding node.
+	nodeRaw, _ := runner.ExecuteDomainTool(ctx, "node_detail", mustJSONString(map[string]any{"node_id": highFindingID}))
+	var expDetail struct {
+		OK                 bool     `json:"ok"`
+		Kind               string   `json:"kind"`
+		AnchoredAssetIDs   []string `json:"anchored_asset_ids"`
+		TrafficEvidenceIDs []string `json:"traffic_evidence_ids"`
+	}
+	_ = json.Unmarshal([]byte(nodeRaw), &expDetail)
+	if !expDetail.OK || expDetail.Kind != "exploration" || !slices.Contains(expDetail.AnchoredAssetIDs, testedURLID) || !slices.Contains(expDetail.TrafficEvidenceIDs, "tr_find_1") {
+		t.Fatalf("unexpected exploration node_detail: %+v (raw=%s)", expDetail, nodeRaw)
+	}
+
+	// node_detail on asset node.
+	assetDetailRaw, _ := runner.ExecuteDomainTool(ctx, "node_detail", mustJSONString(map[string]any{"node_id": testedURLID}))
+	var assetDetail struct {
+		OK                 bool     `json:"ok"`
+		Kind               string   `json:"kind"`
+		AnchoredNodeIDs    []string `json:"anchored_node_ids"`
+		TrafficEvidenceIDs []string `json:"traffic_evidence_ids"`
+	}
+	_ = json.Unmarshal([]byte(assetDetailRaw), &assetDetail)
+	if !assetDetail.OK || assetDetail.Kind != "asset" || !slices.Contains(assetDetail.AnchoredNodeIDs, factID) || !slices.Contains(assetDetail.TrafficEvidenceIDs, "tr_fact_1") {
+		t.Fatalf("unexpected asset node_detail: %+v (raw=%s)", assetDetail, assetDetailRaw)
+	}
+}
+
+func TestDomainToolsWorkerTraces(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(ManagerConfig{})
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		TargetURL:   "https://trace.acme.test/register",
+		Authorized:  true,
+		TemplateIDs: []string{"multi_entry_discovery"},
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	runner, _ := mgr.getRunner(task.ID)
+
+	// Enqueue 3 intents: 1 queued (should be excluded), 1 running, 1 done.
+	_ = runner.frontier.EnqueueIntent(ctx, Intent{
+		ID: "int_queued", TaskID: task.ID, Title: "尚未领取的意图", Status: "queued", Priority: "low",
+	})
+	_ = runner.frontier.EnqueueIntent(ctx, Intent{
+		ID: "int_run", TaskID: task.ID, Title: "探测 H5 注册页", Status: "queued", Priority: "high",
+	})
+	_, _ = runner.frontier.ClaimNextIntent(ctx, task.ID, "worker-1")
+
+	_ = runner.frontier.EnqueueIntent(ctx, Intent{
+		ID: "int_done", TaskID: task.ID, Title: "验证 IP 限流", Status: "queued", Priority: "high",
+	})
+	_, _ = runner.frontier.ClaimNextIntent(ctx, task.ID, "worker-2")
+	_ = runner.frontier.CompleteIntent(ctx, "int_done", "done", "确认存在 XFF 绕过", "")
+
+	runner.appendTrace(agent.TraceEntry{
+		WorkerID:  "worker-1",
+		IntentID:  "int_run",
+		ToolName:  "fetch_page_and_js",
+		Arguments: `{"url":"https://trace.acme.test/h5"}`,
+		Summary:   "发现 /h5/api/register",
+		Timestamp: time.Now().UTC(),
+	})
+	runner.appendTrace(agent.TraceEntry{
+		WorkerID:  "worker-1",
+		IntentID:  "int_run",
+		ToolName:  "http_probe",
+		Arguments: `{"method":"POST","url":"https://trace.acme.test/h5/api/register"}`,
+		Summary:   "返回 200 OK",
+		Timestamp: time.Now().UTC(),
+	})
+
+	// list_worker_traces excludes queued intents and reports step_count accurately.
+	listRaw, err := runner.ExecuteDomainTool(ctx, "list_worker_traces", `{}`)
+	if err != nil {
+		t.Fatalf("list_worker_traces failed: %v", err)
+	}
+	var listResp struct {
+		OK     bool                   `json:"ok"`
+		Total  int                    `json:"total"`
+		Traces []workerTraceIndexItem `json:"traces"`
+	}
+	_ = json.Unmarshal([]byte(listRaw), &listResp)
+	if !listResp.OK || listResp.Total != 2 {
+		t.Fatalf("expected 2 executed traces (excluding queued), got %+v", listResp)
+	}
+	for _, item := range listResp.Traces {
+		if item.IntentID == "int_queued" {
+			t.Fatalf("queued intent should not appear in list_worker_traces")
+		}
+		if item.IntentID == "int_run" && (item.StepCount != 2 || item.Worker != "worker-1") {
+			t.Fatalf("unexpected int_run trace index item: %+v", item)
+		}
+	}
+
+	// get_worker_trace with step_ids filter.
+	traceRaw, err := runner.ExecuteDomainTool(ctx, "get_worker_trace", `{"intent_id":"int_run","step_ids":["step_2"]}`)
+	if err != nil {
+		t.Fatalf("get_worker_trace failed: %v", err)
+	}
+	var traceResp struct {
+		OK         bool               `json:"ok"`
+		IntentID   string             `json:"intent_id"`
+		TotalSteps int                `json:"total_steps"`
+		Steps      []agent.TraceEntry `json:"steps"`
+	}
+	_ = json.Unmarshal([]byte(traceRaw), &traceResp)
+	if !traceResp.OK || traceResp.TotalSteps != 2 || len(traceResp.Steps) != 1 || traceResp.Steps[0].ToolName != "http_probe" || traceResp.Steps[0].StepID != "step_2" {
+		t.Fatalf("unexpected filtered get_worker_trace response: %+v", traceResp)
+	}
+}
+
+func TestDomainToolsTrafficQueryAndBindFinding(t *testing.T) {
+	ctx := context.Background()
+	store := db.NewMemStore()
+	gStore := graph.NewMemGraphStore()
+	mgr := NewManager(ManagerConfig{Store: store, GraphStore: gStore})
+
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		TargetURL:   "https://traffic.acme.test/register",
+		Authorized:  true,
+		TemplateIDs: []string{"ip_ratelimit_spoof"},
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	runner, _ := mgr.getRunner(task.ID)
+
+	_ = store.SaveTraffic(ctx, db.TrafficRecord{
+		ID:          "tr_001",
+		ProjectID:   task.ProjectID,
+		RunID:       task.ID,
+		Method:      "GET",
+		URL:         "https://traffic.acme.test/register",
+		StatusCode:  200,
+		DurationMs:  15,
+		Dyed:        true,
+		ReqHeaders:  map[string][]string{"X-GatePilot-Eval": {"authorized-eval"}},
+		RespHeaders: map[string][]string{"Content-Type": {"text/html"}},
+		RespBody:    "<form action='/api/signup'></form>",
+	})
+	_ = store.SaveTraffic(ctx, db.TrafficRecord{
+		ID:          "tr_002",
+		ProjectID:   task.ProjectID,
+		RunID:       task.ID,
+		Method:      "POST",
+		URL:         "https://traffic.acme.test/api/signup",
+		StatusCode:  429,
+		DurationMs:  22,
+		Dyed:        true,
+		ReqHeaders:  map[string][]string{"X-Forwarded-For": {"1.1.1.1"}},
+		ReqBody:     `{"email":"gp_test@acme.test"}`,
+		RespHeaders: map[string][]string{"Content-Type": {"application/json"}},
+		RespBody:    `{"error":"rate_limited"}`,
+	})
+	_ = store.SaveTraffic(ctx, db.TrafficRecord{
+		ID:          "tr_003",
+		ProjectID:   task.ProjectID,
+		RunID:       task.ID,
+		Method:      "POST",
+		URL:         "https://traffic.acme.test/api/signup",
+		StatusCode:  200,
+		DurationMs:  19,
+		Dyed:        true,
+		ReqHeaders:  map[string][]string{"X-Forwarded-For": {"2.2.2.2"}},
+		ReqBody:     `{"email":"gp_test2@acme.test"}`,
+		RespHeaders: map[string][]string{"Content-Type": {"application/json"}},
+		RespBody:    `{"ok":true,"user_id":"u_123"}`,
+	})
+
+	// 1. query_traffic with filters.
+	qRaw, err := runner.ExecuteDomainTool(ctx, "query_traffic", `{"url_contains":"/api/signup","method":"POST","status_code":200}`)
+	if err != nil {
+		t.Fatalf("query_traffic failed: %v", err)
+	}
+	var qResp struct {
+		OK      bool             `json:"ok"`
+		Total   int              `json:"total"`
+		Records []trafficSummary `json:"records"`
+	}
+	_ = json.Unmarshal([]byte(qRaw), &qResp)
+	if !qResp.OK || qResp.Total != 1 || qResp.Records[0].ID != "tr_003" || !qResp.Records[0].Dyed {
+		t.Fatalf("unexpected query_traffic result: %+v", qResp)
+	}
+
+	// 2. get_traffic_detail returns full redacted request/response.
+	dRaw, err := runner.ExecuteDomainTool(ctx, "get_traffic_detail", `{"traffic_id":"tr_003"}`)
+	if err != nil {
+		t.Fatalf("get_traffic_detail failed: %v", err)
+	}
+	var dResp struct {
+		OK      bool             `json:"ok"`
+		Traffic db.TrafficRecord `json:"traffic"`
+	}
+	_ = json.Unmarshal([]byte(dRaw), &dResp)
+	if !dResp.OK || dResp.Traffic.ID != "tr_003" || !strings.Contains(dResp.Traffic.RespBody, "u_123") {
+		t.Fatalf("unexpected get_traffic_detail result: %+v", dResp)
+	}
+
+	// 3. bind_finding_traffic appends deduplicated traffic IDs to Finding.EvidenceIDs and syncs GraphStore.
+	findingID, err := runner.RecordFinding(ctx, agent.FindingInput{
+		Severity:    "high",
+		Title:       "XFF 限流绕过",
+		EntryPoint:  "/api/signup",
+		AuthMethod:  "email",
+		Summary:     "切换 XFF 后 429 变为 200",
+		Remediation: "校验可信代理",
+		EvidenceIDs: []string{"tr_002"},
+	})
+	if err != nil {
+		t.Fatalf("RecordFinding failed: %v", err)
+	}
+
+	bRaw, err := runner.ExecuteDomainTool(ctx, "bind_finding_traffic", mustJSONString(map[string]any{
+		"finding_id":  findingID,
+		"traffic_ids": []string{"tr_002", "tr_003", "tr_003"},
+	}))
+	if err != nil {
+		t.Fatalf("bind_finding_traffic failed: %v", err)
+	}
+	var bResp struct {
+		OK          bool     `json:"ok"`
+		Added       []string `json:"added"`
+		EvidenceIDs []string `json:"evidence_ids"`
+	}
+	_ = json.Unmarshal([]byte(bRaw), &bResp)
+	if !bResp.OK || len(bResp.Added) != 1 || bResp.Added[0] != "tr_003" || !slices.Equal(bResp.EvidenceIDs, []string{"tr_002", "tr_003"}) {
+		t.Fatalf("unexpected bind_finding_traffic result: %+v", bResp)
+	}
+
+	findings, _ := mgr.GetTaskFindings(task.ID)
+	if len(findings) != 1 || !slices.Equal(findings[0].EvidenceIDs, []string{"tr_002", "tr_003"}) {
+		t.Fatalf("task findings not updated: %+v", findings)
+	}
+	gFindings, _ := gStore.ListFindings(ctx, task.ID)
+	if len(gFindings) != 1 || !slices.Equal(gFindings[0].EvidenceIDs, []string{"tr_002", "tr_003"}) {
+		t.Fatalf("graphStore findings not updated: %+v", gFindings)
+	}
+}
+
+func TestDomainToolsSetGoalsAndSetConstraintsLive(t *testing.T) {
+	ctx := context.Background()
+	var plannerCalls atomic.Int32
+	var workerPromptSeen atomic.Value
+	var plannerRound2Digest atomic.Value
+
+	llm := &funcMockLLM{
+		chat: func(_ context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {
+			if isPlannerRequest(req) {
+				n := plannerCalls.Add(1)
+				if n == 1 {
+					// Sub-turn 1: Planner calls list_untested_assets, set_goals, and set_constraints.
+					return agent.ChatResponse{
+						Content: "先检查未测资产并追加新目标与运行约束",
+						ToolCalls: []agent.ToolCall{
+							{ID: "c1", Name: "list_untested_assets", Arguments: `{"asset_type":"url"}`},
+							{ID: "c2", Name: "set_goals", Arguments: `{"goals":[{"text":"验证 H5 渠道短信验证码重放","category":"captcha"}]}`},
+							{ID: "c3", Name: "set_constraints", Arguments: `{"constraints":[{"type":"deny","description":"禁止请求 /admin 路径"},{"type":"allow","description":"允许探测 /h5/register 接口"}]}`},
+						},
+					}, nil
+				}
+				if n == 2 {
+					// Sub-turn 2 (follow-up after list_untested_assets): dispatch an intent so Worker runs.
+					return agent.ChatResponse{
+						Content: "派发 Worker 意图",
+						ToolCalls: []agent.ToolCall{
+							{
+								ID:        "c4",
+								Name:      "dispatch_intent",
+								Arguments: `{"title":"检查未测入口","description":"调用 list_companies 并汇总结果","priority":"high"}`,
+							},
+						},
+					}, nil
+				}
+				// Subsequent Planner round: capture digest (should contain dynamic goals & constraints) and finish.
+				plannerRound2Digest.Store(req.Messages[0].Content)
+				return agent.ChatResponse{
+					Content: "全部完成",
+					ToolCalls: []agent.ToolCall{
+						{ID: "c5", Name: "finish_exploration", Arguments: `{"summary":"动态目标与约束已生效"}`},
+					},
+				}, nil
+			}
+
+			// Worker turn 1: capture prompt & call shared domain tool list_companies via ToolBox.
+			if len(req.Messages) == 1 {
+				workerPromptSeen.Store(req.Messages[0].Content)
+				return agent.ChatResponse{
+					Content: "查询企业主体汇总",
+					ToolCalls: []agent.ToolCall{
+						{ID: "w1", Name: "list_companies", Arguments: `{}`},
+					},
+				}, nil
+			}
+			return agent.ChatResponse{Content: "已完成企业主体汇总查询"}, nil
+		},
+	}
+
+	mgr := NewManager(ManagerConfig{
+		LLMClient:       llm,
+		PlannerDebounce: 50 * time.Millisecond,
+		PlannerInterval: 10 * time.Second,
+	})
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		TargetURL:         "https://live.acme.test/register",
+		Authorized:        true,
+		TemplateIDs:       []string{"multi_entry_discovery"},
+		WorkerConcurrency: 1,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	if err := mgr.StartTask(ctx, task.ID); err != nil {
+		t.Fatalf("StartTask failed: %v", err)
+	}
+
+	// Wait for task completion.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, _ := mgr.GetTask(task.ID)
+		if snap.Status == TaskStatusCompleted {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	snap, err := mgr.GetTask(task.ID)
+	if err != nil {
+		t.Fatalf("GetTask failed: %v", err)
+	}
+	if snap.Status != TaskStatusCompleted {
+		t.Fatalf("expected task completed, got status=%s err=%s", snap.Status, snap.Error)
+	}
+
+	// Verify dynamic goal was added to Task.Goals and Exploration Graph.
+	if len(snap.Goals) != 2 {
+		t.Fatalf("expected 2 goals (1 initial + 1 dynamic), got %d: %+v", len(snap.Goals), snap.Goals)
+	}
+	tg, _ := mgr.GetTaskGraph(task.ID)
+	goalNodes := 0
+	for _, n := range tg.Nodes {
+		if n.NodeType == NodeTypeGoal {
+			goalNodes++
+		}
+	}
+	if goalNodes != 2 {
+		t.Fatalf("expected 2 goal nodes in Exploration Graph, got %d", goalNodes)
+	}
+
+	// Verify dynamic constraints were injected into BOTH Worker prompt and subsequent Planner digest.
+	wp, _ := workerPromptSeen.Load().(string)
+	if !strings.Contains(wp, "[DENY] 禁止请求 /admin 路径") || !strings.Contains(wp, "[ALLOW] 允许探测 /h5/register 接口") {
+		t.Fatalf("expected dynamic constraints in Worker prompt, got:\n%s", wp)
+	}
+	pd, _ := plannerRound2Digest.Load().(string)
+	if !strings.Contains(pd, "[DENY] 禁止请求 /admin 路径") || !strings.Contains(pd, "验证 H5 渠道短信验证码重放") {
+		t.Fatalf("expected dynamic goal & constraints in Planner round 2 digest, got:\n%s", pd)
+	}
+
+	// Verify ToolRegistry call_count tracking incremented for both Planner and Worker calls.
+	for _, toolName := range []string{"list_untested_assets", "set_goals", "set_constraints", "list_companies"} {
+		spec, ok := mgr.Tools().GetTool(toolName)
+		if !ok || spec.CallCount < 1 {
+			t.Fatalf("expected call_count >= 1 for %q, got %+v", toolName, spec)
+		}
+	}
+}

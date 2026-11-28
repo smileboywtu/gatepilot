@@ -1,0 +1,1218 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/graph"
+)
+
+// ExecuteDomainTool implements agent.DomainToolHandler so both Planner and Worker agents
+// share the exact same task-scoped dual-graph, trace inspection, and traffic evidence tools.
+func (r *TaskRunner) ExecuteDomainTool(ctx context.Context, toolName, rawArgs string) (string, error) {
+	if strings.TrimSpace(rawArgs) == "" {
+		rawArgs = "{}"
+	}
+	switch toolName {
+	case "list_untested_assets":
+		return r.toolListUntestedAssets(ctx, rawArgs), nil
+	case "list_assets":
+		return r.toolListAssets(ctx, rawArgs), nil
+	case "list_companies":
+		return r.toolListCompanies(ctx), nil
+	case "list_facts":
+		return r.toolListFacts(rawArgs), nil
+	case "list_findings":
+		return r.toolListFindings(rawArgs), nil
+	case "node_detail":
+		return r.toolNodeDetail(ctx, rawArgs), nil
+	case "list_worker_traces":
+		return r.toolListWorkerTraces(ctx, rawArgs), nil
+	case "get_worker_trace":
+		return r.toolGetWorkerTrace(ctx, rawArgs), nil
+	case "query_traffic":
+		return r.toolQueryTraffic(ctx, rawArgs), nil
+	case "get_traffic_detail":
+		return r.toolGetTrafficDetail(ctx, rawArgs), nil
+	case "bind_finding_traffic":
+		return r.toolBindFindingTraffic(ctx, rawArgs), nil
+	default:
+		return "", fmt.Errorf("unknown domain tool: %s", toolName)
+	}
+}
+
+// isReadOnlyDomainTool reports whether a shared domain tool should trigger a follow-up sub-turn
+// within the same Planner round so the Planner can act on the returned inspection data.
+func isReadOnlyDomainTool(name string) bool {
+	switch name {
+	case "list_untested_assets",
+		"list_assets",
+		"list_companies",
+		"list_facts",
+		"list_findings",
+		"node_detail",
+		"list_worker_traces",
+		"get_worker_trace",
+		"query_traffic",
+		"get_traffic_detail":
+		return true
+	default:
+		return false
+	}
+}
+
+// --- Group 1: Dual Graph & Uncovered Asset Tools ---
+
+func (r *TaskRunner) loadProjectAssetGraph(ctx context.Context) graph.AssetGraph {
+	r.mu.RLock()
+	projectID := r.task.ProjectID
+	r.mu.RUnlock()
+
+	if r.manager != nil && r.manager.graphStore != nil && projectID != "" {
+		if ag, err := r.manager.graphStore.GetAssetGraph(ctx, projectID); err == nil && len(ag.Nodes) > 0 {
+			return ag
+		}
+	}
+	return r.snapshotGraph().Assets
+}
+
+type assetSummary struct {
+	ID       string         `json:"id"`
+	NodeType string         `json:"node_type"`
+	Name     string         `json:"name"`
+	Company  string         `json:"company,omitempty"`
+	Domain   string         `json:"domain,omitempty"`
+	URL      string         `json:"url,omitempty"`
+	Tested   bool           `json:"tested"`
+	Metadata map[string]any `json:"metadata,omitempty"`
+}
+
+func summarizeAssetNode(n graph.AssetNode) assetSummary {
+	return assetSummary{
+		ID:       n.ID,
+		NodeType: n.NodeType,
+		Name:     n.Name,
+		Company:  assetCompany(n),
+		Domain:   assetDomain(n),
+		URL:      metaString(n.Metadata, "url"),
+		Tested:   isAssetTested(n),
+		Metadata: maps.Clone(n.Metadata),
+	}
+}
+
+func (r *TaskRunner) toolListUntestedAssets(ctx context.Context, rawArgs string) string {
+	var args struct {
+		AssetType string `json:"asset_type"`
+		Limit     int    `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	limit := clampLimit(args.Limit, 50, 200)
+	wantType := strings.ToLower(strings.TrimSpace(args.AssetType))
+
+	r.mu.RLock()
+	allowedHosts := slices.Clone(r.task.AllowedHosts)
+	r.mu.RUnlock()
+
+	ag := r.loadProjectAssetGraph(ctx)
+	matched := make([]assetSummary, 0)
+	for _, n := range ag.Nodes {
+		nt := strings.ToLower(strings.TrimSpace(n.NodeType))
+		if wantType != "" {
+			if nt != wantType {
+				continue
+			}
+		} else {
+			if nt != graph.NodeTypeURL && nt != graph.NodeTypeDomain && nt != graph.NodeTypeEntryPoint && nt != graph.NodeTypeEndpoint {
+				continue
+			}
+		}
+		if isAssetTested(n) {
+			continue
+		}
+		if !assetInScope(n, allowedHosts) {
+			continue
+		}
+		matched = append(matched, summarizeAssetNode(n))
+	}
+
+	total := len(matched)
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	return mustJSONString(map[string]any{
+		"ok":       true,
+		"total":    total,
+		"returned": len(matched),
+		"assets":   matched,
+	})
+}
+
+func (r *TaskRunner) toolListAssets(ctx context.Context, rawArgs string) string {
+	var args struct {
+		Company  string `json:"company"`
+		Domain   string `json:"domain"`
+		NodeType string `json:"node_type"`
+		Query    string `json:"q"`
+		Limit    int    `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	limit := clampLimit(args.Limit, 50, 200)
+	companyFilter := strings.ToLower(strings.TrimSpace(args.Company))
+	domainFilter := strings.ToLower(strings.TrimSpace(args.Domain))
+	typeFilter := strings.ToLower(strings.TrimSpace(args.NodeType))
+	qFilter := strings.ToLower(strings.TrimSpace(args.Query))
+
+	ag := r.loadProjectAssetGraph(ctx)
+	matched := make([]assetSummary, 0)
+	for _, n := range ag.Nodes {
+		if typeFilter != "" && !strings.EqualFold(n.NodeType, typeFilter) {
+			continue
+		}
+		comp := strings.ToLower(assetCompany(n))
+		if companyFilter != "" && !strings.Contains(comp, companyFilter) {
+			continue
+		}
+		dom := strings.ToLower(assetDomain(n))
+		if domainFilter != "" && !strings.Contains(dom, domainFilter) {
+			continue
+		}
+		if qFilter != "" && !assetMatchesQuery(n, qFilter) {
+			continue
+		}
+		matched = append(matched, summarizeAssetNode(n))
+	}
+
+	total := len(matched)
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	return mustJSONString(map[string]any{
+		"ok":       true,
+		"total":    total,
+		"returned": len(matched),
+		"assets":   matched,
+	})
+}
+
+type companySummary struct {
+	CompanyID        string   `json:"company_id,omitempty"`
+	Name             string   `json:"name"`
+	DomainCount      int      `json:"domain_count"`
+	URLCount         int      `json:"url_count"`
+	UntestedURLCount int      `json:"untested_url_count"`
+	Domains          []string `json:"domains"`
+}
+
+func (r *TaskRunner) toolListCompanies(ctx context.Context) string {
+	ag := r.loadProjectAssetGraph(ctx)
+
+	type agg struct {
+		id          string
+		name        string
+		domains     map[string]struct{}
+		urlCount    int
+		untestedURL int
+	}
+	byKey := make(map[string]*agg)
+	ensure := func(name string) *agg {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			trimmed = graph.DefaultCompanyName
+		}
+		key := strings.ToLower(trimmed)
+		if a, ok := byKey[key]; ok {
+			return a
+		}
+		a := &agg{
+			name:    trimmed,
+			domains: make(map[string]struct{}),
+		}
+		byKey[key] = a
+		return a
+	}
+
+	for _, n := range ag.Nodes {
+		nt := strings.ToLower(strings.TrimSpace(n.NodeType))
+		switch nt {
+		case graph.NodeTypeCompany:
+			a := ensure(n.Name)
+			a.id = n.ID
+		case graph.NodeTypeDomain:
+			dom := assetDomain(n)
+			comp := assetCompany(n)
+			if comp == "" {
+				comp = graph.InferCompanyFromDomain(dom)
+			}
+			a := ensure(comp)
+			if dom != "" {
+				a.domains[dom] = struct{}{}
+			}
+		case graph.NodeTypeURL, graph.NodeTypeEndpoint, graph.NodeTypeEntryPoint:
+			dom := assetDomain(n)
+			comp := assetCompany(n)
+			if comp == "" {
+				comp = graph.InferCompanyFromDomain(dom)
+			}
+			a := ensure(comp)
+			if dom != "" {
+				a.domains[dom] = struct{}{}
+			}
+			a.urlCount++
+			if !isAssetTested(n) {
+				a.untestedURL++
+			}
+		}
+	}
+
+	companies := make([]companySummary, 0, len(byKey))
+	for _, a := range byKey {
+		doms := make([]string, 0, len(a.domains))
+		for d := range a.domains {
+			doms = append(doms, d)
+		}
+		slices.Sort(doms)
+		companies = append(companies, companySummary{
+			CompanyID:        a.id,
+			Name:             a.name,
+			DomainCount:      len(doms),
+			URLCount:         a.urlCount,
+			UntestedURLCount: a.untestedURL,
+			Domains:          doms,
+		})
+	}
+	slices.SortFunc(companies, func(a, b companySummary) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	return mustJSONString(map[string]any{
+		"ok":        true,
+		"total":     len(companies),
+		"companies": companies,
+	})
+}
+
+func (r *TaskRunner) toolListFacts(rawArgs string) string {
+	var args struct {
+		Limit int `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	limit := clampLimit(args.Limit, 50, 200)
+
+	r.mu.RLock()
+	facts := make([]map[string]any, 0)
+	for i := len(r.nodes) - 1; i >= 0; i-- {
+		n := r.nodes[i]
+		if n.NodeType != NodeTypeFact {
+			continue
+		}
+		facts = append(facts, map[string]any{
+			"id":         n.ID,
+			"summary":    n.Label,
+			"detail":     n.Summary,
+			"confidence": n.Status,
+			"intent_id":  metaString(n.Metadata, "intent_id"),
+			"asset_id":   metaString(n.Metadata, "asset_id"),
+			"traffic_id": metaString(n.Metadata, "traffic_id"),
+			"metadata":   maps.Clone(n.Metadata),
+			"created_at": n.CreatedAt,
+		})
+	}
+	r.mu.RUnlock()
+
+	total := len(facts)
+	if len(facts) > limit {
+		facts = facts[:limit]
+	}
+	return mustJSONString(map[string]any{
+		"ok":       true,
+		"total":    total,
+		"returned": len(facts),
+		"facts":    facts,
+	})
+}
+
+func (r *TaskRunner) toolListFindings(rawArgs string) string {
+	var args struct {
+		Severity string `json:"severity"`
+		Limit    int    `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	limit := clampLimit(args.Limit, 50, 200)
+	sevFilter := strings.ToLower(strings.TrimSpace(args.Severity))
+
+	all := r.snapshotFindings()
+	filtered := make([]Finding, 0, len(all))
+	for _, f := range all {
+		if sevFilter != "" && !strings.EqualFold(f.Severity, sevFilter) {
+			continue
+		}
+		filtered = append(filtered, f)
+	}
+	total := len(filtered)
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
+	}
+	return mustJSONString(map[string]any{
+		"ok":       true,
+		"total":    total,
+		"returned": len(filtered),
+		"findings": filtered,
+	})
+}
+
+func (r *TaskRunner) toolNodeDetail(ctx context.Context, rawArgs string) string {
+	var args struct {
+		NodeID string `json:"node_id"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	nodeID := strings.TrimSpace(args.NodeID)
+	if nodeID == "" {
+		return `{"ok":false,"error":"node_id is required"}`
+	}
+
+	// 1. Check exploration graph nodes first.
+	r.mu.RLock()
+	var foundNode *ExplorationNode
+	for i := range r.nodes {
+		if r.nodes[i].ID == nodeID {
+			cp := r.nodes[i]
+			cp.Metadata = maps.Clone(r.nodes[i].Metadata)
+			foundNode = &cp
+			break
+		}
+	}
+
+	if foundNode != nil {
+		anchoredAssets := make([]string, 0)
+		addAsset := func(id string) {
+			id = strings.TrimSpace(id)
+			if id != "" && !slices.Contains(anchoredAssets, id) {
+				anchoredAssets = append(anchoredAssets, id)
+			}
+		}
+		for _, anc := range r.anchors {
+			if anc.NodeID == nodeID {
+				addAsset(anc.AssetID)
+			}
+		}
+		addAsset(metaString(foundNode.Metadata, "asset_id"))
+		for _, aid := range metaStringSlice(foundNode.Metadata, "asset_ids") {
+			addAsset(aid)
+		}
+
+		trafficIDs := make([]string, 0)
+		addTraffic := func(id string) {
+			id = strings.TrimSpace(id)
+			if id != "" && !slices.Contains(trafficIDs, id) {
+				trafficIDs = append(trafficIDs, id)
+			}
+		}
+		addTraffic(metaString(foundNode.Metadata, "traffic_id"))
+		for _, tid := range metaStringSlice(foundNode.Metadata, "evidence_ids") {
+			addTraffic(tid)
+		}
+
+		relatedEdges := make([]ExplorationEdge, 0)
+		for _, e := range r.edges {
+			if e.Source == nodeID || e.Target == nodeID {
+				relatedEdges = append(relatedEdges, e)
+			}
+		}
+
+		var payload any
+		switch foundNode.NodeType {
+		case NodeTypeFinding:
+			for _, f := range r.findings {
+				if f.ID == nodeID {
+					cp := f
+					cp.EvidenceIDs = slices.Clone(f.EvidenceIDs)
+					payload = cp
+					addAsset(cp.AssetID)
+					for _, tid := range cp.EvidenceIDs {
+						addTraffic(tid)
+					}
+					break
+				}
+			}
+		case NodeTypeGoal:
+			for _, g := range r.task.Goals {
+				if g.ID == nodeID {
+					payload = g
+					break
+				}
+			}
+		}
+		r.mu.RUnlock()
+
+		if foundNode.NodeType == NodeTypeIntent && r.frontier != nil {
+			if it, ok := r.frontier.GetIntent(ctx, nodeID); ok {
+				payload = it
+				for _, aid := range it.AssetIDs {
+					if aid = strings.TrimSpace(aid); aid != "" && !slices.Contains(anchoredAssets, aid) {
+						anchoredAssets = append(anchoredAssets, aid)
+					}
+				}
+			}
+		}
+
+		return mustJSONString(map[string]any{
+			"ok":                   true,
+			"kind":                 "exploration",
+			"node":                 foundNode,
+			"payload":              payload,
+			"anchored_asset_ids":   anchoredAssets,
+			"traffic_evidence_ids": trafficIDs,
+			"edges":                relatedEdges,
+		})
+	}
+	r.mu.RUnlock()
+
+	// 2. Fall back to Asset Graph nodes in GraphStore.
+	ag := r.loadProjectAssetGraph(ctx)
+	for _, an := range ag.Nodes {
+		if an.ID != nodeID {
+			continue
+		}
+		assetEdges := make([]graph.AssetEdge, 0)
+		for _, e := range ag.Edges {
+			if e.SourceNodeID == nodeID || e.TargetNodeID == nodeID {
+				assetEdges = append(assetEdges, e)
+			}
+		}
+
+		anchoredNodes := make([]string, 0)
+		trafficIDs := make([]string, 0)
+		r.mu.RLock()
+		for _, anc := range r.anchors {
+			if anc.AssetID == nodeID && !slices.Contains(anchoredNodes, anc.NodeID) {
+				anchoredNodes = append(anchoredNodes, anc.NodeID)
+			}
+		}
+		for _, n := range r.nodes {
+			if metaString(n.Metadata, "asset_id") == nodeID || slices.Contains(anchoredNodes, n.ID) {
+				if !slices.Contains(anchoredNodes, n.ID) {
+					anchoredNodes = append(anchoredNodes, n.ID)
+				}
+				if tid := metaString(n.Metadata, "traffic_id"); tid != "" && !slices.Contains(trafficIDs, tid) {
+					trafficIDs = append(trafficIDs, tid)
+				}
+				for _, tid := range metaStringSlice(n.Metadata, "evidence_ids") {
+					if !slices.Contains(trafficIDs, tid) {
+						trafficIDs = append(trafficIDs, tid)
+					}
+				}
+			}
+		}
+		for _, f := range r.findings {
+			if f.AssetID == nodeID {
+				for _, tid := range f.EvidenceIDs {
+					if tid = strings.TrimSpace(tid); tid != "" && !slices.Contains(trafficIDs, tid) {
+						trafficIDs = append(trafficIDs, tid)
+					}
+				}
+			}
+		}
+		r.mu.RUnlock()
+
+		return mustJSONString(map[string]any{
+			"ok":                   true,
+			"kind":                 "asset",
+			"node":                 an,
+			"asset_edges":          assetEdges,
+			"anchored_node_ids":    anchoredNodes,
+			"traffic_evidence_ids": trafficIDs,
+		})
+	}
+
+	return mustJSONString(map[string]any{
+		"ok":      false,
+		"error":   "node not found",
+		"node_id": nodeID,
+	})
+}
+
+// --- Group 2: Worker Process Trace Inspection Tools ---
+
+type workerTraceIndexItem struct {
+	IntentID   string     `json:"intent_id"`
+	Title      string     `json:"title"`
+	Status     string     `json:"status"`
+	Worker     string     `json:"worker"`
+	StepCount  int        `json:"step_count"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+func (r *TaskRunner) toolListWorkerTraces(ctx context.Context, rawArgs string) string {
+	var args struct {
+		Query string `json:"q"`
+		Limit int    `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	limit := clampLimit(args.Limit, 30, 100)
+	q := strings.ToLower(strings.TrimSpace(args.Query))
+
+	r.mu.RLock()
+	taskID := r.task.ID
+	stepsByIntent := make(map[string][]agent.TraceEntry)
+	for _, tr := range r.traces {
+		stepsByIntent[tr.IntentID] = append(stepsByIntent[tr.IntentID], tr)
+	}
+	r.mu.RUnlock()
+
+	intents := r.frontier.ListIntents(ctx, taskID)
+	items := make([]workerTraceIndexItem, 0, len(intents))
+	for _, it := range intents {
+		// Only include intents that have started/executed (running / done / completed / cancelled / failed).
+		st := strings.ToLower(strings.TrimSpace(it.Status))
+		if st == "" || st == "queued" {
+			continue
+		}
+		steps := stepsByIntent[it.ID]
+		if q != "" {
+			matched := strings.Contains(strings.ToLower(it.ID), q) ||
+				strings.Contains(strings.ToLower(it.Title), q) ||
+				strings.Contains(strings.ToLower(it.WorkerID), q) ||
+				strings.Contains(st, q) ||
+				(st == "done" && strings.Contains("completed", q))
+			if !matched {
+				for _, tr := range steps {
+					if strings.Contains(strings.ToLower(tr.ToolName), q) ||
+						strings.Contains(strings.ToLower(tr.Summary), q) {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		items = append(items, workerTraceIndexItem{
+			IntentID:   it.ID,
+			Title:      it.Title,
+			Status:     it.Status,
+			Worker:     it.WorkerID,
+			StepCount:  len(steps),
+			StartedAt:  it.StartedAt,
+			FinishedAt: it.FinishedAt,
+		})
+	}
+
+	total := len(items)
+	if len(items) > limit {
+		items = items[len(items)-limit:]
+	}
+	return mustJSONString(map[string]any{
+		"ok":       true,
+		"total":    total,
+		"returned": len(items),
+		"traces":   items,
+	})
+}
+
+func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) string {
+	var args struct {
+		IntentID string   `json:"intent_id"`
+		StepIDs  []string `json:"step_ids"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	intentID := strings.TrimSpace(args.IntentID)
+	if intentID == "" {
+		return `{"ok":false,"error":"intent_id is required"}`
+	}
+
+	intent, hasIntent := r.frontier.GetIntent(ctx, intentID)
+
+	r.mu.RLock()
+	allSteps := make([]agent.TraceEntry, 0)
+	for _, tr := range r.traces {
+		if tr.IntentID == intentID {
+			allSteps = append(allSteps, tr)
+		}
+	}
+	r.mu.RUnlock()
+
+	if !hasIntent && len(allSteps) == 0 {
+		return mustJSONString(map[string]any{
+			"ok":        false,
+			"error":     "worker trace not found",
+			"intent_id": intentID,
+		})
+	}
+
+	// Ensure every step has a stable step_id.
+	for i := range allSteps {
+		if strings.TrimSpace(allSteps[i].StepID) == "" {
+			allSteps[i].StepID = fmt.Sprintf("step_%d", i+1)
+		}
+	}
+
+	filtered := allSteps
+	if len(args.StepIDs) > 0 {
+		want := make(map[string]struct{}, len(args.StepIDs)*2)
+		for _, sid := range args.StepIDs {
+			s := strings.ToLower(strings.TrimSpace(sid))
+			if s == "" {
+				continue
+			}
+			want[s] = struct{}{}
+			if n, err := strconv.Atoi(s); err == nil && n > 0 {
+				want[fmt.Sprintf("step_%d", n)] = struct{}{}
+			}
+		}
+		filtered = make([]agent.TraceEntry, 0, len(args.StepIDs))
+		for _, st := range allSteps {
+			if _, ok := want[strings.ToLower(st.StepID)]; ok {
+				filtered = append(filtered, st)
+			}
+		}
+	}
+
+	return mustJSONString(map[string]any{
+		"ok":          true,
+		"intent_id":   intentID,
+		"title":       intent.Title,
+		"status":      intent.Status,
+		"worker":      intent.WorkerID,
+		"summary":     intent.Summary,
+		"error":       intent.Error,
+		"total_steps": len(allSteps),
+		"steps":       filtered,
+	})
+}
+
+// --- Group 3: Traffic Evidence Query & Binding Tools ---
+
+type trafficSummary struct {
+	ID         string    `json:"id"`
+	Method     string    `json:"method"`
+	URL        string    `json:"url"`
+	StatusCode int       `json:"status_code"`
+	DurationMs int64     `json:"duration_ms"`
+	Dyed       bool      `json:"dyed"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+func (r *TaskRunner) toolQueryTraffic(ctx context.Context, rawArgs string) string {
+	var args struct {
+		URLContains string `json:"url_contains"`
+		Method      string `json:"method"`
+		StatusCode  int    `json:"status_code"`
+		Limit       int    `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	limit := clampLimit(args.Limit, 30, 100)
+	urlSub := strings.ToLower(strings.TrimSpace(args.URLContains))
+	methodFilter := strings.ToUpper(strings.TrimSpace(args.Method))
+
+	r.mu.RLock()
+	taskID := r.task.ID
+	r.mu.RUnlock()
+
+	records, err := r.manager.store.ListTraffic(ctx, taskID, 1000)
+	if err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+
+	matched := make([]trafficSummary, 0)
+	for _, rec := range records {
+		if urlSub != "" && !strings.Contains(strings.ToLower(rec.URL), urlSub) {
+			continue
+		}
+		if methodFilter != "" && !strings.EqualFold(rec.Method, methodFilter) {
+			continue
+		}
+		if args.StatusCode > 0 && rec.StatusCode != args.StatusCode {
+			continue
+		}
+		matched = append(matched, trafficSummary{
+			ID:         rec.ID,
+			Method:     rec.Method,
+			URL:        rec.URL,
+			StatusCode: rec.StatusCode,
+			DurationMs: rec.DurationMs,
+			Dyed:       rec.Dyed,
+			CreatedAt:  rec.CreatedAt,
+		})
+	}
+
+	total := len(matched)
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	return mustJSONString(map[string]any{
+		"ok":       true,
+		"total":    total,
+		"returned": len(matched),
+		"records":  matched,
+	})
+}
+
+func (r *TaskRunner) toolGetTrafficDetail(ctx context.Context, rawArgs string) string {
+	var args struct {
+		TrafficID string `json:"traffic_id"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	trafficID := strings.TrimSpace(args.TrafficID)
+	if trafficID == "" {
+		return `{"ok":false,"error":"traffic_id is required"}`
+	}
+
+	r.mu.RLock()
+	taskID := r.task.ID
+	r.mu.RUnlock()
+
+	records, err := r.manager.store.ListTraffic(ctx, taskID, 1000)
+	if err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	for _, rec := range records {
+		if rec.ID == trafficID {
+			return mustJSONString(map[string]any{
+				"ok":      true,
+				"traffic": rec,
+			})
+		}
+	}
+	return mustJSONString(map[string]any{
+		"ok":         false,
+		"error":      "traffic record not found",
+		"traffic_id": trafficID,
+	})
+}
+
+func (r *TaskRunner) toolBindFindingTraffic(ctx context.Context, rawArgs string) string {
+	var args struct {
+		FindingID  string   `json:"finding_id"`
+		TrafficIDs []string `json:"traffic_ids"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	findingID := strings.TrimSpace(args.FindingID)
+	if findingID == "" {
+		return `{"ok":false,"error":"finding_id is required"}`
+	}
+	if len(args.TrafficIDs) == 0 {
+		return `{"ok":false,"error":"traffic_ids is required"}`
+	}
+
+	now := time.Now().UTC()
+	var updated Finding
+	added := make([]string, 0, len(args.TrafficIDs))
+	found := false
+
+	r.mu.Lock()
+	taskID := r.task.ID
+	for i := range r.findings {
+		if r.findings[i].ID == findingID {
+			found = true
+			if r.findings[i].EvidenceIDs == nil {
+				r.findings[i].EvidenceIDs = make([]string, 0, len(args.TrafficIDs))
+			}
+			for _, tid := range args.TrafficIDs {
+				tid = strings.TrimSpace(tid)
+				if tid == "" || slices.Contains(r.findings[i].EvidenceIDs, tid) {
+					continue
+				}
+				r.findings[i].EvidenceIDs = append(r.findings[i].EvidenceIDs, tid)
+				added = append(added, tid)
+			}
+			updated = r.findings[i]
+			updated.EvidenceIDs = slices.Clone(r.findings[i].EvidenceIDs)
+			break
+		}
+	}
+	if found {
+		for i := range r.nodes {
+			if r.nodes[i].ID == findingID && r.nodes[i].NodeType == NodeTypeFinding {
+				if r.nodes[i].Metadata == nil {
+					r.nodes[i].Metadata = make(map[string]any)
+				}
+				r.nodes[i].Metadata["evidence_ids"] = slices.Clone(updated.EvidenceIDs)
+				break
+			}
+		}
+	}
+	r.mu.Unlock()
+
+	if !found {
+		return mustJSONString(map[string]any{
+			"ok":         false,
+			"error":      "finding not found",
+			"finding_id": findingID,
+		})
+	}
+
+	if r.manager != nil && r.manager.graphStore != nil {
+		_ = r.manager.graphStore.SaveFinding(ctx, graph.Finding{
+			ID:           updated.ID,
+			ProjectID:    updated.ProjectID,
+			RunID:        updated.TaskID,
+			EntryPoint:   updated.EntryPoint,
+			AuthMethod:   updated.AuthMethod,
+			Severity:     updated.Severity,
+			Title:        updated.Title,
+			Remediation:  updated.Remediation,
+			EvidenceIDs:  updated.EvidenceIDs,
+			RetestStatus: updated.RetestStatus,
+			CreatedAt:    updated.CreatedAt,
+		})
+	}
+
+	r.manager.publish(ActivityEvent{
+		ID:       newID("evt"),
+		TaskID:   taskID,
+		Type:     EventGraphUpdated,
+		Actor:    "engine",
+		Message:  fmt.Sprintf("为缺陷 %s 追加绑定 %d 条流量证据", findingID, len(added)),
+		Data:     map[string]any{"finding_id": findingID, "added_traffic_ids": added, "evidence_ids": updated.EvidenceIDs},
+		Timestamp: now,
+	})
+
+	return mustJSONString(map[string]any{
+		"ok":           true,
+		"finding_id":   findingID,
+		"added":        added,
+		"evidence_ids": updated.EvidenceIDs,
+	})
+}
+
+// --- Group 4: Runtime Goal & Constraint Tools (Planner Only) ---
+
+func (r *TaskRunner) applySetGoals(rawArgs string) string {
+	var args struct {
+		Goals []struct {
+			Text        string `json:"text"`
+			Category    string `json:"category"`
+			Title       string `json:"title"`
+			Description string `json:"description"`
+		} `json:"goals"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil || len(args.Goals) == 0 {
+		return `{"ok":false,"error":"goals array is required"}`
+	}
+
+	now := time.Now().UTC()
+	addedIDs := make([]string, 0, len(args.Goals))
+
+	r.mu.Lock()
+	taskID := r.task.ID
+	for _, g := range args.Goals {
+		text := strings.TrimSpace(g.Text)
+		if text == "" {
+			text = strings.TrimSpace(g.Description)
+		}
+		if text == "" {
+			text = strings.TrimSpace(g.Title)
+		}
+		if text == "" {
+			continue
+		}
+		title := strings.TrimSpace(g.Title)
+		if title == "" {
+			title = truncateSnippet(text, 64)
+		}
+		cat := strings.TrimSpace(g.Category)
+		if cat == "" {
+			cat = "runtime"
+		}
+		goalID := newID("goal")
+		r.task.Goals = append(r.task.Goals, agent.GoalSpec{
+			ID:          goalID,
+			TemplateID:  cat,
+			Title:       title,
+			Description: text,
+			Priority:    "high",
+		})
+		r.goalProven[goalID] = false
+		r.nodes = append(r.nodes, ExplorationNode{
+			ID:       goalID,
+			TaskID:   taskID,
+			NodeType: NodeTypeGoal,
+			Label:    title,
+			Summary:  text,
+			Status:   "pending",
+			Metadata: map[string]any{
+				"category": cat,
+				"dynamic":  true,
+				"priority": "high",
+			},
+			CreatedAt: now,
+		})
+		addedIDs = append(addedIDs, goalID)
+	}
+	totalGoals := len(r.task.Goals)
+	r.mu.Unlock()
+
+	if len(addedIDs) == 0 {
+		return `{"ok":false,"error":"at least one goal with non-empty text is required"}`
+	}
+
+	r.manager.publish(ActivityEvent{
+		ID:        newID("evt"),
+		TaskID:    taskID,
+		Type:      EventGraphUpdated,
+		Actor:     "planner",
+		Message:   fmt.Sprintf("Planner 动态追加了 %d 项测试目标", len(addedIDs)),
+		Data:      map[string]any{"goal_ids": addedIDs, "total_goals": totalGoals},
+		Timestamp: now,
+	})
+	r.emitBroadcast("info", "planner", fmt.Sprintf("动态追加测试目标（+%d）", len(addedIDs)), fmt.Sprintf("当前任务共有 %d 项测试目标", totalGoals), "planner")
+
+	return mustJSONString(map[string]any{
+		"ok":          true,
+		"added_count": len(addedIDs),
+		"goal_ids":    addedIDs,
+		"total_goals": totalGoals,
+	})
+}
+
+func (r *TaskRunner) applySetConstraints(rawArgs string) string {
+	var args struct {
+		Constraints []struct {
+			Type        string `json:"type"`
+			Description string `json:"description"`
+		} `json:"constraints"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil || len(args.Constraints) == 0 {
+		return `{"ok":false,"error":"constraints array is required"}`
+	}
+
+	now := time.Now().UTC()
+	addedIDs := make([]string, 0, len(args.Constraints))
+
+	r.mu.Lock()
+	taskID := r.task.ID
+	for _, c := range args.Constraints {
+		desc := strings.TrimSpace(c.Description)
+		if desc == "" {
+			continue
+		}
+		typ := strings.ToLower(strings.TrimSpace(c.Type))
+		if typ != "allow" && typ != "deny" {
+			typ = "deny"
+		}
+		cid := newID("c")
+		r.task.Constraints = append(r.task.Constraints, agent.Constraint{
+			ID:       cid,
+			Type:     typ,
+			Rule:     desc,
+			Severity: "runtime",
+		})
+		addedIDs = append(addedIDs, cid)
+	}
+	totalConstraints := len(r.task.Constraints)
+	r.mu.Unlock()
+
+	if len(addedIDs) == 0 {
+		return `{"ok":false,"error":"at least one constraint with non-empty description is required"}`
+	}
+
+	r.manager.publish(ActivityEvent{
+		ID:        newID("evt"),
+		TaskID:    taskID,
+		Type:      EventGraphUpdated,
+		Actor:     "planner",
+		Message:   fmt.Sprintf("Planner 动态新增了 %d 条运行约束", len(addedIDs)),
+		Data:      map[string]any{"constraint_ids": addedIDs, "total_constraints": totalConstraints},
+		Timestamp: now,
+	})
+	r.emitBroadcast("info", "planner", fmt.Sprintf("动态更新运行约束（+%d）", len(addedIDs)), fmt.Sprintf("已注入后续 Planner 与 Worker 提示词，当前共 %d 条约束", totalConstraints), "planner")
+
+	return mustJSONString(map[string]any{
+		"ok":                true,
+		"added_count":       len(addedIDs),
+		"constraint_ids":    addedIDs,
+		"total_constraints": totalConstraints,
+	})
+}
+
+// --- Helpers ---
+
+func clampLimit(v, def, maxVal int) int {
+	if v <= 0 {
+		return def
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
+}
+
+func metaString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if s, ok := m[key].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func metaStringSlice(m map[string]any, key string) []string {
+	if m == nil {
+		return nil
+	}
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		return slices.Clone(v)
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func isAssetTested(n graph.AssetNode) bool {
+	if n.Metadata == nil {
+		return false
+	}
+	switch v := n.Metadata["tested"].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true")
+	default:
+		return false
+	}
+}
+
+func assetDomain(n graph.AssetNode) string {
+	if d := metaString(n.Metadata, "domain"); d != "" {
+		return graph.NormalizeDomain(d)
+	}
+	if h := metaString(n.Metadata, "host"); h != "" {
+		return graph.NormalizeDomain(h)
+	}
+	if u := metaString(n.Metadata, "url"); u != "" {
+		return graph.NormalizeDomain(u)
+	}
+	if strings.EqualFold(n.NodeType, graph.NodeTypeDomain) {
+		return graph.NormalizeDomain(n.Name)
+	}
+	if strings.Contains(n.Name, "://") {
+		if parsed, err := url.Parse(n.Name); err == nil && parsed.Host != "" {
+			return strings.ToLower(parsed.Host)
+		}
+	}
+	return ""
+}
+
+func assetCompany(n graph.AssetNode) string {
+	if c := metaString(n.Metadata, "company"); c != "" {
+		return c
+	}
+	if strings.EqualFold(n.NodeType, graph.NodeTypeCompany) {
+		return strings.TrimSpace(n.Name)
+	}
+	return ""
+}
+
+func assetInScope(n graph.AssetNode, allowedHosts []string) bool {
+	if len(allowedHosts) == 0 {
+		return true
+	}
+	dom := strings.ToLower(strings.TrimSpace(assetDomain(n)))
+	if dom == "" {
+		return false
+	}
+	domHost := stripHostPort(dom)
+	for _, rawAllowed := range allowedHosts {
+		allowed := strings.ToLower(strings.TrimSpace(rawAllowed))
+		if allowed == "" {
+			continue
+		}
+		if allowed == dom {
+			return true
+		}
+		allowedHost := stripHostPort(allowed)
+		if strings.HasPrefix(allowedHost, "*.") {
+			suffix := strings.TrimPrefix(allowedHost, "*.")
+			if domHost == suffix || strings.HasSuffix(domHost, "."+suffix) {
+				return true
+			}
+			continue
+		}
+		// Match host regardless of port if allowed host did not specify a port.
+		if !strings.Contains(allowed, ":") && domHost == allowedHost {
+			return true
+		}
+	}
+	return false
+}
+
+func stripHostPort(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
+	}
+	return hostport
+}
+
+func assetMatchesQuery(n graph.AssetNode, q string) bool {
+	if strings.Contains(strings.ToLower(n.ID), q) ||
+		strings.Contains(strings.ToLower(n.Name), q) ||
+		strings.Contains(strings.ToLower(n.NodeType), q) {
+		return true
+	}
+	for _, v := range n.Metadata {
+		switch val := v.(type) {
+		case string:
+			if strings.Contains(strings.ToLower(val), q) {
+				return true
+			}
+		case []string:
+			for _, s := range val {
+				if strings.Contains(strings.ToLower(s), q) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func formatConstraintLine(c agent.Constraint) string {
+	if t := strings.ToUpper(strings.TrimSpace(c.Type)); t != "" {
+		return fmt.Sprintf("[%s] %s", t, c.Rule)
+	}
+	return c.Rule
+}
