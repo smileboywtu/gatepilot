@@ -459,3 +459,44 @@ export interface SkillItem {
   enabled: boolean
   builtin: boolean
 }
+
+export type MCPTransport = 'http' | 'sse'
+
+export interface MCPRemoteTool {
+  name: string
+  qualified_name: string
+  description?: string
+  input_schema?: Record<string, unknown>
+  server_id?: string
+}
+
+export interface MCPServer {
+  id: string
+  name: string
+  transport: MCPTransport
+  url: string
+  headers?: Record<string, string>
+  enabled: boolean
+  tools?: MCPRemoteTool[]
+  healthy: boolean
+  last_sync_at?: string | null
+  last_error?: string
+}
+
+export interface MCPServerInput {
+  name: string
+  transport: MCPTransport
+  url: string
+  headers?: Record<string, string>
+  enabled: boolean
+}
+
+export interface MCPTestResult {
+  ok: boolean
+  message: string
+  server_name?: string
+  server_version?: string
+  protocol_version?: string
+  tool_count?: number
+  latency_ms?: number
+}

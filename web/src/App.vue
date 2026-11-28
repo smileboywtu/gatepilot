@@ -9,6 +9,7 @@ import {
   ListChecks,
   Mail,
   Network,
+  Plug,
   Plus,
   Radio,
   Wrench,
@@ -23,6 +24,7 @@ import AssetsView from '@/views/AssetsView.vue'
 import TrafficView from '@/views/TrafficView.vue'
 import AgentsView from '@/views/AgentsView.vue'
 import ToolsView from '@/views/ToolsView.vue'
+import MCPView from '@/views/MCPView.vue'
 import SkillsView from '@/views/SkillsView.vue'
 import MailConfigView from '@/views/MailConfigView.vue'
 import LLMConfigView from '@/views/LLMConfigView.vue'
@@ -37,6 +39,7 @@ type NavView =
   | 'traffic'
   | 'agents'
   | 'tools'
+  | 'mcp'
   | 'skills'
   | 'llm'
   | 'mail'
@@ -71,6 +74,7 @@ const navGroups: Array<{
     items: [
       { id: 'agents', label: 'Agent 管理', icon: Bot },
       { id: 'tools', label: '工具列表', icon: Wrench },
+      { id: 'mcp', label: 'MCP 服务', icon: Plug },
       { id: 'skills', label: '技能管理', icon: BookOpen },
       { id: 'llm', label: 'LLM 配置', icon: Cpu },
       { id: 'mail', label: '邮箱配置', icon: Mail },
@@ -259,6 +263,8 @@ onMounted(() => {
         <AgentsView v-else-if="activeView === 'agents'" />
 
         <ToolsView v-else-if="activeView === 'tools'" />
+
+        <MCPView v-else-if="activeView === 'mcp'" />
 
         <SkillsView v-else-if="activeView === 'skills'" />
 

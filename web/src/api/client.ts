@@ -17,6 +17,9 @@ import type {
   LLMUsageResponse,
   MailConfig,
   MailTestResult,
+  MCPServer,
+  MCPServerInput,
+  MCPTestResult,
   SkillItem,
   SystemSettings,
   Task,
@@ -450,5 +453,53 @@ export async function updateSkill(id: string, skill: Partial<SkillItem>): Promis
 export async function deleteSkill(id: string): Promise<void> {
   await requestJson<unknown>(`/api/v1/skills/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+  })
+}
+
+// MCP Server Management
+export async function listMCPServers(): Promise<MCPServer[]> {
+  const data = await requestJson<{ servers?: MCPServer[] } | MCPServer[]>('/api/v1/mcp/servers')
+  if (Array.isArray(data)) return data
+  return data.servers ?? []
+}
+
+export async function createMCPServer(server: MCPServerInput): Promise<MCPServer> {
+  return requestJson<MCPServer>('/api/v1/mcp/servers', {
+    method: 'POST',
+    body: JSON.stringify(server),
+  })
+}
+
+export async function updateMCPServer(id: string, server: Partial<MCPServerInput>): Promise<MCPServer> {
+  return requestJson<MCPServer>(`/api/v1/mcp/servers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(server),
+  })
+}
+
+export async function deleteMCPServer(id: string): Promise<void> {
+  await requestJson<unknown>(`/api/v1/mcp/servers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function syncMCPServer(id: string): Promise<MCPServer> {
+  const data = await requestJson<{ server?: MCPServer } | MCPServer>(
+    `/api/v1/mcp/servers/${encodeURIComponent(id)}/sync`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  )
+  if ('server' in data && data.server) {
+    return data.server
+  }
+  return data as MCPServer
+}
+
+export async function testMCPServer(id: string): Promise<MCPTestResult> {
+  return requestJson<MCPTestResult>(`/api/v1/mcp/servers/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+    body: JSON.stringify({}),
   })
 }
