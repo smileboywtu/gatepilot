@@ -57,6 +57,7 @@ func NewAgentRegistry() *AgentRegistry {
 	workerTools := []string{
 		"fetch_page_and_js",
 		"http_probe",
+		"web_search",
 		"mail_allocate",
 		"mail_wait_code",
 		"record_asset",
@@ -247,6 +248,7 @@ func NewToolRegistry() *ToolRegistry {
 	}{
 		"fetch_page_and_js":    {display: "页面与 JS 测绘", category: "recon"},
 		"http_probe":           {display: "受控 HTTP 探测", category: "probe"},
+		"web_search":           {display: "联网情报检索", category: "recon"},
 		"mail_allocate":        {display: "临时邮箱分配", category: "mail"},
 		"mail_wait_code":       {display: "邮件验证码提取", category: "mail"},
 		"record_asset":         {display: "资产图谱写入", category: "graph"},

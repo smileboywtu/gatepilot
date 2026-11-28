@@ -3,28 +3,208 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/smileboywtu/gatepilot/internal/agent"
-	"github.com/smileboywtu/gatepilot/internal/engine"
+	"github.com/smileboywtu/gatepilot/internal/netproxy"
 )
 
 // --- System Settings & Global Broadcast Board ---
+
+type updateWebSearchPayload struct {
+	Enabled        *bool   `json:"enabled,omitempty"`
+	Provider       *string `json:"provider,omitempty"`
+	APIKey         *string `json:"api_key,omitempty"`
+	BaseURL        *string `json:"base_url,omitempty"`
+	MaxResults     *int    `json:"max_results,omitempty"`
+	SearchProxyURL *string `json:"search_proxy_url,omitempty"`
+}
+
+type updateSettingsPayload struct {
+	DefaultWorkerConcurrency *int                    `json:"default_worker_concurrency,omitempty"`
+	DefaultTimeoutMinutes    *int                    `json:"default_timeout_minutes,omitempty"`
+	WrapupGraceSeconds       *int                    `json:"wrapup_grace_seconds,omitempty"`
+	GlobalProxyURL           *string                 `json:"global_proxy_url,omitempty"`
+	RequestProxyURL          *string                 `json:"request_proxy_url,omitempty"`
+	SearchProxyURL           *string                 `json:"search_proxy_url,omitempty"`
+	NoProxy                  *string                 `json:"no_proxy,omitempty"`
+	WebSearch                *updateWebSearchPayload `json:"web_search,omitempty"`
+}
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.engine.GetSettings())
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var in engine.SystemSettings
+	var in updateSettingsPayload
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
 		return
 	}
-	updated := s.engine.SetSettings(in)
+
+	merged := s.engine.GetSettings()
+	if in.DefaultWorkerConcurrency != nil {
+		merged.DefaultWorkerConcurrency = *in.DefaultWorkerConcurrency
+	}
+	if in.DefaultTimeoutMinutes != nil {
+		merged.DefaultTimeoutMinutes = *in.DefaultTimeoutMinutes
+	}
+	if in.WrapupGraceSeconds != nil {
+		merged.WrapupGraceSeconds = *in.WrapupGraceSeconds
+	}
+	if in.GlobalProxyURL != nil {
+		merged.GlobalProxyURL = strings.TrimSpace(*in.GlobalProxyURL)
+	}
+	if in.RequestProxyURL != nil {
+		merged.RequestProxyURL = strings.TrimSpace(*in.RequestProxyURL)
+	}
+	if in.SearchProxyURL != nil {
+		merged.SearchProxyURL = strings.TrimSpace(*in.SearchProxyURL)
+	}
+	if in.NoProxy != nil {
+		merged.NoProxy = strings.TrimSpace(*in.NoProxy)
+	}
+	if in.WebSearch != nil {
+		if in.WebSearch.Enabled != nil {
+			merged.WebSearch.Enabled = *in.WebSearch.Enabled
+		}
+		if in.WebSearch.Provider != nil && strings.TrimSpace(*in.WebSearch.Provider) != "" {
+			merged.WebSearch.Provider = strings.TrimSpace(*in.WebSearch.Provider)
+		}
+		if in.WebSearch.APIKey != nil && strings.TrimSpace(*in.WebSearch.APIKey) != "" {
+			merged.WebSearch.APIKey = strings.TrimSpace(*in.WebSearch.APIKey)
+		}
+		if in.WebSearch.BaseURL != nil {
+			merged.WebSearch.BaseURL = strings.TrimSpace(*in.WebSearch.BaseURL)
+		}
+		if in.WebSearch.MaxResults != nil {
+			merged.WebSearch.MaxResults = *in.WebSearch.MaxResults
+		}
+		if in.WebSearch.SearchProxyURL != nil {
+			merged.WebSearch.SearchProxyURL = strings.TrimSpace(*in.WebSearch.SearchProxyURL)
+		}
+	}
+
+	for field, rawProxy := range map[string]string{
+		"global_proxy_url":            merged.GlobalProxyURL,
+		"request_proxy_url":           merged.RequestProxyURL,
+		"search_proxy_url":            merged.SearchProxyURL,
+		"web_search.search_proxy_url": merged.WebSearch.SearchProxyURL,
+	} {
+		if rawProxy != "" {
+			if _, err := netproxy.ValidateProxyURL(rawProxy); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": field + ": " + err.Error()})
+				return
+			}
+		}
+	}
+
+	updated := s.engine.SetSettings(merged)
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleTestProxy(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProxyURL string `json:"proxy_url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+
+	start := time.Now()
+	err := netproxy.TestProxy(r.Context(), in.ProxyURL)
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         false,
+			"latency_ms": latencyMs,
+			"message":    err.Error(),
+			"error":      err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"latency_ms": latencyMs,
+		"message":    "代理连接测试通过。",
+	})
+}
+
+func (s *Server) handleTestSearch(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	trimmed := strings.TrimSpace(string(raw))
+
+	var in struct {
+		Query          string `json:"query"`
+		Provider       string `json:"provider,omitempty"`
+		APIKey         string `json:"api_key,omitempty"`
+		BaseURL        string `json:"base_url,omitempty"`
+		MaxResults     int    `json:"max_results,omitempty"`
+		SearchProxyURL string `json:"search_proxy_url,omitempty"`
+	}
+	if trimmed != "" && trimmed != "{}" {
+		if err := json.Unmarshal(raw, &in); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+			return
+		}
+	}
+
+	settings := s.engine.GetSettings()
+	wsCfg := settings.WebSearch
+	if strings.TrimSpace(in.Provider) != "" {
+		wsCfg.Provider = in.Provider
+	}
+	if strings.TrimSpace(in.APIKey) != "" {
+		wsCfg.APIKey = in.APIKey
+	}
+	if strings.TrimSpace(in.BaseURL) != "" {
+		wsCfg.BaseURL = in.BaseURL
+	}
+	if in.MaxResults > 0 {
+		wsCfg.MaxResults = in.MaxResults
+	}
+	if strings.TrimSpace(in.SearchProxyURL) != "" {
+		wsCfg.SearchProxyURL = in.SearchProxyURL
+	}
+
+	query := strings.TrimSpace(in.Query)
+	if query == "" {
+		query = "gatepilot"
+	}
+
+	fallbackProxy := netproxy.ResolveProxy(settings.SearchProxyURL, settings.GlobalProxyURL)
+	searcher, err := agent.NewWebSearcher(wsCfg, fallbackProxy, settings.NoProxy)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      false,
+			"results": []agent.SearchResult{},
+			"error":   err.Error(),
+		})
+		return
+	}
+
+	results, err := searcher.Search(r.Context(), query, wsCfg.MaxResults)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      false,
+			"results": []agent.SearchResult{},
+			"error":   err.Error(),
+		})
+		return
+	}
+	if results == nil {
+		results = []agent.SearchResult{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"results": results,
+		"error":   "",
+	})
 }
 
 func (s *Server) handleListBroadcasts(w http.ResponseWriter, r *http.Request) {

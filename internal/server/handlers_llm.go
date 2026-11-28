@@ -155,8 +155,9 @@ func (s *Server) handleTestLLMConfig(w http.ResponseWriter, r *http.Request) {
 			ReasoningEffort: nonEmptyStr(in.ReasoningEffort, existing.ReasoningEffort),
 		}.Normalize()
 		testedModel = merged.Model
+		settings := s.engine.GetSettings()
 		var client agent.LLMClient
-		client, err = agent.NewLLMClient(merged, nil)
+		client, err = agent.NewLLMClientWithProxy(merged, settings.GlobalProxyURL, settings.NoProxy)
 		if err == nil {
 			err = client.TestConnection(r.Context())
 		}
@@ -328,4 +329,56 @@ func (s *Server) handleUpdateLLMRouting(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleGetLLMUsage(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.engine.LLMPool().GetUsage())
+}
+
+func (s *Server) handleListLLMModels(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Provider  string `json:"provider"`
+		BaseURL   string `json:"base_url"`
+		APIKey    string `json:"api_key"`
+		ProfileID string `json:"profile_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+
+	provider := strings.TrimSpace(in.Provider)
+	baseURL := strings.TrimSpace(in.BaseURL)
+	apiKey := strings.TrimSpace(in.APIKey)
+
+	if pid := strings.TrimSpace(in.ProfileID); pid != "" {
+		if prof, ok := s.engine.LLMPool().GetProfile(pid); ok {
+			if apiKey == "" {
+				apiKey = prof.APIKey
+			}
+			if provider == "" {
+				provider = prof.Provider
+			}
+			if baseURL == "" {
+				baseURL = prof.BaseURL
+			}
+		}
+	}
+
+	cfg := agent.LLMConfig{
+		Provider: provider,
+		BaseURL:  baseURL,
+		APIKey:   apiKey,
+	}.Normalize()
+
+	if cfg.APIKey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": agent.ErrLLMNotConfigured.Error()})
+		return
+	}
+
+	settings := s.engine.GetSettings()
+	models, err := agent.ListProviderModels(r.Context(), cfg, settings.GlobalProxyURL, settings.NoProxy)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"models": models,
+	})
 }

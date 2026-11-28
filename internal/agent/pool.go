@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/smileboywtu/gatepilot/internal/netproxy"
 )
 
 const (
@@ -149,6 +151,9 @@ type LLMPool struct {
 	routing          LLMRouting
 	cooldownDuration time.Duration
 	httpClient       *http.Client
+	proxyHTTPClient  *http.Client
+	proxyURL         string
+	noProxy          string
 	clientFactory    func(LLMProfile) (LLMClient, error)
 	nowFn            func() time.Time
 
@@ -173,7 +178,13 @@ func NewLLMPool() *LLMPool {
 		roleOrder:        make([]string, 0),
 	}
 	p.clientFactory = func(prof LLMProfile) (LLMClient, error) {
-		return NewLLMClient(prof.ToLLMConfig(), p.httpClient)
+		p.mu.RLock()
+		hc := p.httpClient
+		if hc == nil {
+			hc = p.proxyHTTPClient
+		}
+		p.mu.RUnlock()
+		return NewLLMClient(prof.ToLLMConfig(), hc)
 	}
 	return p
 }
@@ -206,6 +217,30 @@ func (p *LLMPool) SetHTTPClient(hc *http.Client) {
 	p.mu.Lock()
 	p.httpClient = hc
 	p.mu.Unlock()
+}
+
+// SetProxy configures the outbound HTTP proxy and NO_PROXY rules for LLM API calls.
+func (p *LLMPool) SetProxy(proxyURL, noProxy string) error {
+	tr, err := netproxy.NewHTTPTransport(proxyURL, noProxy)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.proxyURL = strings.TrimSpace(proxyURL)
+	p.noProxy = strings.TrimSpace(noProxy)
+	p.proxyHTTPClient = &http.Client{
+		Transport: tr,
+		Timeout:   DefaultLLMTimeout,
+	}
+	p.mu.Unlock()
+	return nil
+}
+
+// GetProxy returns the currently configured proxy URL and NO_PROXY list.
+func (p *LLMPool) GetProxy() (proxyURL, noProxy string) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.proxyURL, p.noProxy
 }
 
 // SetCooldownDuration overrides the cooldown duration applied after a profile failure.

@@ -75,18 +75,20 @@ type ToolBoxConfig struct {
 	BaseTransport http.RoundTripper
 	Meta          recorder.Meta
 	MailChannel   mail.VerificationChannel
+	WebSearch     *WebSearcher
 	Sink          GraphSink
 	HTTPTimeout   time.Duration
 	ToolRegistry  *ToolRegistry
 	AllowedTools  []string
 }
 
-// ToolBox provides guarded HTTP, mail, graph, and trace tools to autonomous worker agents.
-// ALL outbound HTTP traffic is routed strictly through guardrails.Guard + recorder.Transport.
+// ToolBox provides guarded HTTP, mail, web search, graph, and trace tools to autonomous worker agents.
+// ALL target-probing HTTP traffic is routed strictly through guardrails.Guard + recorder.Transport.
 type ToolBox struct {
 	httpClient   *http.Client
 	guard        *guardrails.Guard
 	mailChannel  mail.VerificationChannel
+	webSearcher  *WebSearcher
 	sink         GraphSink
 	toolRegistry *ToolRegistry
 	allowedTools map[string]struct{}
@@ -156,6 +158,7 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 		},
 		guard:        cfg.Guard,
 		mailChannel:  cfg.MailChannel,
+		webSearcher:  cfg.WebSearch,
 		sink:         cfg.Sink,
 		toolRegistry: cfg.ToolRegistry,
 		allowedTools: allowed,
@@ -235,6 +238,24 @@ func defaultWorkerToolDefinitions() []ToolDefinition {
 					},
 				},
 				"required": []string{"url"},
+			},
+		},
+		{
+			Name:        "web_search",
+			Description: "通过已配置的联网搜索引擎（DuckDuckGo / Tavily / Serper / Brave / SearXNG）检索目标公开文档、登录/注册接口线索或第三方风控组件信息。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{
+						"type":        "string",
+						"description": "搜索关键词或查询语句",
+					},
+					"max_results": map[string]any{
+						"type":        "integer",
+						"description": "返回结果数量上限（1-20，默认 5）",
+					},
+				},
+				"required": []string{"query"},
 			},
 		},
 		{
@@ -418,6 +439,8 @@ func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs stri
 		return tb.execFetchPageAndJS(ctx, rawArgs)
 	case "http_probe":
 		return tb.execHTTPProbe(ctx, rawArgs)
+	case "web_search":
+		return tb.execWebSearch(ctx, rawArgs)
 	case "mail_allocate":
 		return tb.execMailAllocate(ctx, rawArgs)
 	case "mail_wait_code":
@@ -682,6 +705,43 @@ func (tb *ToolBox) doRequest(
 		return resp.StatusCode, resp.Header, "", trafficID, latencyMs, readErr
 	}
 	return resp.StatusCode, resp.Header, string(raw), trafficID, latencyMs, nil
+}
+
+func (tb *ToolBox) execWebSearch(ctx context.Context, rawArgs string) (string, error) {
+	if tb.webSearcher == nil {
+		return mustJSON(map[string]any{
+			"configured": false,
+			"results":    []SearchResult{},
+			"message":    "联网检索未启用，请在「系统设置」中开启 Web Search。",
+		}), nil
+	}
+	var args struct {
+		Query      string `json:"query"`
+		MaxResults int    `json:"max_results"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return "", fmt.Errorf("invalid web_search args: %w", err)
+	}
+	query := strings.TrimSpace(args.Query)
+	if query == "" {
+		return "", errors.New("query is required")
+	}
+	results, err := tb.webSearcher.Search(ctx, query, args.MaxResults)
+	if err != nil {
+		return mustJSON(map[string]any{
+			"configured": true,
+			"provider":   tb.webSearcher.Config().Provider,
+			"query":      query,
+			"results":    []SearchResult{},
+			"error":      err.Error(),
+		}), nil
+	}
+	return mustJSON(map[string]any{
+		"configured": true,
+		"provider":   tb.webSearcher.Config().Provider,
+		"query":      query,
+		"results":    results,
+	}), nil
 }
 
 func (tb *ToolBox) execMailAllocate(ctx context.Context, rawArgs string) (string, error) {

@@ -9,9 +9,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/smileboywtu/gatepilot/internal/netproxy"
 )
 
 const (
@@ -204,6 +207,127 @@ func NewLLMClient(cfg LLMConfig, hc *http.Client) (LLMClient, error) {
 	default:
 		return nil, fmt.Errorf("unsupported llm provider: %s (expected openai or anthropic)", norm.Provider)
 	}
+}
+
+// NewLLMClientWithProxy constructs an LLMClient routed through proxyURL (respecting noProxy).
+func NewLLMClientWithProxy(cfg LLMConfig, proxyURL, noProxy string) (LLMClient, error) {
+	tr, err := netproxy.NewHTTPTransport(proxyURL, noProxy)
+	if err != nil {
+		return nil, fmt.Errorf("configure llm proxy: %w", err)
+	}
+	return NewLLMClient(cfg, &http.Client{
+		Transport: tr,
+		Timeout:   DefaultLLMTimeout,
+	})
+}
+
+// ModelInfo describes a model returned by a provider's /models endpoint.
+type ModelInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListProviderModels queries the provider's model listing API using optional GlobalProxyURL and NoProxy.
+func ListProviderModels(ctx context.Context, cfg LLMConfig, proxyURL, noProxy string) ([]ModelInfo, error) {
+	norm := cfg.Normalize()
+	if norm.APIKey == "" {
+		return nil, ErrLLMNotConfigured
+	}
+	tr, err := netproxy.NewHTTPTransport(proxyURL, noProxy)
+	if err != nil {
+		return nil, fmt.Errorf("configure llm proxy: %w", err)
+	}
+	hc := &http.Client{
+		Transport: tr,
+		Timeout:   DefaultLLMTimeout,
+	}
+
+	var endpoint string
+	switch norm.Provider {
+	case ProviderAnthropic:
+		base := strings.TrimRight(norm.BaseURL, "/")
+		if strings.HasSuffix(base, "/v1") {
+			endpoint = base + "/models"
+		} else {
+			endpoint = base + "/v1/models"
+		}
+	case ProviderOpenAI:
+		endpoint = strings.TrimRight(norm.BaseURL, "/") + "/models"
+	default:
+		return nil, fmt.Errorf("unsupported llm provider: %s (expected openai or anthropic)", norm.Provider)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create models request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if norm.Provider == ProviderAnthropic {
+		req.Header.Set("x-api-key", norm.APIKey)
+		req.Header.Set("anthropic-version", DefaultAnthropicVersion)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+norm.APIKey)
+	}
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s models request failed: %w", norm.Provider, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return nil, fmt.Errorf("read %s models response: %w", norm.Provider, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%s models status %d: %s", norm.Provider, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	models := make([]ModelInfo, 0)
+	if norm.Provider == ProviderAnthropic {
+		var parsed struct {
+			Data []struct {
+				ID          string `json:"id"`
+				DisplayName string `json:"display_name"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return nil, fmt.Errorf("decode anthropic models response: %w", err)
+		}
+		for _, item := range parsed.Data {
+			id := strings.TrimSpace(item.ID)
+			if id == "" {
+				continue
+			}
+			name := strings.TrimSpace(item.DisplayName)
+			if name == "" {
+				name = id
+			}
+			models = append(models, ModelInfo{ID: id, Name: name})
+		}
+	} else {
+		var parsed struct {
+			Data []struct {
+				ID      string `json:"id"`
+				OwnedBy string `json:"owned_by"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return nil, fmt.Errorf("decode openai models response: %w", err)
+		}
+		for _, item := range parsed.Data {
+			id := strings.TrimSpace(item.ID)
+			if id == "" {
+				continue
+			}
+			models = append(models, ModelInfo{ID: id, Name: id})
+		}
+	}
+
+	sort.Slice(models, func(i, j int) bool {
+		return models[i].ID < models[j].ID
+	})
+	return models, nil
 }
 
 // --- OpenAI-compatible client ---

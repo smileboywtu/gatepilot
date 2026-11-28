@@ -173,10 +173,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/llm/profiles/{id}/test", s.handleTestLLMProfile)
 	s.mux.HandleFunc("PUT /api/v1/llm/routing", s.handleUpdateLLMRouting)
 	s.mux.HandleFunc("GET /api/v1/llm/usage", s.handleGetLLMUsage)
+	s.mux.HandleFunc("POST /api/v1/llm/models", s.handleListLLMModels)
 
 	// System Settings & Global Broadcast Board
 	s.mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/v1/settings", s.handleUpdateSettings)
+	s.mux.HandleFunc("POST /api/v1/settings/test-proxy", s.handleTestProxy)
+	s.mux.HandleFunc("POST /api/v1/settings/test-search", s.handleTestSearch)
 	s.mux.HandleFunc("GET /api/v1/broadcasts", s.handleListBroadcasts)
 
 	// Agent, Tool & Skill Management

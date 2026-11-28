@@ -20,6 +20,7 @@ import (
 	"github.com/smileboywtu/gatepilot/internal/graph"
 	"github.com/smileboywtu/gatepilot/internal/guardrails"
 	"github.com/smileboywtu/gatepilot/internal/mail"
+	"github.com/smileboywtu/gatepilot/internal/netproxy"
 	"github.com/smileboywtu/gatepilot/internal/recorder"
 )
 
@@ -97,6 +98,9 @@ func NewManager(cfg ManagerConfig) *Manager {
 	if cfg.Settings != nil {
 		settings = cfg.Settings.Normalize()
 	}
+	if settings.GlobalProxyURL != "" {
+		_ = pool.SetProxy(settings.GlobalProxyURL, settings.NoProxy)
+	}
 	return &Manager{
 		llmPool:          pool,
 		llmOverride:      cfg.LLMClient,
@@ -154,12 +158,18 @@ func (m *Manager) GetSettings() SystemSettings {
 	return m.settings
 }
 
-// SetSettings updates and normalizes SystemSettings.
+// SetSettings updates and normalizes SystemSettings, preserving existing WebSearch.APIKey when omitted
+// and propagating GlobalProxyURL + NoProxy to LLMPool.
 func (m *Manager) SetSettings(in SystemSettings) SystemSettings {
-	norm := in.Normalize()
 	m.mu.Lock()
+	if strings.TrimSpace(in.WebSearch.APIKey) == "" && m.settings.WebSearch.APIKey != "" {
+		in.WebSearch.APIKey = m.settings.WebSearch.APIKey
+	}
+	norm := in.Normalize()
 	m.settings = norm
 	m.mu.Unlock()
+
+	_ = m.llmPool.SetProxy(norm.GlobalProxyURL, norm.NoProxy)
 	return norm
 }
 
@@ -261,7 +271,8 @@ func (m *Manager) resolveLLMClient() (agent.LLMClient, error) {
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, agent.ErrLLMNotConfigured
 	}
-	return agent.NewLLMClient(cfg, nil)
+	settings := m.GetSettings()
+	return agent.NewLLMClientWithProxy(cfg, settings.GlobalProxyURL, settings.NoProxy)
 }
 
 // CreateTask initializes a new autonomous exploration task from templates and a target URL.
@@ -785,6 +796,20 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	baseTransport := r.manager.baseTransport
 	r.manager.mu.RUnlock()
 
+	if baseTransport == nil {
+		if tr, trErr := netproxy.NewHTTPTransport(settings.RequestProxyURL, settings.NoProxy); trErr == nil {
+			baseTransport = tr
+		}
+	}
+
+	var webSearcher *agent.WebSearcher
+	if settings.WebSearch.Enabled {
+		searchFallback := netproxy.ResolveProxy(settings.SearchProxyURL, settings.GlobalProxyURL)
+		if ws, wsErr := agent.NewWebSearcher(settings.WebSearch, searchFallback, settings.NoProxy); wsErr == nil {
+			webSearcher = ws
+		}
+	}
+
 	var workerAllowedTools []string
 	if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok && len(wa.EnabledTools) > 0 {
 		workerAllowedTools = wa.EnabledTools
@@ -799,6 +824,7 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 			RunID:     r.task.ID,
 		},
 		MailChannel:  mailCh,
+		WebSearch:    webSearcher,
 		Sink:         r,
 		ToolRegistry: r.manager.tools,
 		AllowedTools: workerAllowedTools,
@@ -2269,6 +2295,13 @@ func (r *TaskRunner) retestFinding(ctx context.Context, findingID string) (Retes
 	r.manager.mu.RLock()
 	baseTransport := r.manager.baseTransport
 	r.manager.mu.RUnlock()
+
+	if baseTransport == nil {
+		settings := r.manager.GetSettings()
+		if tr, trErr := netproxy.NewHTTPTransport(settings.RequestProxyURL, settings.NoProxy); trErr == nil {
+			baseTransport = tr
+		}
+	}
 
 	retestToolBox := agent.NewToolBox(agent.ToolBoxConfig{
 		Guard:         retestGuard,
