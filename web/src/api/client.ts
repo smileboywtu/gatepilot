@@ -2,14 +2,21 @@ import { FALLBACK_PRESETS, FALLBACK_TEMPLATES } from './fallbackData'
 import type {
   ActivityEvent,
   AgentProfile,
+  ApprovalDecision,
+  ApprovalRecord,
   AssetGraphResponse,
   BroadcastItem,
+  ChatMessage,
+  ConstraintItem,
+  ConstraintType,
   CreateTaskInput,
   FetchLLMModelsInput,
   Finding,
+  GoalItem,
   HealthStatus,
   ImportAssetInput,
   ImportAssetResult,
+  InterceptMode,
   LLMConfig,
   LLMModelOption,
   LLMProfile,
@@ -27,8 +34,10 @@ import type {
   SkillItem,
   SystemSettings,
   Task,
+  TaskApprovalsResponse,
   TaskAskResponse,
   TaskDetail,
+  TaskGoalsResponse,
   TaskGraphResponse,
   TaskQAItem,
   TemplatesResponse,
@@ -161,6 +170,11 @@ const KNOWN_SSE_EVENT_NAMES = [
   'task_status',
   'broadcast',
   'activity',
+  'approval_required',
+  'approval_decided',
+  'goal_updated',
+  'constraint_updated',
+  'mainagent_chat',
 ]
 
 export function subscribeTaskEvents(taskId: string, handlers: TaskEventStreamHandlers): () => void {
@@ -570,4 +584,150 @@ export async function testMCPServer(id: string): Promise<MCPTestResult> {
     method: 'POST',
     body: JSON.stringify({}),
   })
+}
+
+// Two-Tier Goals & Constraints CRUD
+export async function getTaskGoals(taskId: string): Promise<TaskGoalsResponse> {
+  const data = await requestJson<Partial<TaskGoalsResponse>>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/goals`,
+  )
+  return {
+    goals: data.goals ?? [],
+    constraints: data.constraints ?? [],
+  }
+}
+
+export async function createTaskGoal(
+  taskId: string,
+  payload: { text: string; is_primary?: boolean; category?: string },
+): Promise<GoalItem> {
+  const data = await requestJson<GoalItem | { goal?: GoalItem }>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/goals`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+  if ('goal' in data && data.goal) return data.goal
+  return data as GoalItem
+}
+
+export async function updateTaskGoal(
+  taskId: string,
+  goalId: string,
+  payload: { text?: string; status?: string },
+): Promise<GoalItem> {
+  const data = await requestJson<GoalItem | { goal?: GoalItem }>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/goals/${encodeURIComponent(goalId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+  )
+  if ('goal' in data && data.goal) return data.goal
+  return data as GoalItem
+}
+
+export async function deleteTaskGoal(taskId: string, goalId: string): Promise<void> {
+  await requestJson<unknown>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/goals/${encodeURIComponent(goalId)}`,
+    {
+      method: 'DELETE',
+    },
+  )
+}
+
+export async function createTaskConstraint(
+  taskId: string,
+  payload: { type: ConstraintType; description: string },
+): Promise<ConstraintItem> {
+  const data = await requestJson<ConstraintItem | { constraint?: ConstraintItem }>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/constraints`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+  if ('constraint' in data && data.constraint) return data.constraint
+  return data as ConstraintItem
+}
+
+export async function deleteTaskConstraint(taskId: string, constraintId: string): Promise<void> {
+  await requestJson<unknown>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/constraints/${encodeURIComponent(constraintId)}`,
+    {
+      method: 'DELETE',
+    },
+  )
+}
+
+// MainAgent Command Chat (Human-in-the-Loop Commander)
+export async function listTaskChat(taskId: string): Promise<ChatMessage[]> {
+  const data = await requestJson<{ messages?: ChatMessage[] } | ChatMessage[]>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/chat`,
+  )
+  if (Array.isArray(data)) return data
+  return data.messages ?? []
+}
+
+export async function sendMainAgentChat(taskId: string, message: string): Promise<ChatMessage> {
+  const data = await requestJson<ChatMessage | { message?: ChatMessage }>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/chat`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    },
+  )
+  if ('message' in data && data.message && typeof data.message === 'object') {
+    return data.message
+  }
+  return data as ChatMessage
+}
+
+// High-Risk Intercept Approval Gate & Agent Custody
+export async function listTaskApprovals(taskId: string): Promise<TaskApprovalsResponse> {
+  const data = await requestJson<Partial<TaskApprovalsResponse>>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/approvals`,
+  )
+  return {
+    approvals: data.approvals ?? [],
+    intercept_mode: (data.intercept_mode as InterceptMode) || 'off',
+  }
+}
+
+export async function updateTaskInterceptMode(
+  taskId: string,
+  interceptMode: InterceptMode,
+): Promise<{ intercept_mode: InterceptMode }> {
+  return requestJson<{ intercept_mode: InterceptMode }>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/intercept`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ intercept_mode: interceptMode }),
+    },
+  )
+}
+
+export async function decideApproval(
+  approvalId: string,
+  decision: ApprovalDecision,
+  note?: string,
+): Promise<ApprovalRecord> {
+  const data = await requestJson<ApprovalRecord | { approval?: ApprovalRecord }>(
+    `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
+    {
+      method: 'POST',
+      body: JSON.stringify(note ? { decision, note } : { decision }),
+    },
+  )
+  if ('approval' in data && data.approval) return data.approval
+  return data as ApprovalRecord
+}
+
+export async function listGlobalApprovals(): Promise<ApprovalRecord[]> {
+  const data = await requestJson<{ approvals?: ApprovalRecord[] } | ApprovalRecord[]>(
+    '/api/v1/approvals',
+  )
+  if (Array.isArray(data)) return data
+  return data.approvals ?? []
 }

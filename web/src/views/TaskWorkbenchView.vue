@@ -13,14 +13,12 @@ import {
   ListTodo,
   Loader2,
   MessageCircleQuestion,
-  MessageSquarePlus,
   Network,
   Pause,
   Play,
   Radio,
   RefreshCw,
   RotateCcw,
-  Send,
   ShieldAlert,
   Sparkles,
   Square,
@@ -35,24 +33,31 @@ import Table from '@/components/ui/Table.vue'
 import TaskExplorationGraph from '@/components/TaskExplorationGraph.vue'
 import TrafficReplayDrawer from '@/components/TrafficReplayDrawer.vue'
 import TaskSideQuestionDrawer from '@/components/TaskSideQuestionDrawer.vue'
+import TaskGoalsConstraintsPanel from '@/components/TaskGoalsConstraintsPanel.vue'
+import TaskApprovalsPanel from '@/components/TaskApprovalsPanel.vue'
+import TaskMainAgentChat from '@/components/TaskMainAgentChat.vue'
 import {
   getTask,
   getTaskFindings,
+  getTaskGoals,
   getTaskGraph,
   getTaskReport,
+  listTaskApprovals,
+  listTaskChat,
   listTraffic,
   pauseTask,
   resumeTask,
   retestFinding,
-  sendTaskHint,
   startTask,
   stopTask,
   subscribeTaskEvents,
+  updateTaskInterceptMode,
 } from '@/api/client'
 import {
   BROADCAST_CATEGORY_META,
   BROADCAST_LEVEL_META,
   EVENT_TYPE_META,
+  INTERCEPT_MODE_META,
   RETEST_STATUS_META,
   SEVERITY_META,
   TASK_STATUS_META,
@@ -62,10 +67,15 @@ import {
 import { downloadTextFile, formatTime } from '@/lib/utils'
 import type {
   ActivityEvent,
+  ApprovalRecord,
   BroadcastItem,
   BroadcastLevel,
+  ChatMessage,
+  ConstraintItem,
   Finding,
+  GoalItem,
   Intent,
+  InterceptMode,
   Task,
   TaskGraphResponse,
   TestTemplate,
@@ -84,12 +94,14 @@ const emit = defineEmits<{
 
 type WorkbenchTab =
   | 'broadcast'
+  | 'goals'
+  | 'approvals'
   | 'execution'
   | 'todos'
   | 'graph'
   | 'findings'
   | 'traffic'
-  | 'intervene'
+  | 'mainagent'
 
 const activeTab = ref<WorkbenchTab>('broadcast')
 const loading = ref(false)
@@ -106,6 +118,14 @@ const graphData = ref<TaskGraphResponse>({ nodes: [], edges: [], anchors: [] })
 const findings = ref<Finding[]>([])
 const trafficRecords = ref<TrafficRecord[]>([])
 
+// 两层目标与红线约束、高危拦截审批、MainAgent 主控对话
+const goals = ref<GoalItem[]>([])
+const constraints = ref<ConstraintItem[]>([])
+const approvals = ref<ApprovalRecord[]>([])
+const interceptMode = ref<InterceptMode>('off')
+const updatingIntercept = ref(false)
+const chatMessages = ref<ChatMessage[]>([])
+
 const sseConnected = ref(false)
 const workerFilter = ref('all')
 const typeFilter = ref('all')
@@ -113,8 +133,6 @@ const toolFilter = ref('all')
 const broadcastLevelFilter = ref<'all' | BroadcastLevel>('all')
 
 const retestingId = ref<string | null>(null)
-const hintText = ref('')
-const sendingHint = ref(false)
 
 const selectedTraffic = ref<TrafficRecord | null>(null)
 const drawerOpen = ref(false)
@@ -124,12 +142,9 @@ const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeSSE: (() => void) | null = null
 
-const quickHints = [
-  '重点排查 H5 活动注册页的发码频率限制与图形验证码校验',
-  '尝试使用 X-Forwarded-For 与 X-Real-IP 轮换测试单 IP 限流是否可绕过',
-  '检测到有邮箱注册入口，请重点验证邮箱二次校验闭环和 +alias 别名绕过',
-  '跳过登录接口，聚焦注册与发送验证码接口',
-]
+const pendingApprovalsCount = computed(
+  () => approvals.value.filter((a) => a.status === 'pending').length,
+)
 
 const todoProgress = computed(() => {
   const total = todos.value.length
@@ -143,6 +158,13 @@ const todoProgress = computed(() => {
 
 const tabs = computed<TabItem[]>(() => [
   { id: 'broadcast', label: '播报板', badge: broadcasts.value.length },
+  { id: 'goals', label: '目标与约束', badge: goals.value.length + constraints.value.length },
+  {
+    id: 'approvals',
+    label: '拦截审批',
+    badge: pendingApprovalsCount.value > 0 ? pendingApprovalsCount.value : approvals.value.length,
+    badgeAlert: pendingApprovalsCount.value > 0,
+  },
   { id: 'execution', label: '执行过程', badge: activities.value.length },
   {
     id: 'todos',
@@ -153,9 +175,9 @@ const tabs = computed<TabItem[]>(() => [
   { id: 'findings', label: '发现与复测', badge: findings.value.length },
   { id: 'traffic', label: '流量录制', badge: trafficRecords.value.length },
   {
-    id: 'intervene',
-    label: '人工介入',
-    badge: activities.value.filter((a) => a.type === 'human_hint').length,
+    id: 'mainagent',
+    label: '主控指挥（MainAgent）',
+    badge: chatMessages.value.length,
   },
 ])
 
@@ -236,10 +258,6 @@ const filteredActivities = computed(() =>
   }),
 )
 
-const hintHistory = computed(() =>
-  activities.value.filter((act) => act.type === 'human_hint' || act.type === 'planner_think'),
-)
-
 function parseBroadcastFromEvent(event: ActivityEvent): BroadcastItem | null {
   if (event.type !== 'broadcast') return null
   const meta = event.metadata || {}
@@ -259,15 +277,71 @@ function parseBroadcastFromEvent(event: ActivityEvent): BroadcastItem | null {
   }
 }
 
+async function refreshGoalsAndConstraints() {
+  try {
+    const res = await getTaskGoals(props.taskId)
+    goals.value = res.goals
+    constraints.value = res.constraints
+  } catch {
+    // 忽略局部刷新失败
+  }
+}
+
+async function refreshApprovals() {
+  try {
+    const res = await listTaskApprovals(props.taskId)
+    approvals.value = res.approvals
+    if (res.intercept_mode) {
+      interceptMode.value = res.intercept_mode
+    }
+  } catch {
+    // 忽略局部刷新失败
+  }
+}
+
+async function refreshChat() {
+  try {
+    chatMessages.value = await listTaskChat(props.taskId)
+  } catch {
+    // 忽略局部刷新失败
+  }
+}
+
+async function handleMainAgentUpdated() {
+  await Promise.all([refreshChat(), refreshGoalsAndConstraints(), refreshTaskSummary()])
+}
+
+async function handleChangeInterceptMode(mode: InterceptMode) {
+  if (updatingIntercept.value || interceptMode.value === mode) return
+  updatingIntercept.value = true
+  errorMsg.value = ''
+  feedbackMsg.value = ''
+  try {
+    const res = await updateTaskInterceptMode(props.taskId, mode)
+    interceptMode.value = res.intercept_mode || mode
+    if (task.value) {
+      task.value = { ...task.value, intercept_mode: interceptMode.value }
+    }
+    feedbackMsg.value = `已切换高危动作拦截模式为「${INTERCEPT_MODE_META[interceptMode.value]?.label ?? interceptMode.value}」`
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '切换高危拦截模式失败'
+  } finally {
+    updatingIntercept.value = false
+  }
+}
+
 async function loadAll() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const [detail, graph, findingList, traffic] = await Promise.all([
+    const [detail, graph, findingList, traffic, goalsRes, approvalsRes, chatList] = await Promise.all([
       getTask(props.taskId),
       getTaskGraph(props.taskId).catch(() => ({ nodes: [], edges: [], anchors: [] })),
       getTaskFindings(props.taskId).catch(() => []),
       listTraffic(props.taskId).catch(() => []),
+      getTaskGoals(props.taskId).catch(() => ({ goals: [], constraints: [] })),
+      listTaskApprovals(props.taskId).catch(() => ({ approvals: [], intercept_mode: 'off' as InterceptMode })),
+      listTaskChat(props.taskId).catch(() => []),
     ])
     task.value = detail.task
     todos.value = detail.todos || []
@@ -279,6 +353,11 @@ async function loadAll() {
     graphData.value = graph
     findings.value = findingList.length ? findingList : detail.findings || []
     trafficRecords.value = traffic
+    goals.value = goalsRes.goals
+    constraints.value = goalsRes.constraints
+    approvals.value = approvalsRes.approvals
+    interceptMode.value = (detail.task?.intercept_mode || approvalsRes.intercept_mode || 'off') as InterceptMode
+    chatMessages.value = chatList
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '加载任务详情失败'
   } finally {
@@ -347,6 +426,15 @@ function connectSSE() {
       ) {
         refreshGraphAndFindings()
       }
+      if (event.type === 'approval_required' || event.type === 'approval_decided') {
+        refreshApprovals()
+      }
+      if (event.type === 'goal_updated' || event.type === 'constraint_updated') {
+        refreshGoalsAndConstraints()
+      }
+      if (event.type === 'mainagent_chat') {
+        refreshChat()
+      }
     },
   })
 }
@@ -393,24 +481,6 @@ async function handleRetest(finding: Finding) {
     errorMsg.value = err instanceof Error ? err.message : '发起复测失败'
   } finally {
     retestingId.value = null
-  }
-}
-
-async function handleSendHint() {
-  const content = hintText.value.trim()
-  if (!content) return
-  sendingHint.value = true
-  errorMsg.value = ''
-  feedbackMsg.value = ''
-  try {
-    await sendTaskHint(props.taskId, content)
-    hintText.value = ''
-    feedbackMsg.value = '人工提示已注入 Planner，将在下一轮探索中优先采纳'
-    await loadAll()
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '发送人工提示失败'
-  } finally {
-    sendingHint.value = false
   }
 }
 
@@ -508,11 +578,37 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <!-- 右侧：紧凑状态胶囊 + 控制与导出按钮 -->
+      <!-- 右侧：紧凑状态胶囊 + 待审批提醒 + 拦截模式快切 + 控制与导出按钮 -->
       <div class="flex shrink-0 items-center gap-1.5">
+        <!-- 待审批脉冲提醒徽章 -->
+        <button
+          v-if="pendingApprovalsCount > 0"
+          type="button"
+          class="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-red-500/60 bg-red-500/20 px-2.5 py-1 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-500/30 cursor-pointer"
+          title="存在待人工审批的高危动作，点击立即前往「拦截审批」"
+          @click="activeTab = 'approvals'"
+        >
+          <span class="h-1.5 w-1.5 rounded-full bg-red-400" />
+          <span>{{ pendingApprovalsCount }} 待审批</span>
+        </button>
+
+        <!-- 高危拦截模式快速切换下拉 -->
+        <select
+          v-if="task"
+          :value="interceptMode"
+          :disabled="updatingIntercept"
+          title="快速切换高危动作拦截模式"
+          class="h-7 rounded-lg border border-[#1E293B] bg-[#020617]/90 px-2 text-[11px] font-medium text-slate-200 focus:border-amber-500/60 focus:outline-none cursor-pointer"
+          @change="handleChangeInterceptMode(($event.target as HTMLSelectElement).value as InterceptMode)"
+        >
+          <option value="off">拦截：关闭</option>
+          <option value="manual">拦截：人工审批</option>
+          <option value="custody">拦截：Agent托管</option>
+        </select>
+
         <div
           v-if="task"
-          class="hidden items-center gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2.5 py-1 font-mono-code text-[11px] text-slate-300 md:inline-flex"
+          class="hidden items-center gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2.5 py-1 font-mono-code text-[11px] text-slate-300 xl:inline-flex"
         >
           <span class="text-cyan-300" title="Worker 并发数">{{ task.worker_concurrency ?? 3 }}W</span>
           <span class="text-slate-600">·</span>
@@ -602,7 +698,7 @@ onBeforeUnmount(() => {
       {{ feedbackMsg }}
     </div>
 
-    <!-- 7 个清晰页签导航 -->
+    <!-- 9 个清晰页签导航 -->
     <div class="overflow-x-auto">
       <Tabs
         :model-value="activeTab"
@@ -805,7 +901,32 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 页签 2：执行过程（底层 Planner 思考与 Worker 工具明细流） -->
+    <!-- 页签 2：目标与约束（两层红队目标 + 操作红线约束） -->
+    <div v-if="activeTab === 'goals'">
+      <TaskGoalsConstraintsPanel
+        :task-id="props.taskId"
+        :primary-objective-fallback="task?.primary_objective"
+        :goals="goals"
+        :constraints="constraints"
+        @refresh="refreshGoalsAndConstraints"
+        @feedback="(msg) => { errorMsg = ''; feedbackMsg = msg }"
+        @error="(msg) => { feedbackMsg = ''; errorMsg = msg }"
+      />
+    </div>
+
+    <!-- 页签 3：拦截审批（高危工具调用人工审批与 Agent 高危托管审计） -->
+    <div v-if="activeTab === 'approvals'">
+      <TaskApprovalsPanel
+        :approvals="approvals"
+        :intercept-mode="interceptMode"
+        @refresh="refreshApprovals"
+        @change-mode="handleChangeInterceptMode"
+        @feedback="(msg) => { errorMsg = ''; feedbackMsg = msg }"
+        @error="(msg) => { feedbackMsg = ''; errorMsg = msg }"
+      />
+    </div>
+
+    <!-- 页签 4：执行过程（底层 Planner 思考与 Worker 工具明细流） -->
     <Card v-if="activeTab === 'execution'" class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] pb-3">
         <div class="flex flex-wrap items-center gap-1.5">
@@ -1115,79 +1236,16 @@ onBeforeUnmount(() => {
       </Table>
     </div>
 
-    <!-- 页签 7：人工介入（人在环路） -->
-    <Card v-if="activeTab === 'intervene'" class="space-y-4">
-      <div class="flex items-center gap-2 border-b border-[#1E293B] pb-3">
-        <MessageSquarePlus class="h-4 w-4 text-amber-400" />
-        <div>
-          <h2 class="text-sm font-semibold text-slate-100">人在环路 · 实时人工介入</h2>
-          <p class="text-[11px] text-slate-400">
-            任务运行中可随时发送新线索、测试账号或策略调整指令，系统将立即注入 Planner 下一轮规划。
-          </p>
-        </div>
-      </div>
-
-      <!-- 历史介入与响应流 -->
-      <div class="max-h-80 space-y-2.5 overflow-y-auto rounded-xl border border-[#1E293B] bg-[#020617]/80 p-4">
-        <div v-if="!hintHistory.length" class="py-8 text-center text-xs text-slate-500">
-          暂无人工提示记录。您可以在下方输入提示，随时引导 AI 调整探索方向。
-        </div>
-        <div
-          v-for="item in hintHistory"
-          :key="item.id"
-          class="rounded-xl border p-3 text-xs"
-          :class="
-            item.type === 'human_hint'
-              ? 'border-amber-500/40 bg-amber-500/10 text-amber-100'
-              : 'border-[#1E293B] bg-[#0F172A]/80 text-slate-300'
-          "
-        >
-          <div class="mb-1 flex items-center justify-between gap-2">
-            <Badge :variant="item.type === 'human_hint' ? 'amber' : 'cyan'">
-              {{ item.type === 'human_hint' ? '人工提示' : 'Planner 响应' }}
-            </Badge>
-            <span class="font-mono-code text-[10px] text-slate-400">{{ formatTime(item.created_at) }}</span>
-          </div>
-          <div class="font-medium">{{ item.title }}</div>
-          <p v-if="item.summary || item.detail" class="mt-1 whitespace-pre-wrap text-slate-300">
-            {{ item.summary || item.detail }}
-          </p>
-        </div>
-      </div>
-
-      <!-- 快捷提示 -->
-      <div class="flex flex-wrap gap-1.5">
-        <button
-          v-for="sample in quickHints"
-          :key="sample"
-          type="button"
-          class="rounded-md border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-[11px] text-slate-400 transition-colors hover:border-amber-500/40 hover:text-amber-300 cursor-pointer"
-          @click="hintText = sample"
-        >
-          + {{ sample }}
-        </button>
-      </div>
-
-      <!-- 输入框 -->
-      <div class="flex flex-col gap-2.5 sm:flex-row">
-        <textarea
-          v-model="hintText"
-          rows="2"
-          placeholder="输入给 AI Planner 的新线索或探索指导（如：新增 H5 入口地址、邀请码、重点关注的绕过点）..."
-          class="flex-1 rounded-xl border border-[#1E293B] bg-[#020617] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
-          @keydown.ctrl.enter="handleSendHint"
-        />
-        <Button
-          variant="primary"
-          class="sm:self-end"
-          :disabled="sendingHint || !hintText.trim()"
-          @click="handleSendHint"
-        >
-          <Send class="h-4 w-4" />
-          <span>{{ sendingHint ? '正在注入...' : '发送提示' }}</span>
-        </Button>
-      </div>
-    </Card>
+    <!-- 页签 9：主控指挥（MainAgent 人在环路实时指挥台） -->
+    <div v-if="activeTab === 'mainagent'">
+      <TaskMainAgentChat
+        :task-id="props.taskId"
+        :messages="chatMessages"
+        @updated="handleMainAgentUpdated"
+        @feedback="(msg) => { errorMsg = ''; feedbackMsg = msg }"
+        @error="(msg) => { feedbackMsg = ''; errorMsg = msg }"
+      />
+    </div>
 
     <TrafficReplayDrawer
       :open="drawerOpen"

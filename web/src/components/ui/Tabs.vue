@@ -5,6 +5,7 @@ export interface TabItem {
   id: string
   label: string
   badge?: string | number
+  badgeAlert?: boolean
 }
 
 const props = withDefaults(
@@ -49,7 +50,12 @@ const emit = defineEmits<{
       <span>{{ item.label }}</span>
       <span
         v-if="item.badge !== undefined"
-        class="rounded bg-[#0F172A] px-1.5 py-0.5 font-mono-code text-[10px] text-slate-300"
+        class="rounded px-1.5 py-0.5 font-mono-code text-[10px]"
+        :class="
+          item.badgeAlert
+            ? 'animate-pulse bg-red-500/25 font-semibold text-red-200 ring-1 ring-red-500/50'
+            : 'bg-[#0F172A] text-slate-300'
+        "
       >
         {{ item.badge }}
       </span>

@@ -1,7 +1,9 @@
 import type {
   ActivityEventType,
+  ApprovalStatus,
   BroadcastCategory,
   BroadcastLevel,
+  InterceptMode,
   ReasoningEffort,
   RetestStatus,
   Severity,
@@ -11,6 +13,9 @@ import type {
   TestTemplate,
   TodoStatus,
 } from './types'
+
+export const DEFAULT_PRIMARY_OBJECTIVE =
+  '在授权范围与安全预算内，寻找至少一条可复现的注册防线突破路径并定位全站最薄弱入口（木桶短板）'
 
 export const FALLBACK_TEMPLATES: TestTemplate[] = [
   {
@@ -169,7 +174,44 @@ export const BROADCAST_CATEGORY_META: Record<BroadcastCategory, string> = {
   finding: '短板确认',
   llm_failover: 'LLM 故障转移',
   wrapup: '优雅收尾',
-  human: '人工介入',
+  human: '主控指挥',
+  approval: '高危拦截',
+  intercept: '高危拦截',
+}
+
+export const INTERCEPT_MODE_META: Record<
+  InterceptMode,
+  { label: string; shortLabel: string; description: string; badge: 'slate' | 'amber' | 'purple' }
+> = {
+  off: {
+    label: '关闭（全自动）',
+    shortLabel: '关闭',
+    description: '关闭高危拦截，全自动执行 — 适合本地靶场与快速回归',
+    badge: 'slate',
+  },
+  manual: {
+    label: '人工审批放行',
+    shortLabel: '人工审批',
+    description: '命中高危规则时挂起 Worker，等待人工确认单次放行/放行同类/拒绝',
+    badge: 'amber',
+  },
+  custody: {
+    label: 'Agent 高危托管',
+    shortLabel: 'Agent托管',
+    description: '由风控审查 Agent 结合红线约束自动研判放行或拦截，存疑自动升级人工',
+    badge: 'purple',
+  },
+}
+
+export const APPROVAL_STATUS_META: Record<
+  ApprovalStatus,
+  { label: string; badge: 'coral' | 'emerald' | 'amber' | 'purple' | 'slate' }
+> = {
+  pending: { label: '待审批', badge: 'coral' },
+  approved: { label: '人工放行', badge: 'emerald' },
+  rejected: { label: '人工拒绝', badge: 'amber' },
+  auto_approved: { label: '托管放行', badge: 'purple' },
+  auto_rejected: { label: '托管拦截', badge: 'coral' },
 }
 
 export const SEVERITY_META: Record<
@@ -220,6 +262,11 @@ export const EVENT_TYPE_META: Record<
   human_hint: { label: '人工介入', badge: 'amber' },
   task_status: { label: '状态变更', badge: 'slate' },
   broadcast: { label: '战况播报', badge: 'cyan' },
+  approval_required: { label: '高危拦截待审', badge: 'coral' },
+  approval_decided: { label: '高危审批完成', badge: 'emerald' },
+  goal_updated: { label: '目标变更', badge: 'cyan' },
+  constraint_updated: { label: '约束变更', badge: 'amber' },
+  mainagent_chat: { label: '主控指挥', badge: 'amber' },
 }
 
 export function getTemplateName(templateId: string, templates: TestTemplate[] = FALLBACK_TEMPLATES): string {

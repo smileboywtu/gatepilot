@@ -31,10 +31,19 @@ const editMaxTurns = ref(12)
 const editEnabledTools = ref<string[]>([])
 const editEnabled = ref(true)
 
-const ROLE_META: Record<string, { label: string; badge: 'purple' | 'cyan' | 'emerald' | 'slate' }> = {
+const ROLE_META: Record<
+  string,
+  { label: string; badge: 'purple' | 'cyan' | 'emerald' | 'amber' | 'coral' | 'slate' }
+> = {
+  mainagent: { label: '主控指挥 (MainAgent)', badge: 'amber' },
+  goals: { label: '目标拆解 (Goals)', badge: 'coral' },
   planner: { label: '主控规划 (Planner)', badge: 'purple' },
   worker: { label: '并发执行 (Worker)', badge: 'cyan' },
   retester: { label: '复测专家 (Retester)', badge: 'emerald' },
+}
+
+function getRoleMeta(agent: AgentProfile) {
+  return ROLE_META[agent.role] ?? ROLE_META[agent.id] ?? { label: agent.role || agent.id, badge: 'slate' as const }
 }
 
 const enabledProfiles = computed(() => llmProfiles.value.filter((p) => p.enabled))
@@ -125,7 +134,7 @@ onMounted(() => {
       <div>
         <h1 class="text-xl font-semibold text-slate-100">Agent 角色管理</h1>
         <p class="mt-0.5 text-xs text-slate-400">
-          自定义 Planner（规划者）、Worker（执行者）与 Retester（复测专家）的系统提示词、专属模型、最大轮数与工具权限
+          统一管理 MainAgent（主控指挥）、Goals（目标与约束拆解）、Planner（规划者）、Worker（执行者）与 Retester（复测专家）的系统提示词、专属模型、最大轮数与工具权限
         </p>
       </div>
       <Button variant="outline" size="sm" :disabled="loading" @click="loadAll">
@@ -165,8 +174,8 @@ onMounted(() => {
                 <h2 class="text-sm font-semibold text-slate-100">{{ agent.name }}</h2>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
-                <Badge :variant="ROLE_META[agent.role]?.badge ?? 'slate'" class="text-[10px]">
-                  {{ ROLE_META[agent.role]?.label ?? agent.role }}
+                <Badge :variant="getRoleMeta(agent).badge" class="text-[10px]">
+                  {{ getRoleMeta(agent).label }}
                 </Badge>
                 <Badge :variant="agent.enabled ? 'emerald' : 'slate'" class="text-[10px]">
                   {{ agent.enabled ? '已启用' : '已停用' }}

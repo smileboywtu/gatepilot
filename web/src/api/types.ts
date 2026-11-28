@@ -45,11 +45,16 @@ export type TerminalReason =
   | 'error'
   | string
 
+export type PrimaryObjective = string
+export type InterceptMode = 'off' | 'manual' | 'custody'
+
 export interface Task {
   id: string
   name: string
   company?: string
   target_url: string
+  primary_objective?: PrimaryObjective
+  intercept_mode?: InterceptMode
   template_ids: string[]
   note?: string
   allowed_hosts?: string[]
@@ -86,6 +91,8 @@ export interface CreateTaskInput {
   name: string
   company?: string
   target_url: string
+  primary_objective?: PrimaryObjective
+  intercept_mode?: InterceptMode
   template_ids: string[]
   note?: string
   har_or_curl?: string
@@ -143,6 +150,11 @@ export type ActivityEventType =
   | 'human_hint'
   | 'task_status'
   | 'broadcast'
+  | 'approval_required'
+  | 'approval_decided'
+  | 'goal_updated'
+  | 'constraint_updated'
+  | 'mainagent_chat'
 
 export interface ActivityEvent {
   id: string
@@ -578,4 +590,78 @@ export interface MCPTestResult {
   protocol_version?: string
   tool_count?: number
   latency_ms?: number
+}
+
+// Two-Tier Red-Team Objectives, Constraints, MainAgent Chat & High-Risk Intercept Approvals
+export type GoalStatus = 'active' | 'in_progress' | 'proven' | 'completed' | 'cancelled' | string
+
+export interface GoalItem {
+  id: string
+  task_id?: string
+  text: string
+  label?: string
+  is_primary?: boolean
+  parent_goal_id?: string
+  category?: string
+  status?: GoalStatus
+  source?: string
+  created_at?: string
+  updated_at?: string
+  metadata?: Record<string, unknown>
+}
+
+export type ConstraintType = 'allow' | 'deny'
+
+export interface ConstraintItem {
+  id: string
+  task_id?: string
+  type: ConstraintType
+  description: string
+  source?: string
+  created_at?: string
+}
+
+export interface TaskGoalsResponse {
+  goals: GoalItem[]
+  constraints: ConstraintItem[]
+}
+
+export interface ChatMessage {
+  id: string
+  task_id?: string
+  role: 'user' | 'assistant'
+  content: string
+  actions_taken?: string[]
+  created_at: string
+}
+
+export type ApprovalStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'auto_approved'
+  | 'auto_rejected'
+
+export type ApprovalDecision = 'approve' | 'reject' | 'approve_similar'
+
+export interface ApprovalRecord {
+  id: string
+  task_id: string
+  intent_id?: string
+  worker?: string
+  tool_name: string
+  arguments?: Record<string, unknown> | string
+  risk_reason: string
+  rule_key?: string
+  mode?: InterceptMode | string
+  status: ApprovalStatus
+  decision_by?: string
+  decision_note?: string
+  created_at: string
+  decided_at?: string
+}
+
+export interface TaskApprovalsResponse {
+  approvals: ApprovalRecord[]
+  intercept_mode: InterceptMode
 }

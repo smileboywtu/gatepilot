@@ -13,6 +13,8 @@ import {
   GitBranch,
   Play,
   Plus,
+  RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Sliders,
   Sparkles,
@@ -24,8 +26,13 @@ import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Badge from '@/components/ui/Badge.vue'
 import { createTask, getSystemSettings, getTemplates, listLLMProfiles } from '@/api/client'
-import { FALLBACK_PRESETS, FALLBACK_TEMPLATES } from '@/api/fallbackData'
-import type { LLMProfile, SystemSettings, Task, TemplatePreset, TestTemplate } from '@/api/types'
+import {
+  DEFAULT_PRIMARY_OBJECTIVE,
+  FALLBACK_PRESETS,
+  FALLBACK_TEMPLATES,
+  INTERCEPT_MODE_META,
+} from '@/api/fallbackData'
+import type { InterceptMode, LLMProfile, SystemSettings, Task, TemplatePreset, TestTemplate } from '@/api/types'
 
 const props = defineProps<{
   open: boolean
@@ -55,6 +62,7 @@ const harOrCurl = ref('')
 
 // 区块 1：任务执行与模型配置（任务级，支持一键展开/微调）
 const showTaskModelConfig = ref(false)
+const interceptMode = ref<InterceptMode>('off')
 const workerConcurrency = ref<number>(3)
 const timeoutMinutes = ref<number>(30)
 const wrapupGraceSeconds = ref<number>(15)
@@ -63,6 +71,30 @@ const addChainProfileId = ref<string>('')
 const plannerProfileId = ref<string>('')
 const workerProfileId = ref<string>('')
 const retesterProfileId = ref<string>('')
+
+// 两层目标体系：顶层突破目标 + 战术子目标
+const primaryObjective = ref<string>(DEFAULT_PRIMARY_OBJECTIVE)
+
+const INTERCEPT_OPTIONS: Array<{ value: InterceptMode; title: string; subtitle: string; badge: 'slate' | 'amber' | 'purple' }> = [
+  {
+    value: 'off',
+    title: '关闭（全自动）',
+    subtitle: '关闭，全自动 — 适合本地靶场',
+    badge: 'slate',
+  },
+  {
+    value: 'manual',
+    title: '人工审批放行',
+    subtitle: '命中高危规则时挂起等待人工确认',
+    badge: 'amber',
+  },
+  {
+    value: 'custody',
+    title: 'Agent 高危托管',
+    subtitle: '由风控审查 Agent 结合红线约束自动研判放行/拦截',
+    badge: 'purple',
+  },
+]
 
 // 区块 2：护栏与染色高级设置
 const showGuardrails = ref(false)
@@ -273,6 +305,8 @@ function resetForm() {
   nameManuallyEdited.value = false
   harOrCurl.value = ''
   showTaskModelConfig.value = false
+  interceptMode.value = 'off'
+  primaryObjective.value = DEFAULT_PRIMARY_OBJECTIVE
   showGuardrails.value = false
   allowedHostsText.value = ''
   hostsManuallyEdited.value = false
@@ -320,6 +354,8 @@ async function handleSubmit() {
       name: taskName.value.trim() || `${extractHost(normalizedUrl)} 注册防护评估`,
       company: company.value.trim() || undefined,
       target_url: normalizedUrl,
+      primary_objective: primaryObjective.value.trim() || DEFAULT_PRIMARY_OBJECTIVE,
+      intercept_mode: interceptMode.value,
       template_ids: selectedTemplateIds.value,
       note: note.value.trim() || undefined,
       har_or_curl: harOrCurl.value.trim() || undefined,
@@ -360,8 +396,8 @@ async function handleSubmit() {
     <div class="mb-6 grid grid-cols-3 gap-2">
       <button
         v-for="item in [
-          { num: 1 as const, label: '目标与执行配置', desc: '地址 · 模型 · 并发超时' },
-          { num: 2 as const, label: '勾选测试模板', desc: `已选 ${selectedTemplateIds.length} 项` },
+          { num: 1 as const, label: '目标与执行配置', desc: '地址 · 拦截模式 · 模型' },
+          { num: 2 as const, label: '突破目标与攻击面', desc: `主目标 + ${selectedTemplateIds.length} 项子目标` },
           { num: 3 as const, label: '补充说明并启动', desc: '确认配置立即执行' },
         ]"
         :key="item.num"
@@ -472,6 +508,9 @@ async function handleSubmit() {
             <Badge variant="cyan" class="font-mono-code text-[10px]">
               {{ workerConcurrency }}W · {{ timeoutMinutes }}m · 收尾 {{ wrapupGraceSeconds }}s
             </Badge>
+            <Badge :variant="INTERCEPT_MODE_META[interceptMode].badge" class="text-[10px]">
+              拦截：{{ INTERCEPT_MODE_META[interceptMode].shortLabel }}
+            </Badge>
           </div>
           <div class="flex shrink-0 items-center gap-1.5 text-[11px] text-cyan-300">
             <span>{{ showTaskModelConfig ? '收起' : '展开微调' }}</span>
@@ -481,6 +520,51 @@ async function handleSubmit() {
         </button>
 
         <div v-if="showTaskModelConfig" class="space-y-4 border-t border-[#1E293B] px-4 py-4">
+          <!-- 0. 高危动作拦截模式（三态选择器） -->
+          <div class="space-y-2.5 rounded-lg border border-amber-500/25 bg-[#0F172A]/60 p-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                <ShieldAlert class="h-3.5 w-3.5 text-amber-400" />
+                <span>高危动作拦截模式</span>
+              </span>
+              <Badge :variant="INTERCEPT_MODE_META[interceptMode].badge" class="text-[10px]">
+                当前：{{ INTERCEPT_MODE_META[interceptMode].label }}
+              </Badge>
+            </div>
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <button
+                v-for="opt in INTERCEPT_OPTIONS"
+                :key="opt.value"
+                type="button"
+                class="rounded-xl border p-2.5 text-left transition-all cursor-pointer"
+                :class="
+                  interceptMode === opt.value
+                    ? opt.value === 'custody'
+                      ? 'border-purple-500/70 bg-purple-500/12 text-slate-100'
+                      : opt.value === 'manual'
+                        ? 'border-amber-500/70 bg-amber-500/12 text-slate-100'
+                        : 'border-cyan-500/70 bg-cyan-500/12 text-slate-100'
+                    : 'border-[#1E293B] bg-[#020617]/75 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                "
+                @click="interceptMode = opt.value"
+              >
+                <div class="flex items-center justify-between gap-1.5">
+                  <span class="text-xs font-semibold">{{ opt.title }}</span>
+                  <span
+                    class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border"
+                    :class="
+                      interceptMode === opt.value
+                        ? 'border-cyan-400 bg-cyan-500 text-slate-950'
+                        : 'border-slate-600 bg-[#0F172A]'
+                    "
+                  >
+                    <Check v-if="interceptMode === opt.value" class="h-2.5 w-2.5 stroke-[3]" />
+                  </span>
+                </div>
+                <p class="mt-1 text-[11px] leading-relaxed text-slate-400">{{ opt.subtitle }}</p>
+              </button>
+            </div>
+          </div>
           <!-- 1. Worker 并发数 & 超时 & 优雅收尾 -->
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <!-- Worker 并发数 -->
@@ -786,8 +870,36 @@ async function handleSubmit() {
       </div>
     </div>
 
-    <!-- 步骤 2：勾选测试模板 -->
+    <!-- 步骤 2：顶层突破目标 + 战术攻击面/子目标 -->
     <div v-if="step === 2" class="space-y-4">
+      <!-- 顶层突破目标（红队主目标） -->
+      <div class="rounded-xl border border-cyan-500/35 bg-gradient-to-r from-cyan-500/10 via-[#020617]/90 to-purple-500/10 p-3.5">
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <label class="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+            <Target class="h-4 w-4 text-cyan-400" />
+            <span>顶层突破目标（红队主目标）</span>
+          </label>
+          <button
+            v-if="primaryObjective !== DEFAULT_PRIMARY_OBJECTIVE"
+            type="button"
+            class="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-300 cursor-pointer"
+            @click="primaryObjective = DEFAULT_PRIMARY_OBJECTIVE"
+          >
+            <RotateCcw class="h-3 w-3" />
+            <span>恢复默认主目标</span>
+          </button>
+        </div>
+        <textarea
+          v-model="primaryObjective"
+          rows="2"
+          placeholder="描述本次红队评估的终极突破目标，Planner 将围绕此主目标串联多步攻击链"
+          class="w-full rounded-lg border border-[#1E293B] bg-[#020617]/90 px-3 py-2 text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+        />
+        <p class="mt-1.5 text-[11px] text-slate-400">
+          主目标用于驱动 AI 规划器进行多入口木桶短板串联突破；下方勾选的战术子目标将作为主目标的分解手段。
+        </p>
+      </div>
+
       <!-- 场景预设 -->
       <div>
         <div class="mb-2 flex items-center justify-between">
@@ -826,10 +938,10 @@ async function handleSubmit() {
         </div>
       </div>
 
-      <!-- 测试模板卡片 -->
+      <!-- 战术攻击面 / 子目标卡片 -->
       <div>
         <div class="mb-2 flex items-center justify-between">
-          <span class="text-xs font-medium text-slate-200">自由勾选测试模板</span>
+          <span class="text-xs font-semibold text-slate-200">战术攻击面 / 子目标（勾选作为突破手段）</span>
           <span class="text-xs text-cyan-300">已勾选 {{ selectedTemplateIds.length }} / {{ templates.length }} 项</span>
         </div>
         <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -929,13 +1041,22 @@ async function handleSubmit() {
             </dd>
           </div>
           <div class="sm:col-span-2">
-            <dt class="text-slate-500">护栏与染色</dt>
-            <dd class="mt-0.5 text-slate-200">
-              QPS ≤ {{ maxQps }} · 预算 {{ maxRequests }} 次 · {{ dyeHeader }}
+            <dt class="text-slate-500">顶层突破目标（红队主目标）</dt>
+            <dd class="mt-0.5 leading-relaxed text-slate-200">
+              {{ primaryObjective.trim() || DEFAULT_PRIMARY_OBJECTIVE }}
             </dd>
           </div>
           <div class="sm:col-span-2">
-            <dt class="text-slate-500">已勾选模板（{{ selectedTemplateIds.length }} 项）</dt>
+            <dt class="text-slate-500">高危动作拦截模式 & 护栏染色</dt>
+            <dd class="mt-1 flex flex-wrap items-center gap-2 text-slate-200">
+              <Badge :variant="INTERCEPT_MODE_META[interceptMode].badge">
+                {{ INTERCEPT_MODE_META[interceptMode].label }}
+              </Badge>
+              <span>QPS ≤ {{ maxQps }} · 预算 {{ maxRequests }} 次 · {{ dyeHeader }}</span>
+            </dd>
+          </div>
+          <div class="sm:col-span-2">
+            <dt class="text-slate-500">战术攻击面 / 子目标（{{ selectedTemplateIds.length }} 项）</dt>
             <dd class="mt-1.5 flex flex-wrap gap-1.5">
               <Badge v-for="id in selectedTemplateIds" :key="id" variant="cyan">
                 {{ templates.find((t) => t.id === id)?.name || id }}
