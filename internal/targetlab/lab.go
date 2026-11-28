@@ -91,7 +91,8 @@ func (l *Lab) handleInfo(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (l *Lab) handleReset(w http.ResponseWriter, _ *http.Request) {
+// Reset clears all in-memory counters, registered users, and verification codes.
+func (l *Lab) Reset() {
 	l.mu.Lock()
 	l.appIPCounts = make(map[string]int)
 	l.appDeviceCounts = make(map[string]int)
@@ -100,6 +101,10 @@ func (l *Lab) handleReset(w http.ResponseWriter, _ *http.Request) {
 	l.emailCodes = make(map[string]string)
 	l.codeSeq = 0
 	l.mu.Unlock()
+}
+
+func (l *Lab) handleReset(w http.ResponseWriter, _ *http.Request) {
+	l.Reset()
 	writeJSON(w, http.StatusOK, map[string]any{"status": "reset"})
 }
 

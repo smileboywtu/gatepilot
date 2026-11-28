@@ -15,7 +15,25 @@
 
 ---
 
-> **项目状态**：已完成 **M1（核心骨架、安全护栏、全链路流量染色与仿真靶场）**，下一步进入 **M2（7 大攻防剧本与邮箱二次校验闭环）**。
+> **项目状态**：已完成 **M1 – M4 开源 MVP-1 全链路闭环**（核心安全护栏与仿真靶场、PB-01 ~ PB-07 七大攻防剧本与 Cloudflare 邮箱二次校验、HAR/cURL 导入与资产/探索双图谱、AI 报告综合研判与 Vue 3 暗黑风控制台）。
+
+## Quick Start
+
+```bash
+# 1. 启动本地 PostgreSQL（可选；不配置 GATEPILOT_DATABASE_URL 时默认使用零依赖内存模式）
+docker compose up -d postgres
+
+# 2. 启动 Go 后端服务（默认开启内置 Target Lab 仿真靶场，监听 127.0.0.1:8080）
+mise run dev-backend
+
+# 3. 启动 Vue 3 控制台（监听 http://localhost:5173，自动代理后端 API）
+mise run dev-web
+
+# 4. 运行全量 Go 单元测试与端到端集成测试
+go test ./...
+```
+
+> 后端启动后在 `GATEPILOT_ENABLE_TARGET_LAB=true`（默认）模式下会自动初始化已授权的 **Built-in Target Lab** 示例项目，打开控制台即可一键运行 PB-01 ~ PB-07 评估、查看短板热力图与双图谱并回放全链路染色流量。
 
 ## 为什么做 GatePilot？
 
@@ -62,16 +80,16 @@ App 在拉新引流阶段普遍发放丰厚福利（新人金币/钻石、邀请
   - 实现 Guardrails 安全护栏（Scope / Budget / 止损）、全链路流量染色层（含 HMAC-SHA256 签名）与 Traffic Recorder（流量录制与脱敏落库）；
   - 内置「多入口发福利」仿真靶场（Target Lab：包含主 App 强口、H5 弱口、邮箱弱口），用于本地零门槛联调与演示。
   - **验收标准**：`docker compose up` 一键起库，后端启动并能对内置靶场发出带染色标识的可录制评估流量。
-- [ ] **M2：7 大攻防剧本与邮箱二次校验闭环**
+- [x] **M2：7 大攻防剧本与邮箱二次校验闭环**
   - 实现 PB-01 ~ PB-07 确定性执行器（Protocol Worker + Playwright Headless/Stealth Worker）；
   - 实现内置 Go Catch-all SMTP（靶场/内网直连）与 **Cloudflare Email Routing + Worker 配置接入**（支持本地无公网 KV 轮询与公网 Webhook 推送），完成自动收信提码/点激活链接；
   - **验收标准**：通过 CLI / API 对内置靶场跑完全套 7 大剧本，自动定位 H5 弱口与邮箱泛域名绕过漏洞。
-- [ ] **M3：资产 / 探索双图谱与 Eino AI 研判**
+- [x] **M3：资产 / 探索双图谱与 Eino AI 研判**
   - 实现注册资产图谱（Asset Graph）与探索图谱（Exploration Graph）PostgreSQL 持久化；
   - 支持导入 HAR / cURL 自动解析注册入口与步骤；
   - 基于 CloudWeGo Eino Graph 编排 Planner/Worker（支持 OpenAI 兼容模型），输出防御强度综合评分、可复现证据链、修复建议并支持一键回归复测。
   - **验收标准**：导入抓包即可自动建图、完成评估并生成结构化短板报告。
-- [ ] **M4：Vue 3 控制台与 v0.1.0 公开首发**
+- [x] **M4：Vue 3 控制台与 v0.1.0 公开首发**
   - 基于 `Vue 3 + Vite + TypeScript + shadcn-vue + Tailwind CSS + ECharts + Vue Flow` 构建暗黑风安全控制台；
   - 核心视图：项目与多入口管理、Cloudflare 邮箱配置页、任务实时进度、**入口 × 方式短板热力图**、资产/探索双图谱、流量证据回放抽屉与报告导出；
   - 完善中英文 Quick Start 文档与 Demo 演示，发布 **`v0.1.0`**。

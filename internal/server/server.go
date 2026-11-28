@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -10,55 +11,233 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/smileboywtu/gatepilot/internal/ai"
 	"github.com/smileboywtu/gatepilot/internal/config"
 	"github.com/smileboywtu/gatepilot/internal/db"
+	"github.com/smileboywtu/gatepilot/internal/graph"
 	"github.com/smileboywtu/gatepilot/internal/guardrails"
+	"github.com/smileboywtu/gatepilot/internal/importer"
+	"github.com/smileboywtu/gatepilot/internal/mail"
 	"github.com/smileboywtu/gatepilot/internal/recorder"
 	"github.com/smileboywtu/gatepilot/internal/targetlab"
 )
 
-// Server wires GatePilot REST APIs and the optional built-in Target Lab.
+const defaultTargetLabProjectID = "proj_target_lab"
+
+var allowedCORSOrigins = map[string]bool{
+	"http://localhost:5173": true,
+	"http://127.0.0.1:5173": true,
+}
+
+// Server wires GatePilot REST APIs, M2/M3/M4 subsystems, and the optional built-in Target Lab.
 type Server struct {
-	cfg   config.Config
-	store db.Store
-	lab   *targetlab.Lab
-	mux   *http.ServeMux
+	cfg          config.Config
+	store        db.Store
+	graphStore   graph.GraphStore
+	lab          *targetlab.Lab
+	mailProvider *mail.CloudflareProvider
+	synthesizer  *ai.Synthesizer
+	mux          *http.ServeMux
+
+	mu   sync.RWMutex
+	runs map[string]*storedRun
 }
 
 // New constructs a configured HTTP Server.
 func New(cfg config.Config, store db.Store) *Server {
+	var gs graph.GraphStore
+	if pg, ok := store.(*db.PostgresStore); ok && pg != nil && pg.Pool() != nil {
+		gs = graph.NewPostgresGraphStore(pg.Pool())
+	} else {
+		gs = graph.NewMemGraphStore()
+	}
+	return NewWithGraphStore(cfg, store, gs)
+}
+
+// NewWithGraphStore constructs a configured HTTP Server with an explicit GraphStore.
+func NewWithGraphStore(cfg config.Config, store db.Store, gs graph.GraphStore) *Server {
+	if gs == nil {
+		gs = graph.NewMemGraphStore()
+	}
 	s := &Server{
-		cfg:   cfg,
-		store: store,
-		mux:   http.NewServeMux(),
+		cfg:          cfg,
+		store:        store,
+		graphStore:   gs,
+		mailProvider: mail.NewCloudflareProvider(mail.CloudflareConfig{Mode: mail.ModePull}),
+		synthesizer:  ai.NewSynthesizer(ai.LoadConfig(), nil),
+		mux:          http.NewServeMux(),
+		runs:         make(map[string]*storedRun),
 	}
 	if cfg.EnableTargetLab {
 		s.lab = targetlab.New()
+		s.seedDefaultTargetLabProject()
 	}
 	s.routes()
 	return s
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s.withCORS(s.mux)
 }
 
 func (s *Server) Lab() *targetlab.Lab {
 	return s.lab
 }
 
+func (s *Server) GraphStore() graph.GraphStore {
+	return s.graphStore
+}
+
+func (s *Server) MailProvider() *mail.CloudflareProvider {
+	return s.mailProvider
+}
+
+func (s *Server) withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if allowedCORSOrigins[origin] {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GatePilot-Dye")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) routes() {
+	// Health & M1 endpoints
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
 	s.mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
 	s.mux.HandleFunc("GET /api/v1/traffic", s.handleListTraffic)
 	s.mux.HandleFunc("POST /api/v1/probe", s.handleProbe)
 
+	// M3 Asset / Exploration Graph & Traffic Import endpoints
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/import", s.handleImportProject)
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/graph", s.handleGetProjectGraph)
+
+	// M2/M3 Assessment Run, Retest & Report endpoints
+	s.mux.HandleFunc("POST /api/v1/runs", s.handleStartRun)
+	s.mux.HandleFunc("GET /api/v1/runs", s.handleListRuns)
+	s.mux.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
+	s.mux.HandleFunc("POST /api/v1/runs/{id}/retest", s.handleRetestRun)
+	s.mux.HandleFunc("GET /api/v1/runs/{id}/report", s.handleRunReport)
+
+	// M2 Cloudflare Mail Config, Test & Webhook endpoints
+	s.mux.HandleFunc("GET /api/v1/mail/config", s.handleGetMailConfig)
+	s.mux.HandleFunc("PUT /api/v1/mail/config", s.handleUpdateMailConfig)
+	s.mux.HandleFunc("POST /api/v1/mail/test", s.handleTestMailConfig)
+	s.mux.HandleFunc("POST /api/v1/webhooks/mail", s.handleMailWebhook)
+
 	if s.lab != nil {
 		s.mux.Handle("/lab/", s.lab.Handler())
 	}
+}
+
+func (s *Server) seedDefaultTargetLabProject() {
+	ctx := context.Background()
+	if _, err := s.store.GetProject(ctx, defaultTargetLabProjectID); err == nil {
+		return
+	}
+
+	hosts := []string{"127.0.0.1:8080", "localhost:8080"}
+	if addr := strings.TrimSpace(s.cfg.Addr); addr != "" {
+		found := false
+		for _, h := range hosts {
+			if strings.EqualFold(h, addr) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			hosts = append(hosts, addr)
+		}
+	}
+
+	proj := db.Project{
+		ID:             defaultTargetLabProjectID,
+		Name:           "Built-in Target Lab",
+		Description:    "Built-in multi-entry registration simulator comparing strong Main App v2 against weak H5 promo landing and Email v1 registration flows.",
+		Authorized:     true,
+		AllowedHosts:   hosts,
+		AllowedPaths:   []string{"/lab/"},
+		MaxQPS:         100,
+		MaxRequests:    200,
+		DyeHeader:      guardrails.DefaultDyeHeader,
+		DyeValue:       "authorized-eval",
+		CredentialPref: "gp_test_",
+	}
+	_ = s.store.CreateProject(ctx, proj)
+
+	// Seed baseline Asset Graph for the built-in Target Lab so the Dual Graph view works immediately.
+	baseAddr := strings.TrimSpace(s.cfg.Addr)
+	if baseAddr == "" {
+		baseAddr = "127.0.0.1:8080"
+	}
+	baseURL := "http://" + baseAddr
+	seedEndpoints := []importer.ImportedEndpoint{
+		{
+			ID:               "ep_app_v2_register",
+			Name:             "POST /lab/api/v2/app/register",
+			EntryType:        "app",
+			AuthMethod:       "sms",
+			Role:             "register",
+			Method:           http.MethodPost,
+			URL:              baseURL + "/lab/api/v2/app/register",
+			Host:             baseAddr,
+			Path:             "/lab/api/v2/app/register",
+			DeviceHeader:     "X-Device-ID",
+			CaptchaField:     "captcha_token",
+			ObservedDefenses: []string{"captcha", "device_fingerprint"},
+		},
+		{
+			ID:               "ep_h5_promo_register",
+			Name:             "POST /lab/h5/register",
+			EntryType:        "h5",
+			AuthMethod:       "sms",
+			Role:             "register",
+			Method:           http.MethodPost,
+			URL:              baseURL + "/lab/h5/register",
+			Host:             baseAddr,
+			Path:             "/lab/h5/register",
+			ObservedDefenses: []string{},
+		},
+		{
+			ID:               "ep_email_v1_send_code",
+			Name:             "POST /lab/api/v1/email/send-code",
+			EntryType:        "web",
+			AuthMethod:       "email",
+			Role:             "send_code",
+			Method:           http.MethodPost,
+			URL:              baseURL + "/lab/api/v1/email/send-code",
+			Host:             baseAddr,
+			Path:             "/lab/api/v1/email/send-code",
+			ObservedDefenses: []string{},
+		},
+		{
+			ID:               "ep_email_v1_register",
+			Name:             "POST /lab/api/v1/email/register",
+			EntryType:        "web",
+			AuthMethod:       "email",
+			Role:             "register",
+			Method:           http.MethodPost,
+			URL:              baseURL + "/lab/api/v1/email/register",
+			Host:             baseAddr,
+			Path:             "/lab/api/v1/email/register",
+			ObservedDefenses: []string{},
+		},
+	}
+	ag := importer.BuildAssetGraph(defaultTargetLabProjectID, seedEndpoints)
+	_ = s.graphStore.SaveAssetGraph(ctx, ag)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {

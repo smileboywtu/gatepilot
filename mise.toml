@@ -15,6 +15,11 @@ run = "docker compose up -d postgres"
 description = "Run GatePilot Go backend (with built-in Target Lab)"
 run = "go run ./cmd/gatepilot serve"
 
+[tasks.dev-web]
+description = "Run GatePilot Vue 3 console (Vite dev server)"
+dir = "web"
+run = "npm run dev"
+
 [tasks.test]
 description = "Run all Go unit and integration tests"
 run = "go test -v ./..."

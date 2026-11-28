@@ -209,6 +209,10 @@ func (s *PostgresStore) ListTraffic(ctx context.Context, runID string, limit int
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) Pool() *pgxpool.Pool {
+	return s.pool
+}
+
 func (s *PostgresStore) Close() {
 	if s.pool != nil {
 		s.pool.Close()
