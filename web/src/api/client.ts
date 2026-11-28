@@ -5,11 +5,13 @@ import type {
   AssetGraphResponse,
   BroadcastItem,
   CreateTaskInput,
+  FetchLLMModelsInput,
   Finding,
   HealthStatus,
   ImportAssetInput,
   ImportAssetResult,
   LLMConfig,
+  LLMModelOption,
   LLMProfile,
   LLMProfilesResponse,
   LLMRouting,
@@ -20,11 +22,15 @@ import type {
   MCPServer,
   MCPServerInput,
   MCPTestResult,
+  ProxyTestResult,
+  SearchTestResult,
   SkillItem,
   SystemSettings,
   Task,
+  TaskAskResponse,
   TaskDetail,
   TaskGraphResponse,
+  TaskQAItem,
   TemplatesResponse,
   ToolSpec,
   TrafficRecord,
@@ -284,6 +290,7 @@ export async function listLLMProfiles(): Promise<LLMProfilesResponse> {
   const data = await requestJson<Partial<LLMProfilesResponse>>('/api/v1/llm/profiles')
   return {
     profiles: data.profiles ?? [],
+    active_profile_id: data.active_profile_id ?? '',
     routing: {
       default_chain: data.routing?.default_chain ?? [],
       planner_profile_id: data.routing?.planner_profile_id ?? '',
@@ -291,6 +298,27 @@ export async function listLLMProfiles(): Promise<LLMProfilesResponse> {
       retester_profile_id: data.routing?.retester_profile_id ?? '',
     },
   }
+}
+
+export async function activateLLMProfile(
+  id: string,
+): Promise<{ ok?: boolean; active_profile_id?: string; profile?: LLMProfile }> {
+  return requestJson<{ ok?: boolean; active_profile_id?: string; profile?: LLMProfile }>(
+    `/api/v1/llm/profiles/${encodeURIComponent(id)}/activate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  )
+}
+
+export async function fetchLLMModels(input: FetchLLMModelsInput): Promise<LLMModelOption[]> {
+  const data = await requestJson<{ models?: LLMModelOption[] } | LLMModelOption[]>('/api/v1/llm/models', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  if (Array.isArray(data)) return data
+  return data.models ?? []
 }
 
 export async function createLLMProfile(profile: Partial<LLMProfile>): Promise<LLMProfile> {
@@ -350,20 +378,62 @@ export async function testLLMConfig(config?: Partial<LLMConfig>): Promise<LLMTes
   })
 }
 
-// Engine Runtime System Settings
+// Engine Runtime & Proxy / WebSearch System Settings
 export async function getSystemSettings(): Promise<SystemSettings> {
   const data = await requestJson<Partial<SystemSettings>>('/api/v1/settings')
   return {
     default_worker_concurrency: data.default_worker_concurrency ?? 3,
     default_timeout_minutes: data.default_timeout_minutes ?? 30,
     wrapup_grace_seconds: data.wrapup_grace_seconds ?? 15,
+    global_proxy_url: data.global_proxy_url ?? '',
+    request_proxy_url: data.request_proxy_url ?? '',
+    search_proxy_url: data.search_proxy_url ?? '',
+    no_proxy: data.no_proxy ?? '127.0.0.1,localhost',
+    web_search: {
+      enabled: data.web_search?.enabled ?? false,
+      provider: data.web_search?.provider ?? 'duckduckgo',
+      masked_key: data.web_search?.masked_key ?? '',
+      base_url: data.web_search?.base_url ?? '',
+      max_results: data.web_search?.max_results ?? 5,
+      search_proxy_url: data.web_search?.search_proxy_url ?? '',
+    },
   }
 }
 
-export async function updateSystemSettings(settings: SystemSettings): Promise<SystemSettings> {
+export async function updateSystemSettings(settings: Partial<SystemSettings>): Promise<SystemSettings> {
   return requestJson<SystemSettings>('/api/v1/settings', {
     method: 'PUT',
     body: JSON.stringify(settings),
+  })
+}
+
+export async function testProxy(proxyUrl: string): Promise<ProxyTestResult> {
+  return requestJson<ProxyTestResult>('/api/v1/settings/test-proxy', {
+    method: 'POST',
+    body: JSON.stringify({ proxy_url: proxyUrl }),
+  })
+}
+
+export async function testWebSearch(query: string): Promise<SearchTestResult> {
+  return requestJson<SearchTestResult>('/api/v1/settings/test-search', {
+    method: 'POST',
+    body: JSON.stringify({ query }),
+  })
+}
+
+// Task Side-Question Mode (Read-Only Q&A)
+export async function getTaskQA(taskId: string): Promise<TaskQAItem[]> {
+  const data = await requestJson<
+    { qa?: TaskQAItem[]; items?: TaskQAItem[]; history?: TaskQAItem[] } | TaskQAItem[]
+  >(`/api/v1/tasks/${encodeURIComponent(taskId)}/qa`)
+  if (Array.isArray(data)) return data
+  return data.qa ?? data.items ?? data.history ?? []
+}
+
+export async function askTaskQuestion(taskId: string, question: string): Promise<TaskAskResponse> {
+  return requestJson<TaskAskResponse>(`/api/v1/tasks/${encodeURIComponent(taskId)}/ask`, {
+    method: 'POST',
+    body: JSON.stringify({ question }),
   })
 }
 

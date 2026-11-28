@@ -12,6 +12,7 @@ import {
   GitBranch,
   ListTodo,
   Loader2,
+  MessageCircleQuestion,
   MessageSquarePlus,
   Network,
   Pause,
@@ -33,6 +34,7 @@ import Tabs, { type TabItem } from '@/components/ui/Tabs.vue'
 import Table from '@/components/ui/Table.vue'
 import TaskExplorationGraph from '@/components/TaskExplorationGraph.vue'
 import TrafficReplayDrawer from '@/components/TrafficReplayDrawer.vue'
+import TaskSideQuestionDrawer from '@/components/TaskSideQuestionDrawer.vue'
 import {
   getTask,
   getTaskFindings,
@@ -116,6 +118,7 @@ const sendingHint = ref(false)
 
 const selectedTraffic = ref<TrafficRecord | null>(null)
 const drawerOpen = ref(false)
+const sideQuestionOpen = ref(false)
 
 const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
@@ -563,6 +566,16 @@ onBeforeUnmount(() => {
         >
           <Square class="h-3.5 w-3.5" />
           <span>停止</span>
+        </Button>
+        <Button
+          variant="cyan"
+          size="sm"
+          class="border-purple-500/50 bg-purple-500/15 text-purple-200 hover:bg-purple-500/25"
+          title="打开旁路提问抽屉（只读实时态势，不打断探索执行）"
+          @click="sideQuestionOpen = true"
+        >
+          <MessageCircleQuestion class="h-3.5 w-3.5" />
+          <span>旁路提问</span>
         </Button>
         <Button variant="cyan" size="sm" title="导出 Markdown 报告" @click="handleExport('markdown')">
           <Download class="h-3.5 w-3.5" />
@@ -1180,6 +1193,13 @@ onBeforeUnmount(() => {
       :open="drawerOpen"
       :record="selectedTraffic"
       @close="drawerOpen = false"
+    />
+
+    <TaskSideQuestionDrawer
+      :open="sideQuestionOpen"
+      :task-id="props.taskId"
+      :task-name="task?.name"
+      @close="sideQuestionOpen = false"
     />
   </div>
 </template>

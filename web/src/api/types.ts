@@ -60,9 +60,11 @@ export interface Task {
   dye_value?: string
   worker_concurrency?: number
   timeout_minutes?: number
+  wrapup_grace_seconds?: number
   llm_chain?: string[]
   planner_profile_id?: string
   worker_profile_id?: string
+  retester_profile_id?: string
   terminal_reason?: TerminalReason
   wrapup_summary?: string
   status: TaskStatus
@@ -94,9 +96,11 @@ export interface CreateTaskInput {
   dye_value?: string
   worker_concurrency?: number
   timeout_minutes?: number
+  wrapup_grace_seconds?: number
   llm_chain?: string[]
   planner_profile_id?: string
   worker_profile_id?: string
+  retester_profile_id?: string
   auto_start: boolean
 }
 
@@ -375,7 +379,25 @@ export interface LLMRouting {
 
 export interface LLMProfilesResponse {
   profiles: LLMProfile[]
+  active_profile_id?: string
   routing: LLMRouting
+}
+
+export interface LLMModelOption {
+  id: string
+  name?: string
+  owned_by?: string
+}
+
+export interface FetchLLMModelsInput {
+  provider: LLMProvider
+  base_url: string
+  api_key?: string
+  profile_id?: string
+}
+
+export interface FetchLLMModelsResponse {
+  models: LLMModelOption[]
 }
 
 export interface LLMTestResult {
@@ -385,10 +407,66 @@ export interface LLMTestResult {
   latency_ms?: number
 }
 
+export type WebSearchProvider = 'duckduckgo' | 'tavily' | 'serper' | 'brave' | 'searxng'
+
+export interface WebSearchConfig {
+  enabled: boolean
+  provider: WebSearchProvider
+  api_key?: string
+  masked_key?: string
+  base_url?: string
+  max_results: number
+  search_proxy_url?: string
+}
+
+export interface WebSearchResult {
+  title: string
+  url: string
+  snippet: string
+  source?: string
+}
+
+export interface ProxyTestResult {
+  ok: boolean
+  message?: string
+  error?: string
+  latency_ms?: number
+}
+
+export interface SearchTestResult {
+  ok: boolean
+  results?: WebSearchResult[]
+  error?: string
+  message?: string
+  latency_ms?: number
+}
+
 export interface SystemSettings {
   default_worker_concurrency: number
   default_timeout_minutes: number
   wrapup_grace_seconds: number
+  global_proxy_url?: string
+  request_proxy_url?: string
+  search_proxy_url?: string
+  no_proxy?: string
+  web_search?: WebSearchConfig
+}
+
+export interface TaskQAItem {
+  id?: string
+  task_id?: string
+  question: string
+  answer: string
+  model?: string
+  created_at: string
+}
+
+export interface TaskAskResponse {
+  id?: string
+  question?: string
+  answer: string
+  model?: string
+  created_at: string
 }
 
 export interface LLMUsageTotal {

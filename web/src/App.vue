@@ -12,6 +12,7 @@ import {
   Plug,
   Plus,
   Radio,
+  Settings,
   Wrench,
 } from 'lucide-vue-next'
 import Button from '@/components/ui/Button.vue'
@@ -28,6 +29,7 @@ import MCPView from '@/views/MCPView.vue'
 import SkillsView from '@/views/SkillsView.vue'
 import MailConfigView from '@/views/MailConfigView.vue'
 import LLMConfigView from '@/views/LLMConfigView.vue'
+import SettingsView from '@/views/SettingsView.vue'
 import { getHealth, getLLMConfig, getTemplates, listLLMProfiles } from '@/api/client'
 import { FALLBACK_TEMPLATES } from '@/api/fallbackData'
 import type { HealthStatus, Task, TestTemplate } from '@/api/types'
@@ -43,6 +45,7 @@ type NavView =
   | 'skills'
   | 'llm'
   | 'mail'
+  | 'settings'
 
 const activeView = ref<NavView>('dashboard')
 const activeTaskId = ref<string | null>(null)
@@ -78,6 +81,7 @@ const navGroups: Array<{
       { id: 'skills', label: '技能管理', icon: BookOpen },
       { id: 'llm', label: 'LLM 配置', icon: Cpu },
       { id: 'mail', label: '邮箱配置', icon: Mail },
+      { id: 'settings', label: '系统设置', icon: Settings },
     ],
   },
 ]
@@ -274,6 +278,8 @@ onMounted(() => {
           v-else-if="activeView === 'llm'"
           @updated="(ok) => (llmConfigured = ok)"
         />
+
+        <SettingsView v-else-if="activeView === 'settings'" />
       </main>
     </div>
 

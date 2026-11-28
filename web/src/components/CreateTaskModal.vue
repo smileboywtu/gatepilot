@@ -1,15 +1,23 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
+  ArrowDown,
+  ArrowUp,
   Building2,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
+  Cpu,
+  GitBranch,
   Play,
+  Plus,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Target,
+  X,
 } from 'lucide-vue-next'
 import Dialog from '@/components/ui/Dialog.vue'
 import Button from '@/components/ui/Button.vue'
@@ -32,6 +40,7 @@ const step = ref<1 | 2 | 3>(1)
 const templates = ref<TestTemplate[]>(FALLBACK_TEMPLATES)
 const presets = ref<TemplatePreset[]>(FALLBACK_PRESETS)
 const llmProfiles = ref<LLMProfile[]>([])
+const activeProfileId = ref<string>('')
 const globalSettings = ref<SystemSettings>({
   default_worker_concurrency: 3,
   default_timeout_minutes: 30,
@@ -43,7 +52,20 @@ const taskName = ref('')
 const company = ref('')
 const nameManuallyEdited = ref(false)
 const harOrCurl = ref('')
-const showAdvanced = ref(false)
+
+// 区块 1：任务执行与模型配置（任务级，支持一键展开/微调）
+const showTaskModelConfig = ref(false)
+const workerConcurrency = ref<number>(3)
+const timeoutMinutes = ref<number>(30)
+const wrapupGraceSeconds = ref<number>(15)
+const taskLlmChain = ref<string[]>([])
+const addChainProfileId = ref<string>('')
+const plannerProfileId = ref<string>('')
+const workerProfileId = ref<string>('')
+const retesterProfileId = ref<string>('')
+
+// 区块 2：护栏与染色高级设置
+const showGuardrails = ref(false)
 const allowedHostsText = ref('')
 const hostsManuallyEdited = ref(false)
 const maxQps = ref(5)
@@ -51,12 +73,7 @@ const maxRequests = ref(80)
 const dyeHeader = ref('X-GatePilot-Dye')
 const dyeValue = ref('gatepilot-oss-eval')
 
-// 高级覆盖参数（留空/0 表示继承全局默认）
-const workerConcurrency = ref<string>('')
-const timeoutMinutes = ref<string>('')
-const plannerProfileId = ref<string>('')
-const workerProfileId = ref<string>('')
-const taskLlmChain = ref<string[]>([])
+const TIMEOUT_QUICK = [10, 30, 60, 120]
 
 const selectedTemplateIds = ref<string[]>(
   FALLBACK_TEMPLATES.filter((t) => t.default_checked).map((t) => t.id),
@@ -73,6 +90,25 @@ const quickNotes = [
 ]
 
 const enabledProfiles = computed(() => llmProfiles.value.filter((p) => p.enabled))
+
+const availableForChain = computed(() =>
+  enabledProfiles.value.filter((p) => !taskLlmChain.value.includes(p.id)),
+)
+
+const activeProfile = computed(
+  () => llmProfiles.value.find((p) => p.id === activeProfileId.value) ?? null,
+)
+
+const primaryTaskModelLabel = computed(() => {
+  const firstId = taskLlmChain.value[0] || activeProfileId.value
+  const found = llmProfiles.value.find((p) => p.id === firstId)
+  if (found) return found.name
+  return enabledProfiles.value[0]?.name || '未配置模型'
+})
+
+function getProfileById(id: string): LLMProfile | undefined {
+  return llmProfiles.value.find((p) => p.id === id)
+}
 
 function extractHost(rawUrl: string): string {
   const trimmed = rawUrl.trim()
@@ -105,6 +141,7 @@ watch(
       getTemplates(),
       listLLMProfiles().catch(() => ({
         profiles: [],
+        active_profile_id: '',
         routing: { default_chain: [], planner_profile_id: '', worker_profile_id: '', retester_profile_id: '' },
       })),
       getSystemSettings().catch(() => ({
@@ -116,12 +153,64 @@ watch(
     templates.value = tplRes.templates
     presets.value = tplRes.presets
     llmProfiles.value = poolRes.profiles
+    activeProfileId.value = poolRes.active_profile_id || ''
     globalSettings.value = settingsRes
+
+    workerConcurrency.value = settingsRes.default_worker_concurrency || 3
+    timeoutMinutes.value = settingsRes.default_timeout_minutes || 30
+    wrapupGraceSeconds.value = settingsRes.wrapup_grace_seconds || 15
+
+    // 默认自动选入当前「已激活模型」作为本任务 LLM 链的首选节点
+    const defaultActive =
+      poolRes.active_profile_id && poolRes.profiles.some((p) => p.id === poolRes.active_profile_id && p.enabled)
+        ? poolRes.active_profile_id
+        : poolRes.profiles.find((p) => p.enabled)?.id || ''
+
+    if (taskLlmChain.value.length === 0 && defaultActive) {
+      taskLlmChain.value = [defaultActive]
+    } else if (taskLlmChain.value.length > 0) {
+      // 过滤已删除的 profile
+      const validIds = new Set(poolRes.profiles.map((p) => p.id))
+      taskLlmChain.value = taskLlmChain.value.filter((id) => validIds.has(id))
+      if (taskLlmChain.value.length === 0 && defaultActive) {
+        taskLlmChain.value = [defaultActive]
+      }
+    }
+
     if (selectedTemplateIds.value.length === 0) {
       selectedTemplateIds.value = tplRes.templates.filter((t) => t.default_checked).map((t) => t.id)
     }
   },
 )
+
+function addToTaskChain() {
+  const id = addChainProfileId.value
+  if (!id || taskLlmChain.value.includes(id)) return
+  taskLlmChain.value = [...taskLlmChain.value, id]
+  addChainProfileId.value = ''
+}
+
+function toggleChainProfile(id: string) {
+  if (taskLlmChain.value.includes(id)) {
+    taskLlmChain.value = taskLlmChain.value.filter((item) => item !== id)
+  } else {
+    taskLlmChain.value = [...taskLlmChain.value, id]
+  }
+}
+
+function moveChainItem(index: number, delta: -1 | 1) {
+  const target = index + delta
+  if (target < 0 || target >= taskLlmChain.value.length) return
+  const next = [...taskLlmChain.value]
+  const tmp = next[index]
+  next[index] = next[target]
+  next[target] = tmp
+  taskLlmChain.value = next
+}
+
+function removeChainItem(id: string) {
+  taskLlmChain.value = taskLlmChain.value.filter((item) => item !== id)
+}
 
 function applyPreset(preset: TemplatePreset) {
   activePresetId.value = preset.id
@@ -134,14 +223,6 @@ function toggleTemplate(id: string) {
     selectedTemplateIds.value = selectedTemplateIds.value.filter((item) => item !== id)
   } else {
     selectedTemplateIds.value = [...selectedTemplateIds.value, id]
-  }
-}
-
-function toggleChainProfile(id: string) {
-  if (taskLlmChain.value.includes(id)) {
-    taskLlmChain.value = taskLlmChain.value.filter((item) => item !== id)
-  } else {
-    taskLlmChain.value = [...taskLlmChain.value, id]
   }
 }
 
@@ -191,18 +272,22 @@ function resetForm() {
   company.value = ''
   nameManuallyEdited.value = false
   harOrCurl.value = ''
-  showAdvanced.value = false
+  showTaskModelConfig.value = false
+  showGuardrails.value = false
   allowedHostsText.value = ''
   hostsManuallyEdited.value = false
   maxQps.value = 5
   maxRequests.value = 80
   dyeHeader.value = 'X-GatePilot-Dye'
   dyeValue.value = 'gatepilot-oss-eval'
-  workerConcurrency.value = ''
-  timeoutMinutes.value = ''
+  workerConcurrency.value = globalSettings.value.default_worker_concurrency || 3
+  timeoutMinutes.value = globalSettings.value.default_timeout_minutes || 30
+  wrapupGraceSeconds.value = globalSettings.value.wrapup_grace_seconds || 15
   plannerProfileId.value = ''
   workerProfileId.value = ''
-  taskLlmChain.value = []
+  retesterProfileId.value = ''
+  addChainProfileId.value = ''
+  taskLlmChain.value = activeProfileId.value ? [activeProfileId.value] : []
   note.value = ''
   errorMsg.value = ''
   activePresetId.value = null
@@ -229,9 +314,6 @@ async function handleSubmit() {
     .map((h) => h.trim())
     .filter(Boolean)
 
-  const parsedConcurrency = workerConcurrency.value.trim() ? Number(workerConcurrency.value) : undefined
-  const parsedTimeout = timeoutMinutes.value.trim() ? Number(timeoutMinutes.value) : undefined
-
   submitting.value = true
   try {
     const created = await createTask({
@@ -246,13 +328,13 @@ async function handleSubmit() {
       max_requests: Number(maxRequests.value) || 80,
       dye_header: dyeHeader.value.trim() || 'X-GatePilot-Dye',
       dye_value: dyeValue.value.trim() || 'gatepilot-oss-eval',
-      worker_concurrency:
-        parsedConcurrency && !Number.isNaN(parsedConcurrency) ? Math.min(8, Math.max(1, parsedConcurrency)) : undefined,
-      timeout_minutes:
-        parsedTimeout && !Number.isNaN(parsedTimeout) ? Math.min(240, Math.max(1, parsedTimeout)) : undefined,
+      worker_concurrency: Math.min(8, Math.max(1, Number(workerConcurrency.value) || 3)),
+      timeout_minutes: Math.min(240, Math.max(1, Number(timeoutMinutes.value) || 30)),
+      wrapup_grace_seconds: Math.min(120, Math.max(3, Number(wrapupGraceSeconds.value) || 15)),
+      llm_chain: taskLlmChain.value.length ? taskLlmChain.value : undefined,
       planner_profile_id: plannerProfileId.value || undefined,
       worker_profile_id: workerProfileId.value || undefined,
-      llm_chain: taskLlmChain.value.length ? taskLlmChain.value : undefined,
+      retester_profile_id: retesterProfileId.value || undefined,
       auto_start: true,
     })
     resetForm()
@@ -270,7 +352,7 @@ async function handleSubmit() {
   <Dialog
     :open="open"
     title="新建评估任务"
-    description="只需 3 步：填写目标、勾选测试模板、启动 AI 自主探索（全程自动执行安全护栏与流量染色）"
+    description="只需 3 步：填写目标与任务级执行/模型配置、勾选测试模板、启动 AI 自主探索"
     max-width-class="max-w-3xl"
     @close="emit('close')"
   >
@@ -278,9 +360,9 @@ async function handleSubmit() {
     <div class="mb-6 grid grid-cols-3 gap-2">
       <button
         v-for="item in [
-          { num: 1 as const, label: '目标与护栏', desc: '填写地址与范围' },
+          { num: 1 as const, label: '目标与执行配置', desc: '地址 · 模型 · 并发超时' },
           { num: 2 as const, label: '勾选测试模板', desc: `已选 ${selectedTemplateIds.length} 项` },
-          { num: 3 as const, label: '补充说明并启动', desc: '可选一句话备注' },
+          { num: 3 as const, label: '补充说明并启动', desc: '确认配置立即执行' },
         ]"
         :key="item.num"
         type="button"
@@ -322,7 +404,7 @@ async function handleSubmit() {
       {{ errorMsg }}
     </div>
 
-    <!-- 步骤 1：目标与护栏 -->
+    <!-- 步骤 1：目标、任务级执行与模型配置、护栏 -->
     <div v-if="step === 1" class="space-y-4">
       <div>
         <label class="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-200">
@@ -373,84 +455,141 @@ async function handleSubmit() {
         />
       </div>
 
-      <!-- 折叠式高级设置（护栏 + 并发/超时 + 任务级 LLM 覆盖） -->
-      <div class="rounded-xl border border-[#1E293B] bg-[#020617]/60">
+      <!-- 任务执行与模型配置（任务级，默认带已激活模型开箱即用，一键展开微调） -->
+      <div class="rounded-xl border border-cyan-500/30 bg-[#020617]/75">
         <button
           type="button"
-          class="flex w-full items-center justify-between px-4 py-3 text-left cursor-pointer"
-          @click="showAdvanced = !showAdvanced"
+          class="flex w-full items-center justify-between gap-2 px-4 py-3 text-left cursor-pointer"
+          @click="showTaskModelConfig = !showTaskModelConfig"
         >
           <div class="flex flex-wrap items-center gap-2">
-            <ShieldCheck class="h-4 w-4 text-emerald-400" />
-            <span class="text-xs font-medium text-slate-200">高级设置（护栏 · 并发/超时 · LLM 覆盖）</span>
-            <Badge variant="emerald">
-              {{ workerConcurrency || globalSettings.default_worker_concurrency }}W ·
-              {{ timeoutMinutes || globalSettings.default_timeout_minutes }}m ·
-              QPS {{ maxQps }}
+            <Sliders class="h-4 w-4 text-cyan-400" />
+            <span class="text-xs font-semibold text-slate-100">任务执行与模型配置（任务级）</span>
+            <Badge variant="emerald" class="text-[10px]">
+              {{ primaryTaskModelLabel }}
+              <span v-if="taskLlmChain.length > 1"> +{{ taskLlmChain.length - 1 }} 备选</span>
+            </Badge>
+            <Badge variant="cyan" class="font-mono-code text-[10px]">
+              {{ workerConcurrency }}W · {{ timeoutMinutes }}m · 收尾 {{ wrapupGraceSeconds }}s
             </Badge>
           </div>
-          <ChevronUp v-if="showAdvanced" class="h-4 w-4 shrink-0 text-slate-400" />
-          <ChevronDown v-else class="h-4 w-4 shrink-0 text-slate-400" />
+          <div class="flex shrink-0 items-center gap-1.5 text-[11px] text-cyan-300">
+            <span>{{ showTaskModelConfig ? '收起' : '展开微调' }}</span>
+            <ChevronUp v-if="showTaskModelConfig" class="h-4 w-4" />
+            <ChevronDown v-else class="h-4 w-4" />
+          </div>
         </button>
 
-        <div v-if="showAdvanced" class="space-y-4 border-t border-[#1E293B] px-4 py-3.5">
-          <!-- 并发与超时覆盖 -->
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label class="mb-1 block text-xs text-slate-300">
-                Worker 并发数（留空继承全局默认 {{ globalSettings.default_worker_concurrency }}）
-              </label>
-              <Input
-                v-model="workerConcurrency"
-                type="number"
-                :placeholder="`默认继承全局 (${globalSettings.default_worker_concurrency})，范围 1-8`"
-              />
+        <div v-if="showTaskModelConfig" class="space-y-4 border-t border-[#1E293B] px-4 py-4">
+          <!-- 1. Worker 并发数 & 超时 & 优雅收尾 -->
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <!-- Worker 并发数 -->
+            <div class="space-y-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+              <div class="flex items-center justify-between text-xs">
+                <span class="flex items-center gap-1.5 font-medium text-slate-200">
+                  <Cpu class="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Worker 并发数</span>
+                </span>
+                <Badge variant="cyan" class="font-mono-code text-[10px]">{{ workerConcurrency }} 个</Badge>
+              </div>
+              <div class="flex items-center gap-2.5">
+                <input
+                  v-model.number="workerConcurrency"
+                  type="range"
+                  min="1"
+                  max="8"
+                  step="1"
+                  class="h-2 flex-1 cursor-pointer accent-cyan-500"
+                />
+                <Input
+                  :model-value="String(workerConcurrency)"
+                  type="number"
+                  class="w-16 text-center font-mono-code"
+                  @update:model-value="(v) => (workerConcurrency = Math.min(8, Math.max(1, Number(v) || 3)))"
+                />
+              </div>
+              <p class="text-[11px] text-slate-500">范围 1–8，默认 3。</p>
             </div>
-            <div>
-              <label class="mb-1 block text-xs text-slate-300">
-                任务超时时长/分钟（留空继承全局默认 {{ globalSettings.default_timeout_minutes }}）
-              </label>
+
+            <!-- 优雅收尾窗口 -->
+            <div class="space-y-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-medium text-slate-200">优雅收尾窗口（秒）</span>
+                <span class="font-mono-code text-emerald-300">{{ wrapupGraceSeconds }} 秒</span>
+              </div>
               <Input
-                v-model="timeoutMinutes"
+                :model-value="String(wrapupGraceSeconds)"
                 type="number"
-                :placeholder="`默认继承全局 (${globalSettings.default_timeout_minutes} 分钟)`"
+                class="font-mono-code"
+                @update:model-value="(v) => (wrapupGraceSeconds = Math.min(120, Math.max(3, Number(v) || 15)))"
+              />
+              <p class="text-[11px] text-slate-500">超时后等待在途 Worker 收尾汇总的缓冲时长（默认 15 秒）。</p>
+            </div>
+          </div>
+
+          <!-- 任务超时（分钟） -->
+          <div class="space-y-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+            <div class="flex items-center justify-between text-xs">
+              <span class="flex items-center gap-1.5 font-medium text-slate-200">
+                <Clock class="h-3.5 w-3.5 text-amber-400" />
+                <span>任务超时（分钟）</span>
+              </span>
+              <span class="font-mono-code text-amber-300">{{ timeoutMinutes }} 分钟</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                v-for="m in TIMEOUT_QUICK"
+                :key="m"
+                type="button"
+                class="rounded-md border px-2.5 py-1 font-mono-code text-xs transition-colors cursor-pointer"
+                :class="
+                  timeoutMinutes === m
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+                    : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                "
+                @click="timeoutMinutes = m"
+              >
+                {{ m }} 分钟
+              </button>
+              <Input
+                :model-value="String(timeoutMinutes)"
+                type="number"
+                class="w-24 font-mono-code"
+                @update:model-value="(v) => (timeoutMinutes = Math.min(240, Math.max(1, Number(v) || 30)))"
               />
             </div>
           </div>
 
-          <!-- 任务级 LLM 覆盖 -->
-          <div v-if="enabledProfiles.length" class="space-y-2.5 rounded-lg border border-[#1E293B] bg-[#0F172A]/60 p-3">
-            <div class="text-xs font-medium text-slate-200">任务级 LLM 模型覆盖（可选，默认继承全局路由与故障转移链）</div>
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label class="mb-1 block text-[11px] text-slate-400">Planner 专属模型覆盖</label>
-                <select
-                  v-model="plannerProfileId"
-                  class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
-                >
-                  <option value="">继承全局设置</option>
-                  <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                    {{ p.name }} ({{ p.model }})
-                  </option>
-                </select>
+          <!-- 2. 本任务 LLM 故障转移链 -->
+          <div class="space-y-2.5 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <GitBranch class="h-3.5 w-3.5 text-cyan-400" />
+                <span class="text-xs font-semibold text-slate-200">本任务 LLM 故障转移链</span>
               </div>
-              <div>
-                <label class="mb-1 block text-[11px] text-slate-400">Worker 专属模型覆盖</label>
+              <div v-if="availableForChain.length" class="flex items-center gap-1.5">
                 <select
-                  v-model="workerProfileId"
-                  class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                  v-model="addChainProfileId"
+                  class="rounded-lg border border-[#1E293B] bg-[#020617] px-2 py-1 text-[11px] text-slate-200 focus:border-cyan-500/60 focus:outline-none"
                 >
-                  <option value="">继承全局设置</option>
-                  <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
+                  <option value="">添加备选模型...</option>
+                  <option v-for="p in availableForChain" :key="p.id" :value="p.id">
                     {{ p.name }} ({{ p.model }})
                   </option>
                 </select>
+                <Button variant="outline" size="sm" class="h-7 px-2 text-[11px]" :disabled="!addChainProfileId" @click="addToTaskChain">
+                  <Plus class="h-3 w-3" />
+                  <span>加入链</span>
+                </Button>
               </div>
             </div>
-            <div>
-              <label class="mb-1 block text-[11px] text-slate-400">
-                任务级故障转移链（按点击先后排序；不选则继承全局链）
-              </label>
+
+            <div v-if="!enabledProfiles.length" class="text-[11px] text-amber-300">
+              暂未配置已启用的 LLM 模型，请先前往侧边栏「LLM 配置」添加模型。
+            </div>
+
+            <template v-else>
+              <!-- 快捷多选胶囊 -->
               <div class="flex flex-wrap gap-1.5">
                 <button
                   v-for="p in enabledProfiles"
@@ -467,13 +606,146 @@ async function handleSubmit() {
                   <span v-if="taskLlmChain.includes(p.id)" class="mr-1 font-mono-code text-cyan-400">
                     #{{ taskLlmChain.indexOf(p.id) + 1 }}
                   </span>
-                  {{ p.name }}
+                  <span>{{ p.name }}</span>
+                  <span v-if="p.id === activeProfileId" class="ml-1 text-[10px] text-emerald-400">(已激活)</span>
                 </button>
+              </div>
+
+              <!-- 排序列表 -->
+              <div v-if="taskLlmChain.length" class="space-y-1.5 pt-1">
+                <div
+                  v-for="(profileId, idx) in taskLlmChain"
+                  :key="profileId"
+                  class="flex items-center justify-between gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2.5 py-1.5"
+                >
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span
+                      class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono-code text-[11px] font-semibold"
+                      :class="
+                        idx === 0
+                          ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
+                          : 'bg-[#1E293B] text-slate-300'
+                      "
+                    >
+                      {{ idx + 1 }}
+                    </span>
+                    <span class="truncate text-xs font-medium text-slate-100">
+                      {{ getProfileById(profileId)?.name || profileId }}
+                    </span>
+                    <span class="hidden truncate font-mono-code text-[11px] text-slate-400 sm:inline">
+                      {{ getProfileById(profileId)?.model }}
+                    </span>
+                    <Badge v-if="idx === 0" variant="cyan" class="text-[10px]">首选主节点</Badge>
+                    <Badge v-else variant="slate" class="text-[10px]">备选 #{{ idx }}</Badge>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-0.5">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="h-6 w-6 p-0"
+                      :disabled="idx === 0"
+                      title="上移优先级"
+                      @click="moveChainItem(idx, -1)"
+                    >
+                      <ArrowUp class="h-3 w-3" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="h-6 w-6 p-0"
+                      :disabled="idx === taskLlmChain.length - 1"
+                      title="下移优先级"
+                      @click="moveChainItem(idx, 1)"
+                    >
+                      <ArrowDown class="h-3 w-3" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="h-6 w-6 p-0 text-red-400 hover:bg-red-500/10"
+                      title="从链中移除"
+                      @click="removeChainItem(profileId)"
+                    >
+                      <X class="h-3 w-3" />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+              <p v-else class="text-[11px] text-slate-500">
+                未显式选择时将自动使用当前已激活模型（{{ activeProfile?.name || '池中首个可用模型' }}）。
+              </p>
+            </template>
+          </div>
+
+          <!-- 3. 本任务角色专属模型 -->
+          <div v-if="enabledProfiles.length" class="space-y-2.5 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+            <div>
+              <div class="text-xs font-semibold text-slate-200">本任务角色专属模型（可选）</div>
+              <p class="mt-0.5 text-[11px] text-slate-400">
+                留空则使用本任务 LLM 链；专属模型失败或触发限流时自动按顺序 fallback 到本任务 LLM 链。
+              </p>
+            </div>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label class="mb-1 block text-[11px] font-medium text-slate-300">Planner 主控模型</label>
+                <select
+                  v-model="plannerProfileId"
+                  class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                >
+                  <option value="">使用本任务 LLM 链</option>
+                  <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
+                    {{ p.name }} ({{ p.model }})
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label class="mb-1 block text-[11px] font-medium text-slate-300">Worker 执行模型</label>
+                <select
+                  v-model="workerProfileId"
+                  class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                >
+                  <option value="">使用本任务 LLM 链</option>
+                  <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
+                    {{ p.name }} ({{ p.model }})
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label class="mb-1 block text-[11px] font-medium text-slate-300">Retester 复测模型</label>
+                <select
+                  v-model="retesterProfileId"
+                  class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                >
+                  <option value="">使用本任务 LLM 链</option>
+                  <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
+                    {{ p.name }} ({{ p.model }})
+                  </option>
+                </select>
               </div>
             </div>
           </div>
+        </div>
+      </div>
 
-          <!-- 护栏与染色 -->
+      <!-- 折叠式安全护栏与染色设置 -->
+      <div class="rounded-xl border border-[#1E293B] bg-[#020617]/60">
+        <button
+          type="button"
+          class="flex w-full items-center justify-between px-4 py-3 text-left cursor-pointer"
+          @click="showGuardrails = !showGuardrails"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <ShieldCheck class="h-4 w-4 text-emerald-400" />
+            <span class="text-xs font-medium text-slate-200">安全护栏与流量染色设置</span>
+            <Badge variant="slate" class="font-mono-code text-[10px]">
+              QPS ≤ {{ maxQps }} · 预算 {{ maxRequests }} 次
+            </Badge>
+          </div>
+          <ChevronUp v-if="showGuardrails" class="h-4 w-4 shrink-0 text-slate-400" />
+          <ChevronDown v-else class="h-4 w-4 shrink-0 text-slate-400" />
+        </button>
+
+        <div v-if="showGuardrails" class="space-y-3.5 border-t border-[#1E293B] px-4 py-3.5">
           <div>
             <label class="mb-1 block text-xs text-slate-300">授权 Host 白名单（逗号或换行分隔）</label>
             <Input
@@ -595,7 +867,7 @@ async function handleSubmit() {
       </div>
     </div>
 
-    <!-- 步骤 3：可选补充说明 -->
+    <!-- 步骤 3：可选补充说明与配置确认 -->
     <div v-if="step === 3" class="space-y-4">
       <div>
         <label class="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-200">
@@ -624,7 +896,7 @@ async function handleSubmit() {
       <!-- 启动前配置摘要 -->
       <div class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-4 text-xs">
         <div class="mb-2.5 font-semibold text-slate-200">任务配置确认</div>
-        <dl class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <dl class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <div>
             <dt class="text-slate-500">目标地址</dt>
             <dd class="mt-0.5 truncate font-mono-code text-cyan-300">{{ targetUrl }}</dd>
@@ -633,8 +905,27 @@ async function handleSubmit() {
             <dt class="text-slate-500">业务主体 / 并发与超时</dt>
             <dd class="mt-0.5 text-slate-200">
               {{ company || '按根域名自动归类' }} ·
-              {{ workerConcurrency || globalSettings.default_worker_concurrency }}W ·
-              {{ timeoutMinutes || globalSettings.default_timeout_minutes }} 分钟
+              {{ workerConcurrency }}W · {{ timeoutMinutes }} 分钟 · 收尾 {{ wrapupGraceSeconds }} 秒
+            </dd>
+          </div>
+          <div class="sm:col-span-2">
+            <dt class="text-slate-500">本任务 LLM 链路与角色模型</dt>
+            <dd class="mt-1 flex flex-wrap items-center gap-1.5 text-slate-200">
+              <Badge v-for="(id, idx) in taskLlmChain" :key="id" :variant="idx === 0 ? 'emerald' : 'slate'">
+                #{{ idx + 1 }} {{ getProfileById(id)?.name || id }}
+              </Badge>
+              <span v-if="!taskLlmChain.length" class="text-slate-400">
+                默认使用当前激活模型（{{ primaryTaskModelLabel }}）
+              </span>
+              <Badge v-if="plannerProfileId" variant="purple">
+                Planner: {{ getProfileById(plannerProfileId)?.name || plannerProfileId }}
+              </Badge>
+              <Badge v-if="workerProfileId" variant="cyan">
+                Worker: {{ getProfileById(workerProfileId)?.name || workerProfileId }}
+              </Badge>
+              <Badge v-if="retesterProfileId" variant="amber">
+                Retester: {{ getProfileById(retesterProfileId)?.name || retesterProfileId }}
+              </Badge>
             </dd>
           </div>
           <div class="sm:col-span-2">

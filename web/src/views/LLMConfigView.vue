@@ -2,21 +2,18 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   Activity,
-  AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   Bot,
   Brain,
+  Check,
   CheckCircle2,
-  Clock,
-  Cpu,
+  ChevronDown,
   Edit3,
-  GitBranch,
   Play,
   Plus,
   RefreshCw,
   Save,
-  Sliders,
+  Search,
+  Sparkles,
   Trash2,
   X,
   XCircle,
@@ -28,25 +25,23 @@ import Input from '@/components/ui/Input.vue'
 import Dialog from '@/components/ui/Dialog.vue'
 import Table from '@/components/ui/Table.vue'
 import {
+  activateLLMProfile,
   createLLMProfile,
   deleteLLMProfile,
+  fetchLLMModels,
   getLLMUsage,
-  getSystemSettings,
   listLLMProfiles,
   testLLMProfile,
   updateLLMProfile,
-  updateLLMRouting,
-  updateSystemSettings,
 } from '@/api/client'
 import { REASONING_EFFORT_META } from '@/api/fallbackData'
 import type {
+  LLMModelOption,
   LLMProfile,
   LLMProvider,
-  LLMRouting,
   LLMTestResult,
   LLMUsageResponse,
   ReasoningEffort,
-  SystemSettings,
 } from '@/api/types'
 
 const emit = defineEmits<{
@@ -58,17 +53,7 @@ const errorMsg = ref('')
 const feedbackMsg = ref('')
 
 const profiles = ref<LLMProfile[]>([])
-const routing = ref<LLMRouting>({
-  default_chain: [],
-  planner_profile_id: '',
-  worker_profile_id: '',
-  retester_profile_id: '',
-})
-const settings = ref<SystemSettings>({
-  default_worker_concurrency: 3,
-  default_timeout_minutes: 30,
-  wrapup_grace_seconds: 15,
-})
+const activeProfileId = ref<string>('')
 const usage = ref<LLMUsageResponse>({
   total: {
     requests: 0,
@@ -87,13 +72,11 @@ function formatTokens(n: number): string {
   return String(n)
 }
 
-const savingRouting = ref(false)
-const savingSettings = ref(false)
 const testingId = ref<string | null>(null)
+const activatingId = ref<string | null>(null)
 const togglingId = ref<string | null>(null)
 const deletingId = ref<string | null>(null)
 const testResults = ref<Record<string, LLMTestResult>>({})
-const addChainProfileId = ref('')
 
 // 新增/编辑弹窗状态
 const modalOpen = ref(false)
@@ -112,8 +95,15 @@ const formThinkingEnabled = ref(false)
 const formReasoningEffort = ref<ReasoningEffort>('off')
 const formEnabled = ref(true)
 
+// 模型列表拉取与可搜索下拉
+const fetchingModels = ref(false)
+const fetchedModels = ref<LLMModelOption[]>([])
+const modelDropdownOpen = ref(false)
+const modelSearchQuery = ref('')
+const fetchModelsHint = ref('')
+const fetchModelsError = ref('')
+
 const MAX_TOKEN_QUICK = [8192, 16384, 32768, 65536]
-const TIMEOUT_QUICK = [10, 30, 60, 120]
 
 const EFFORT_OPTIONS: Array<{ value: ReasoningEffort; label: string; desc: string }> = [
   { value: 'off', label: '关闭 (off)', desc: '标准快速响应' },
@@ -179,24 +169,35 @@ const PRESETS: Array<{
   },
 ]
 
-const enabledProfiles = computed(() => profiles.value.filter((p) => p.enabled))
-
 const configuredCount = computed(
   () => profiles.value.filter((p) => p.enabled && Boolean(p.masked_key || p.api_key)).length,
 )
 
-const availableForChain = computed(() =>
-  profiles.value.filter((p) => !routing.value.default_chain.includes(p.id)),
-)
+const activeProfile = computed(() => profiles.value.find((p) => p.id === activeProfileId.value) ?? null)
 
-function getProfileById(id: string): LLMProfile | undefined {
-  return profiles.value.find((p) => p.id === id)
-}
+const filteredFetchedModels = computed(() => {
+  const q = modelSearchQuery.value.trim().toLowerCase()
+  if (!q) return fetchedModels.value
+  return fetchedModels.value.filter(
+    (m) =>
+      m.id.toLowerCase().includes(q) ||
+      (m.name && m.name.toLowerCase().includes(q)) ||
+      (m.owned_by && m.owned_by.toLowerCase().includes(q)),
+  )
+})
 
 function isCooldown(profile: LLMProfile): boolean {
   if (profile.healthy === false) return true
   if (!profile.cooldown_until) return false
   return new Date(profile.cooldown_until).getTime() > Date.now()
+}
+
+function resetModelPickerState() {
+  fetchedModels.value = []
+  modelDropdownOpen.value = false
+  modelSearchQuery.value = ''
+  fetchModelsHint.value = ''
+  fetchModelsError.value = ''
 }
 
 function applyPreset(p: (typeof PRESETS)[number]) {
@@ -208,6 +209,7 @@ function applyPreset(p: (typeof PRESETS)[number]) {
   formModel.value = p.model
   formThinkingEnabled.value = p.thinking
   formReasoningEffort.value = p.effort
+  resetModelPickerState()
 }
 
 function switchProvider(next: LLMProvider) {
@@ -220,6 +222,7 @@ function switchProvider(next: LLMProvider) {
     formBaseUrl.value = 'https://api.openai.com/v1'
     if (formModel.value.startsWith('claude')) formModel.value = 'gpt-4o'
   }
+  resetModelPickerState()
 }
 
 function onToggleThinking(checked: boolean) {
@@ -249,6 +252,7 @@ function openCreateModal() {
   formThinkingEnabled.value = false
   formReasoningEffort.value = 'off'
   formEnabled.value = true
+  resetModelPickerState()
   modalOpen.value = true
 }
 
@@ -265,20 +269,52 @@ function openEditModal(profile: LLMProfile) {
   formThinkingEnabled.value = Boolean(profile.thinking_enabled)
   formReasoningEffort.value = profile.reasoning_effort || (profile.thinking_enabled ? 'medium' : 'off')
   formEnabled.value = profile.enabled
+  resetModelPickerState()
   modalOpen.value = true
+}
+
+async function handleFetchModels() {
+  fetchModelsError.value = ''
+  fetchModelsHint.value = ''
+  if (!formBaseUrl.value.trim()) {
+    fetchModelsError.value = '请先填写 Base URL 再刷新模型列表'
+    return
+  }
+  fetchingModels.value = true
+  try {
+    const list = await fetchLLMModels({
+      provider: formProvider.value,
+      base_url: formBaseUrl.value.trim(),
+      api_key: formApiKey.value.trim() || undefined,
+      profile_id: editingId.value || undefined,
+    })
+    fetchedModels.value = list
+    modelSearchQuery.value = ''
+    if (list.length > 0) {
+      modelDropdownOpen.value = true
+      fetchModelsHint.value = `已拉取 ${list.length} 个可用模型，可在下方搜索选择或继续手填自定义模型名`
+    } else {
+      modelDropdownOpen.value = false
+      fetchModelsHint.value = '接口返回成功，但未列出模型，可直接手动输入模型名称'
+    }
+  } catch (err) {
+    fetchModelsError.value = err instanceof Error ? err.message : '拉取模型列表失败，请检查接口地址、API Key 或代理设置'
+  } finally {
+    fetchingModels.value = false
+  }
+}
+
+function selectFetchedModel(modelId: string) {
+  formModel.value = modelId
+  modelDropdownOpen.value = false
 }
 
 async function loadAll() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const [poolRes, settingsRes, usageRes] = await Promise.all([
+    const [poolRes, usageRes] = await Promise.all([
       listLLMProfiles(),
-      getSystemSettings().catch(() => ({
-        default_worker_concurrency: 3,
-        default_timeout_minutes: 30,
-        wrapup_grace_seconds: 15,
-      })),
       getLLMUsage().catch(() => ({
         total: { requests: 0, failed_requests: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
         by_model: [],
@@ -286,17 +322,11 @@ async function loadAll() {
       })),
     ])
     profiles.value = poolRes.profiles
-    routing.value = {
-      default_chain: [...(poolRes.routing.default_chain || [])],
-      planner_profile_id: poolRes.routing.planner_profile_id || '',
-      worker_profile_id: poolRes.routing.worker_profile_id || '',
-      retester_profile_id: poolRes.routing.retester_profile_id || '',
-    }
-    settings.value = settingsRes
+    activeProfileId.value = poolRes.active_profile_id || ''
     usage.value = usageRes
     emit('updated', configuredCount.value > 0)
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '加载 LLM 模型池与系统设置失败'
+    errorMsg.value = err instanceof Error ? err.message : '加载 LLM 模型配置池失败'
   } finally {
     loading.value = false
   }
@@ -340,6 +370,22 @@ async function handleSaveProfile() {
     modalError.value = err instanceof Error ? err.message : '保存模型配置失败'
   } finally {
     savingProfile.value = false
+  }
+}
+
+async function handleActivateProfile(profile: LLMProfile) {
+  activatingId.value = profile.id
+  errorMsg.value = ''
+  feedbackMsg.value = ''
+  try {
+    const res = await activateLLMProfile(profile.id)
+    activeProfileId.value = res.active_profile_id || profile.id
+    feedbackMsg.value = `已将「${profile.name}」设为当前激活模型，新建任务将默认优先选用`
+    await loadAll()
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '切换激活模型失败'
+  } finally {
+    activatingId.value = null
   }
 }
 
@@ -393,66 +439,6 @@ async function handleDeleteProfile(profile: LLMProfile) {
   }
 }
 
-function addToChain() {
-  const id = addChainProfileId.value
-  if (!id || routing.value.default_chain.includes(id)) return
-  routing.value.default_chain = [...routing.value.default_chain, id]
-  addChainProfileId.value = ''
-}
-
-function moveChainItem(index: number, delta: -1 | 1) {
-  const target = index + delta
-  if (target < 0 || target >= routing.value.default_chain.length) return
-  const next = [...routing.value.default_chain]
-  const tmp = next[index]
-  next[index] = next[target]
-  next[target] = tmp
-  routing.value.default_chain = next
-}
-
-function removeChainItem(id: string) {
-  routing.value.default_chain = routing.value.default_chain.filter((item) => item !== id)
-}
-
-async function handleSaveRouting() {
-  savingRouting.value = true
-  errorMsg.value = ''
-  feedbackMsg.value = ''
-  try {
-    const saved = await updateLLMRouting(routing.value)
-    routing.value = {
-      default_chain: [...(saved.default_chain || routing.value.default_chain)],
-      planner_profile_id: saved.planner_profile_id ?? routing.value.planner_profile_id,
-      worker_profile_id: saved.worker_profile_id ?? routing.value.worker_profile_id,
-      retester_profile_id: saved.retester_profile_id ?? routing.value.retester_profile_id,
-    }
-    feedbackMsg.value = '角色模型绑定与故障转移链已保存生效'
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '保存路由策略失败'
-  } finally {
-    savingRouting.value = false
-  }
-}
-
-async function handleSaveSettings() {
-  savingSettings.value = true
-  errorMsg.value = ''
-  feedbackMsg.value = ''
-  try {
-    const payload: SystemSettings = {
-      default_worker_concurrency: Math.min(8, Math.max(1, Number(settings.value.default_worker_concurrency) || 3)),
-      default_timeout_minutes: Math.min(240, Math.max(1, Number(settings.value.default_timeout_minutes) || 30)),
-      wrapup_grace_seconds: Math.min(120, Math.max(3, Number(settings.value.wrapup_grace_seconds) || 15)),
-    }
-    settings.value = await updateSystemSettings(payload)
-    feedbackMsg.value = '引擎运行默认参数已保存生效'
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '保存引擎默认参数失败'
-  } finally {
-    savingSettings.value = false
-  }
-}
-
 onMounted(() => {
   loadAll()
 })
@@ -463,13 +449,17 @@ onMounted(() => {
     <!-- 顶部标题栏 -->
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-xl font-semibold text-slate-100">LLM 模型池与引擎参数</h1>
+        <h1 class="text-xl font-semibold text-slate-100">LLM 模型配置池</h1>
         <p class="mt-0.5 text-xs text-slate-400">
-          配置多模型连接、深度思考强度、角色专属模型绑定、自动故障转移链及并发/超时收尾策略
+          统一管理多模型接入、切换当前激活模型、一键拉取模型列表与用量监控；角色模型与故障转移链请在「新建评估任务」中按任务灵活配置
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <Badge :variant="configuredCount > 0 ? 'emerald' : 'amber'">
+        <Badge v-if="activeProfile" variant="emerald">
+          <Sparkles class="h-3 w-3" />
+          <span>当前激活：{{ activeProfile.name }}</span>
+        </Badge>
+        <Badge :variant="configuredCount > 0 ? 'cyan' : 'amber'">
           {{ configuredCount > 0 ? `已就绪 ${configuredCount} 个可用模型` : '尚未配置可用 API Key' }}
         </Badge>
         <Button variant="outline" size="sm" :disabled="loading" @click="loadAll">
@@ -575,14 +565,16 @@ onMounted(() => {
       </div>
     </Card>
 
-    <!-- 区块 1：多模型配置列表 -->
+    <!-- 区块 1：多模型配置池 -->
     <section class="space-y-3">
-      <div class="flex items-center justify-between">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <Bot class="h-4 w-4 text-cyan-400" />
           <h2 class="text-sm font-semibold text-slate-100">多模型配置池（{{ profiles.length }}）</h2>
         </div>
-        <span class="text-[11px] text-slate-500">支持 OpenAI 兼容与 Anthropic 原生协议，密钥仅服务端保存脱敏展示</span>
+        <span class="text-[11px] text-slate-500">
+          点击「设为激活模型」指定默认首选模型；密钥仅服务端保存并脱敏展示
+        </span>
       </div>
 
       <Card
@@ -605,16 +597,28 @@ onMounted(() => {
           v-for="profile in profiles"
           :key="profile.id"
           class="flex flex-col justify-between space-y-4 transition-colors"
-          :class="!profile.enabled ? 'opacity-65' : 'hover:border-cyan-500/35'"
+          :class="`${!profile.enabled ? 'opacity-65 ' : ''}${
+            activeProfileId === profile.id
+              ? 'border-emerald-500/60 bg-emerald-500/[0.04] shadow-[0_0_24px_rgba(16,185,129,0.12)]'
+              : 'hover:border-cyan-500/35'
+          }`"
         >
           <div class="space-y-3">
-            <!-- 头部：名称 + 启用开关 -->
+            <!-- 头部：名称 + 已激活徽章 + 启用开关 -->
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <span class="truncate text-sm font-semibold text-slate-100">{{ profile.name }}</span>
+                  <Badge
+                    v-if="activeProfileId === profile.id"
+                    variant="emerald"
+                    class="border-emerald-400/50 bg-emerald-500/20 text-[10px] font-semibold text-emerald-200"
+                  >
+                    <CheckCircle2 class="h-3 w-3 text-emerald-300" />
+                    <span>已激活</span>
+                  </Badge>
                 </div>
-                <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
                   <Badge :variant="profile.provider === 'anthropic' ? 'purple' : 'cyan'" class="text-[10px]">
                     {{ profile.provider === 'anthropic' ? 'Anthropic 原生' : 'OpenAI 兼容' }}
                   </Badge>
@@ -735,17 +739,39 @@ onMounted(() => {
           </div>
 
           <!-- 底部操作按钮 -->
-          <div class="flex items-center justify-between gap-2 border-t border-[#1E293B] pt-3">
-            <Button
-              variant="outline"
-              size="sm"
-              :disabled="testingId === profile.id"
-              @click="handleTestProfile(profile)"
-            >
-              <Play class="h-3 w-3" />
-              <span>{{ testingId === profile.id ? '测试中...' : '测试连通' }}</span>
-            </Button>
-            <div class="flex items-center gap-1.5">
+          <div class="space-y-2 border-t border-[#1E293B] pt-3">
+            <div class="flex items-center justify-between gap-2">
+              <Button
+                v-if="activeProfileId !== profile.id"
+                variant="emerald"
+                size="sm"
+                class="flex-1"
+                :disabled="!profile.enabled || activatingId === profile.id"
+                @click="handleActivateProfile(profile)"
+              >
+                <Sparkles class="h-3.5 w-3.5" />
+                <span>{{ activatingId === profile.id ? '切换中...' : '设为激活模型' }}</span>
+              </Button>
+              <div
+                v-else
+                class="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-3 py-1.5 text-xs font-medium text-emerald-300"
+              >
+                <Check class="h-3.5 w-3.5" />
+                <span>当前已激活</span>
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="testingId === profile.id"
+                @click="handleTestProfile(profile)"
+              >
+                <Play class="h-3 w-3" />
+                <span>{{ testingId === profile.id ? '测试中...' : '测试连通' }}</span>
+              </Button>
+            </div>
+
+            <div class="flex items-center justify-end gap-1.5">
               <Button variant="ghost" size="sm" @click="openEditModal(profile)">
                 <Edit3 class="h-3.5 w-3.5" />
                 <span>编辑</span>
@@ -766,271 +792,11 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 区块 2：角色独立模型绑定 & 默认故障转移链 + 引擎运行默认设置 -->
-    <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      <!-- 角色绑定 & 故障转移链 -->
-      <Card class="space-y-5 lg:col-span-7">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
-          <div class="flex items-center gap-2">
-            <GitBranch class="h-4 w-4 text-cyan-400" />
-            <div>
-              <h2 class="text-sm font-semibold text-slate-100">角色模型绑定与故障转移链</h2>
-              <p class="text-[11px] text-slate-400">按探索角色指定专属模型，并配置全局自动降级顺序</p>
-            </div>
-          </div>
-          <Button variant="primary" size="sm" :disabled="savingRouting" @click="handleSaveRouting">
-            <Save class="h-3.5 w-3.5" />
-            <span>{{ savingRouting ? '保存中...' : '保存路由策略' }}</span>
-          </Button>
-        </div>
-
-        <!-- 角色专属绑定 -->
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div>
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">Planner（主控规划）</label>
-            <select
-              v-model="routing.planner_profile_id"
-              class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-2 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
-            >
-              <option value="">跟随默认 LLM 链</option>
-              <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                {{ p.name }} ({{ p.model }})
-              </option>
-            </select>
-          </div>
-
-          <div>
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">Worker（并发执行）</label>
-            <select
-              v-model="routing.worker_profile_id"
-              class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-2 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
-            >
-              <option value="">跟随默认 LLM 链</option>
-              <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                {{ p.name }} ({{ p.model }})
-              </option>
-            </select>
-          </div>
-
-          <div>
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">Retester（复测）</label>
-            <select
-              v-model="routing.retester_profile_id"
-              class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-2 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
-            >
-              <option value="">跟随默认 LLM 链</option>
-              <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                {{ p.name }} ({{ p.model }})
-              </option>
-            </select>
-          </div>
-        </div>
-
-        <div class="flex items-start gap-2 rounded-lg border border-cyan-500/25 bg-cyan-500/8 px-3 py-2 text-[11px] text-cyan-200">
-          <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
-          <span>专属模型失败、超时或触发限流（429/5xx）时，将自动按顺序降级至下方 LLM 故障转移链并在播报板实时预警。</span>
-        </div>
-
-        <!-- 默认故障转移链 -->
-        <div class="space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-slate-200">默认 LLM 故障转移链（Fallback Chain）</span>
-            <div class="flex items-center gap-1.5">
-              <select
-                v-model="addChainProfileId"
-                class="rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
-              >
-                <option value="">选择模型加入链...</option>
-                <option v-for="p in availableForChain" :key="p.id" :value="p.id">
-                  {{ p.name }} ({{ p.model }})
-                </option>
-              </select>
-              <Button variant="outline" size="sm" :disabled="!addChainProfileId" @click="addToChain">
-                <Plus class="h-3.5 w-3.5" />
-                <span>添加</span>
-              </Button>
-            </div>
-          </div>
-
-          <div
-            v-if="!routing.default_chain.length"
-            class="rounded-xl border border-dashed border-[#1E293B] bg-[#020617]/50 py-6 text-center text-xs text-slate-500"
-          >
-            暂未自定义顺序链，系统将按模型池中所有已启用模型的默认顺序自动故障转移。
-          </div>
-
-          <div v-else class="space-y-2">
-            <div
-              v-for="(profileId, idx) in routing.default_chain"
-              :key="profileId"
-              class="flex items-center justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#020617]/80 px-3.5 py-2.5"
-            >
-              <div class="flex min-w-0 items-center gap-3">
-                <span
-                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono-code text-xs font-semibold"
-                  :class="
-                    idx === 0
-                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                      : 'bg-[#1E293B] text-slate-300'
-                  "
-                >
-                  {{ idx + 1 }}
-                </span>
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate text-xs font-semibold text-slate-100">
-                      {{ getProfileById(profileId)?.name || profileId }}
-                    </span>
-                    <Badge v-if="idx === 0" variant="cyan" class="text-[10px]">首选主节点</Badge>
-                    <Badge v-else variant="slate" class="text-[10px]">备选 #{{ idx }}</Badge>
-                  </div>
-                  <div class="truncate font-mono-code text-[11px] text-slate-400">
-                    {{ getProfileById(profileId)?.model || '已删除或未知配置' }}
-                  </div>
-                </div>
-              </div>
-
-              <div class="flex shrink-0 items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  :disabled="idx === 0"
-                  title="上移优先级"
-                  @click="moveChainItem(idx, -1)"
-                >
-                  <ArrowUp class="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  :disabled="idx === routing.default_chain.length - 1"
-                  title="下移优先级"
-                  @click="moveChainItem(idx, 1)"
-                >
-                  <ArrowDown class="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="text-red-400 hover:bg-red-500/10"
-                  title="从链中移除"
-                  @click="removeChainItem(profileId)"
-                >
-                  <X class="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </Card>
-
-      <!-- 引擎运行默认设置卡片 -->
-      <Card class="space-y-5 lg:col-span-5">
-        <div class="flex items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
-          <div class="flex items-center gap-2">
-            <Sliders class="h-4 w-4 text-emerald-400" />
-            <div>
-              <h2 class="text-sm font-semibold text-slate-100">引擎运行默认设置</h2>
-              <p class="text-[11px] text-slate-400">新建任务默认继承以下并发与超时收尾策略</p>
-            </div>
-          </div>
-          <Button variant="emerald" size="sm" :disabled="savingSettings" @click="handleSaveSettings">
-            <Save class="h-3.5 w-3.5" />
-            <span>{{ savingSettings ? '保存中...' : '保存参数' }}</span>
-          </Button>
-        </div>
-
-        <!-- 默认 Worker 并发数 -->
-        <div class="space-y-2">
-          <div class="flex items-center justify-between text-xs">
-            <span class="flex items-center gap-1.5 font-medium text-slate-200">
-              <Cpu class="h-3.5 w-3.5 text-cyan-400" />
-              <span>默认 Worker 并发数</span>
-            </span>
-            <Badge variant="cyan" class="font-mono-code">{{ settings.default_worker_concurrency }} 个并发 Worker</Badge>
-          </div>
-          <div class="flex items-center gap-3">
-            <input
-              v-model.number="settings.default_worker_concurrency"
-              type="range"
-              min="1"
-              max="8"
-              step="1"
-              class="h-2 flex-1 cursor-pointer accent-cyan-500"
-            />
-            <Input
-              :model-value="String(settings.default_worker_concurrency)"
-              type="number"
-              class="w-20 text-center font-mono-code"
-              @update:model-value="
-                (v) => (settings.default_worker_concurrency = Math.min(8, Math.max(1, Number(v) || 3)))
-              "
-            />
-          </div>
-          <p class="text-[11px] text-slate-500">范围 1–8，默认 3。并发越高探索越快，但同时消耗更多 QPS 与 LLM 并发配额。</p>
-        </div>
-
-        <!-- 默认任务超时时长 -->
-        <div class="space-y-2 border-t border-[#1E293B] pt-4">
-          <div class="flex items-center justify-between text-xs">
-            <span class="flex items-center gap-1.5 font-medium text-slate-200">
-              <Clock class="h-3.5 w-3.5 text-amber-400" />
-              <span>默认任务超时时长（分钟）</span>
-            </span>
-            <span class="font-mono-code text-amber-300">{{ settings.default_timeout_minutes }} 分钟</span>
-          </div>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <button
-              v-for="m in TIMEOUT_QUICK"
-              :key="m"
-              type="button"
-              class="rounded-md border px-2.5 py-1 font-mono-code text-xs transition-colors cursor-pointer"
-              :class="
-                settings.default_timeout_minutes === m
-                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
-                  : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:border-slate-600 hover:text-slate-200'
-              "
-              @click="settings.default_timeout_minutes = m"
-            >
-              {{ m }} 分钟
-            </button>
-            <Input
-              :model-value="String(settings.default_timeout_minutes)"
-              type="number"
-              class="w-24 font-mono-code"
-              @update:model-value="
-                (v) => (settings.default_timeout_minutes = Math.min(240, Math.max(1, Number(v) || 30)))
-              "
-            />
-          </div>
-        </div>
-
-        <!-- 超时优雅收尾窗口 -->
-        <div class="space-y-2 border-t border-[#1E293B] pt-4">
-          <div class="flex items-center justify-between text-xs">
-            <span class="font-medium text-slate-200">超时优雅收尾窗口（秒）</span>
-            <span class="font-mono-code text-emerald-300">{{ settings.wrapup_grace_seconds }} 秒</span>
-          </div>
-          <Input
-            :model-value="String(settings.wrapup_grace_seconds)"
-            type="number"
-            class="font-mono-code"
-            @update:model-value="
-              (v) => (settings.wrapup_grace_seconds = Math.min(120, Math.max(3, Number(v) || 15)))
-            "
-          />
-          <p class="text-[11px] leading-relaxed text-slate-400">
-            任务到达超时上限或请求预算耗尽后，引擎将进入「收尾中」状态：先停止派发新意图，等待在途 Worker 在该窗口内完成当前探测步骤并自动汇总收尾报告，避免粗暴中断丢失已发现短板。
-          </p>
-        </div>
-      </Card>
-    </div>
-
     <!-- 新增 / 编辑模型配置弹窗 -->
     <Dialog
       :open="modalOpen"
       :title="editingId ? '编辑模型配置' : '新增模型配置'"
-      description="支持 OpenAI 兼容与 Anthropic 原生协议，可按需开启深度思考强度与大输出 Token"
+      description="支持 OpenAI 兼容与 Anthropic 原生协议，支持一键拉取远端模型列表并按需开启深度思考"
       max-width-class="max-w-2xl"
       @close="modalOpen = false"
     >
@@ -1114,35 +880,128 @@ onMounted(() => {
             />
           </div>
 
-          <div>
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">模型名称（Model）<span class="text-red-400">*</span></label>
-            <Input v-model="formModel" placeholder="gpt-4o / deepseek-chat / claude-3-7-sonnet-latest" />
+          <!-- 模型名称 + 一键刷新下拉选择 -->
+          <div class="sm:col-span-2 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="block text-xs font-medium text-slate-200">
+                模型名称（Model）<span class="text-red-400">*</span>
+              </label>
+              <div class="flex items-center gap-1.5">
+                <Button
+                  v-if="fetchedModels.length > 0"
+                  variant="ghost"
+                  size="sm"
+                  class="h-7 px-2 text-[11px] text-cyan-300"
+                  @click="modelDropdownOpen = !modelDropdownOpen"
+                >
+                  <span>{{ modelDropdownOpen ? '收起列表' : `展开列表 (${fetchedModels.length})` }}</span>
+                  <ChevronDown class="h-3 w-3 transition-transform" :class="modelDropdownOpen && 'rotate-180'" />
+                </Button>
+                <Button
+                  variant="cyan"
+                  size="sm"
+                  class="h-7 px-2.5 text-[11px]"
+                  :disabled="fetchingModels"
+                  @click="handleFetchModels"
+                >
+                  <RefreshCw class="h-3 w-3" :class="fetchingModels && 'animate-spin'" />
+                  <span>{{ fetchingModels ? '拉取中...' : '刷新模型列表' }}</span>
+                </Button>
+              </div>
+            </div>
+
+            <Input
+              v-model="formModel"
+              placeholder="支持直接手填自定义模型名（如 gpt-4o / deepseek-chat），或点击上方刷新列表选择"
+            />
+
+            <p v-if="fetchModelsHint" class="text-[11px] text-emerald-400">
+              {{ fetchModelsHint }}
+            </p>
+            <p v-if="fetchModelsError" class="text-[11px] text-red-400">
+              {{ fetchModelsError }}
+            </p>
+
+            <!-- 可搜索下拉列表 -->
+            <div
+              v-if="modelDropdownOpen && fetchedModels.length > 0"
+              class="rounded-xl border border-cyan-500/35 bg-[#020617] p-2.5 shadow-lg space-y-2"
+            >
+              <div class="flex items-center gap-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/80 px-2.5 py-1.5">
+                <Search class="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <input
+                  v-model="modelSearchQuery"
+                  type="text"
+                  placeholder="搜索模型 ID 或名称..."
+                  class="w-full bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                />
+                <button
+                  v-if="modelSearchQuery"
+                  type="button"
+                  class="text-slate-500 hover:text-slate-200 cursor-pointer"
+                  @click="modelSearchQuery = ''"
+                >
+                  <X class="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div class="max-h-48 space-y-1 overflow-y-auto pr-1">
+                <button
+                  v-for="m in filteredFetchedModels"
+                  :key="m.id"
+                  type="button"
+                  class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer"
+                  :class="
+                    formModel === m.id
+                      ? 'bg-cyan-500/15 text-cyan-200'
+                      : 'text-slate-300 hover:bg-[#0F172A] hover:text-slate-100'
+                  "
+                  @click="selectFetchedModel(m.id)"
+                >
+                  <div class="min-w-0">
+                    <div class="truncate font-mono-code font-medium">{{ m.id }}</div>
+                    <div v-if="m.name && m.name !== m.id" class="truncate text-[10px] text-slate-400">
+                      {{ m.name }}
+                    </div>
+                  </div>
+                  <Check v-if="formModel === m.id" class="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                </button>
+                <div
+                  v-if="!filteredFetchedModels.length"
+                  class="py-3 text-center text-[11px] text-slate-500"
+                >
+                  未匹配到包含「{{ modelSearchQuery }}」的模型，您仍可在上方输入框手填自定义模型名
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- 最大输出 Token -->
-          <div>
+          <div class="sm:col-span-2">
             <label class="mb-1.5 block text-xs font-medium text-slate-200">最大输出 Token（默认 16384）</label>
-            <Input
-              :model-value="String(formMaxTokens)"
-              type="number"
-              class="font-mono-code"
-              @update:model-value="(v) => (formMaxTokens = Math.max(512, Number(v) || 16384))"
-            />
-            <div class="mt-1.5 flex flex-wrap gap-1">
-              <button
-                v-for="tk in MAX_TOKEN_QUICK"
-                :key="tk"
-                type="button"
-                class="rounded border px-2 py-0.5 font-mono-code text-[10px] transition-colors cursor-pointer"
-                :class="
-                  formMaxTokens === tk
-                    ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
-                    : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:text-slate-200'
-                "
-                @click="formMaxTokens = tk"
-              >
-                {{ tk }}
-              </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <Input
+                :model-value="String(formMaxTokens)"
+                type="number"
+                class="w-36 font-mono-code"
+                @update:model-value="(v) => (formMaxTokens = Math.max(512, Number(v) || 16384))"
+              />
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="tk in MAX_TOKEN_QUICK"
+                  :key="tk"
+                  type="button"
+                  class="rounded-md border px-2.5 py-1 font-mono-code text-xs transition-colors cursor-pointer"
+                  :class="
+                    formMaxTokens === tk
+                      ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
+                      : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:text-slate-200'
+                  "
+                  @click="formMaxTokens = tk"
+                >
+                  {{ tk }}
+                </button>
+              </div>
             </div>
           </div>
 
