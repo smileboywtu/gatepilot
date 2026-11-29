@@ -70,7 +70,7 @@ func (m *Manager) ChatWithMainAgent(ctx context.Context, taskID, userMessage str
 
 	hasLLM := runner.llmClient != nil || m.llmOverride != nil || m.llmPool.HasConfiguredProfile()
 	if hasLLM {
-		maxTurns := 6
+		maxTurns := 100 // 0 = unlimited (internal safety ceiling)
 		if spec, ok := m.agents.GetAgent(agent.RoleMainAgent); ok && spec.MaxTurns > 0 {
 			maxTurns = spec.MaxTurns
 		}

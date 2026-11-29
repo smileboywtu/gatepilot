@@ -129,7 +129,7 @@ func NewAgentRegistry() *AgentRegistry {
 			Role:         RoleMainAgent,
 			Description:  "人机协同交互式总指挥，实时接收操作员自然语言指令，动态增删改目标与约束，并纠偏或中止运行中的 Worker。",
 			SystemPrompt: DefaultMainAgentSystemPrompt,
-			MaxTurns:     6,
+			MaxTurns:     0,
 			EnabledTools: mainAgentTools,
 			Enabled:      true,
 		},
