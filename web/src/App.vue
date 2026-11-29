@@ -176,10 +176,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex min-h-screen bg-[#020617] text-slate-100">
     <!-- 左侧固定导航栏 -->
-    <aside class="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-[#1E293B] bg-[#0F172A]/85">
+    <aside class="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-[#1E293B] bg-[#0F172A]/90">
       <!-- 品牌标识 -->
-      <div class="flex items-center gap-3 border-b border-[#1E293B] px-5 py-4">
-        <img src="/logo.svg" alt="GatePilot" class="h-8 w-8 rounded-lg" />
+      <div class="flex items-center gap-2.5 border-b border-[#1E293B] px-4 py-3.5">
+        <img src="/logo.svg" alt="GatePilot" class="h-8 w-8 rounded-lg ring-1 ring-white/10" />
         <div class="min-w-0">
           <div class="text-sm font-bold tracking-tight text-slate-100">GatePilot</div>
           <div class="truncate text-[11px] text-slate-400">注册防护 AI 探索台</div>
@@ -187,38 +187,46 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 快捷新建按钮 -->
-      <div class="px-3.5 pt-4 pb-2">
-        <Button variant="primary" class="w-full justify-center" @click="createModalOpen = true">
+      <div class="px-3 pt-3.5 pb-2">
+        <Button variant="primary" size="sm" class="h-9 w-full justify-center text-xs" @click="createModalOpen = true">
           <Plus class="h-4 w-4" />
           <span>新建评估任务</span>
         </Button>
       </div>
 
       <!-- 两大分组导航菜单 -->
-      <nav class="flex-1 space-y-4 overflow-y-auto px-3 py-2">
-        <div v-for="group in navGroups" :key="group.title" class="space-y-1">
-          <div class="px-3 pb-1 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+      <nav class="flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
+        <div v-for="group in navGroups" :key="group.title" class="space-y-0.5">
+          <div class="px-2.5 pb-1 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
             {{ group.title }}
           </div>
           <button
             v-for="item in group.items"
             :key="item.id"
             type="button"
-            class="flex w-full items-center justify-between rounded-xl px-3 py-2 text-sm font-medium transition-all cursor-pointer"
+            class="group relative flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-all duration-150 cursor-pointer"
             :class="
               activeView === item.id
-                ? 'border border-cyan-500/30 bg-cyan-500/12 text-cyan-300 shadow-[0_0_20px_rgba(6,182,212,0.08)]'
-                : 'border border-transparent text-slate-400 hover:bg-[#1E293B]/60 hover:text-slate-100'
+                ? 'bg-cyan-500/10 text-cyan-300'
+                : 'text-slate-400 hover:bg-[#1E293B]/65 hover:text-slate-100'
             "
             @click="navigateTo(item.id)"
           >
+            <span
+              v-if="activeView === item.id"
+              class="absolute top-1.5 bottom-1.5 left-0 w-0.5 rounded-full bg-cyan-400"
+            />
             <span class="flex items-center gap-2.5">
-              <component :is="item.icon" class="h-4 w-4" />
+              <component
+                :is="item.icon"
+                class="h-4 w-4 transition-colors duration-150"
+                :class="activeView === item.id ? 'text-cyan-400' : 'text-slate-500 group-hover:text-slate-300'"
+              />
               <span>{{ item.label }}</span>
             </span>
             <span
               v-if="item.id === 'approvals' && pendingApprovalsCount > 0"
-              class="inline-flex min-w-[20px] items-center justify-center rounded-full border border-red-500/50 bg-red-500/20 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-red-300 animate-pulse"
+              class="inline-flex min-w-[20px] items-center justify-center rounded-full border border-red-500/50 bg-red-500/20 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-red-300 tabular-nums animate-pulse"
               :title="`${pendingApprovalsCount} 项高危调用待人工审批`"
             >
               {{ pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount }}
@@ -233,16 +241,16 @@ onBeforeUnmount(() => {
       </nav>
 
       <!-- 底部服务状态 -->
-      <div class="border-t border-[#1E293B] px-4 py-3 text-[11px] text-slate-400">
-        <div class="flex items-center justify-between">
-          <span class="flex items-center gap-1.5">
+      <div class="border-t border-[#1E293B] px-3.5 py-2.5 text-[11px] text-slate-400">
+        <div class="flex items-center justify-between gap-2">
+          <span class="flex items-center gap-1.5 truncate">
             <span
-              class="h-2 w-2 rounded-full"
-              :class="backendOnline ? 'bg-emerald-400' : 'bg-amber-400'"
+              class="h-2 w-2 shrink-0 rounded-full"
+              :class="backendOnline ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.5)]' : 'bg-amber-400'"
             />
-            <span>{{ backendOnline ? '引擎服务在线' : '等待后端连接' }}</span>
+            <span class="truncate">{{ backendOnline ? '引擎服务在线' : '等待后端连接' }}</span>
           </span>
-          <Badge variant="slate" class="font-mono-code text-[10px]">
+          <Badge variant="slate" class="shrink-0 font-mono-code text-[10px] tabular-nums">
             {{ health?.version || 'OSS' }}
           </Badge>
         </div>

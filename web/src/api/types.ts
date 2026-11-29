@@ -544,6 +544,7 @@ export interface ToolSpec {
   description: string
   parameters_schema?: Record<string, unknown> | string
   enabled: boolean
+  read_only?: boolean
   call_count: number
 }
 

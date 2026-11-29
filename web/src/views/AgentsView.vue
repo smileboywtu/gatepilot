@@ -1,15 +1,27 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Bot, Check, Edit3, RefreshCw, Save, ShieldCheck, Wrench } from 'lucide-vue-next'
-import Card from '@/components/ui/Card.vue'
+import {
+  Bot,
+  Check,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  ShieldCheck,
+  Wrench,
+  X,
+} from 'lucide-vue-next'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
-import Dialog from '@/components/ui/Dialog.vue'
 import { listAgents, listLLMProfiles, listTools, updateAgent } from '@/api/client'
 import type { AgentProfile, LLMProfile, ToolSpec } from '@/api/types'
+import { getToolCategoryLabel, sortToolCategories } from '@/lib/toolCategories'
+
+type DetailTab = 'prompt' | 'tools'
 
 const loading = ref(false)
+const saving = ref(false)
 const errorMsg = ref('')
 const feedbackMsg = ref('')
 
@@ -17,13 +29,11 @@ const agents = ref<AgentProfile[]>([])
 const llmProfiles = ref<LLMProfile[]>([])
 const tools = ref<ToolSpec[]>([])
 
-const editModalOpen = ref(false)
-const saving = ref(false)
-const modalError = ref('')
+const selectedAgentId = ref<string>('')
+const activeTab = ref<DetailTab>('prompt')
 
-const editId = ref('')
+// 编辑草稿状态
 const editName = ref('')
-const editRole = ref('')
 const editDescription = ref('')
 const editSystemPrompt = ref('')
 const editLlmProfileId = ref('')
@@ -31,30 +41,167 @@ const editMaxTurns = ref(0)
 const editEnabledTools = ref<string[]>([])
 const editEnabled = ref(true)
 
+// 工具权限筛选状态
+const toolKeyword = ref('')
+const toolCategoryFilter = ref('all')
+
 const ROLE_META: Record<
   string,
-  { label: string; badge: 'purple' | 'cyan' | 'emerald' | 'amber' | 'coral' | 'slate' }
+  {
+    label: string
+    shortLabel: string
+    badge: 'purple' | 'cyan' | 'emerald' | 'amber' | 'coral' | 'slate'
+    dotClass: string
+  }
 > = {
-  mainagent: { label: '主控指挥 (MainAgent)', badge: 'amber' },
-  goals: { label: '目标拆解 (Goals)', badge: 'coral' },
-  planner: { label: '主控规划 (Planner)', badge: 'purple' },
-  worker: { label: '并发执行 (Worker)', badge: 'cyan' },
-  retester: { label: '复测专家 (Retester)', badge: 'emerald' },
+  mainagent: {
+    label: '主控指挥 (MainAgent)',
+    shortLabel: '主控指挥',
+    badge: 'amber',
+    dotClass: 'bg-amber-400',
+  },
+  goals: {
+    label: '目标拆解 (Goals)',
+    shortLabel: '目标拆解',
+    badge: 'coral',
+    dotClass: 'bg-red-400',
+  },
+  planner: {
+    label: '主控规划 (Planner)',
+    shortLabel: '主控规划',
+    badge: 'purple',
+    dotClass: 'bg-purple-400',
+  },
+  worker: {
+    label: '并发执行 (Worker)',
+    shortLabel: '并发执行',
+    badge: 'cyan',
+    dotClass: 'bg-cyan-400',
+  },
+  retester: {
+    label: '复测专家 (Retester)',
+    shortLabel: '复测专家',
+    badge: 'emerald',
+    dotClass: 'bg-emerald-400',
+  },
 }
 
 function getRoleMeta(agent: AgentProfile) {
-  return ROLE_META[agent.role] ?? ROLE_META[agent.id] ?? { label: agent.role || agent.id, badge: 'slate' as const }
+  return (
+    ROLE_META[agent.role] ??
+    ROLE_META[agent.id] ?? {
+      label: agent.role || agent.id,
+      shortLabel: agent.role || agent.id,
+      badge: 'slate' as const,
+      dotClass: 'bg-slate-400',
+    }
+  )
 }
+
+const selectedAgent = computed<AgentProfile | null>(() => {
+  return agents.value.find((a) => a.id === selectedAgentId.value) ?? null
+})
 
 const enabledProfiles = computed(() => llmProfiles.value.filter((p) => p.enabled))
 
-function getProfileName(profileId: string): string {
-  if (!profileId) return '跟随默认 LLM 链'
-  const found = llmProfiles.value.find((p) => p.id === profileId)
-  return found ? `${found.name} (${found.model})` : profileId
+const isDirty = computed(() => {
+  const a = selectedAgent.value
+  if (!a) return false
+  if (editName.value !== a.name) return true
+  if (editDescription.value !== (a.description || '')) return true
+  if (editSystemPrompt.value !== (a.system_prompt || '')) return true
+  if (editLlmProfileId.value !== (a.llm_profile_id || '')) return true
+  if (editMaxTurns.value !== (a.max_turns ?? 0)) return true
+  if (editEnabled.value !== a.enabled) return true
+
+  const origTools = [...(a.enabled_tools || [])].sort()
+  const currTools = [...editEnabledTools.value].sort()
+  if (origTools.length !== currTools.length) return true
+  for (let i = 0; i < origTools.length; i++) {
+    if (origTools[i] !== currTools[i]) return true
+  }
+  return false
+})
+
+const promptStats = computed(() => {
+  const text = editSystemPrompt.value || ''
+  const chars = text.length
+  const lines = text ? text.split('\n').length : 0
+  return { chars, lines }
+})
+
+const toolCategories = computed(() => {
+  const set = new Set<string>()
+  for (const t of tools.value) {
+    if (t.category) set.add(t.category)
+  }
+  return sortToolCategories(Array.from(set))
+})
+
+const filteredTools = computed(() => {
+  const kw = toolKeyword.value.trim().toLowerCase()
+  return tools.value.filter((t) => {
+    if (toolCategoryFilter.value !== 'all' && t.category !== toolCategoryFilter.value) return false
+    if (!kw) return true
+    const catLabel = getToolCategoryLabel(t.category).toLowerCase()
+    return (
+      t.name.toLowerCase().includes(kw) ||
+      (t.display_name || '').toLowerCase().includes(kw) ||
+      (t.description || '').toLowerCase().includes(kw) ||
+      catLabel.includes(kw)
+    )
+  })
+})
+
+function syncDraftFromAgent(agent: AgentProfile) {
+  editName.value = agent.name
+  editDescription.value = agent.description || ''
+  editSystemPrompt.value = agent.system_prompt || ''
+  editLlmProfileId.value = agent.llm_profile_id || ''
+  editMaxTurns.value = agent.max_turns ?? 0
+  editEnabledTools.value = [...(agent.enabled_tools || [])]
+  editEnabled.value = agent.enabled
 }
 
-async function loadAll() {
+function selectAgent(agent: AgentProfile) {
+  if (agent.id === selectedAgentId.value) return
+  if (isDirty.value && !window.confirm('当前 Agent 有未保存的修改，切换将放弃更改，是否继续？')) {
+    return
+  }
+  selectedAgentId.value = agent.id
+  syncDraftFromAgent(agent)
+  errorMsg.value = ''
+  feedbackMsg.value = ''
+}
+
+function resetDraft() {
+  if (!selectedAgent.value) return
+  syncDraftFromAgent(selectedAgent.value)
+  errorMsg.value = ''
+}
+
+function toggleTool(toolName: string) {
+  if (editEnabledTools.value.includes(toolName)) {
+    editEnabledTools.value = editEnabledTools.value.filter((t) => t !== toolName)
+  } else {
+    editEnabledTools.value = [...editEnabledTools.value, toolName]
+  }
+}
+
+function selectAllFilteredTools() {
+  const set = new Set(editEnabledTools.value)
+  for (const t of filteredTools.value) {
+    set.add(t.name)
+  }
+  editEnabledTools.value = Array.from(set)
+}
+
+function clearFilteredTools() {
+  const toRemove = new Set(filteredTools.value.map((t) => t.name))
+  editEnabledTools.value = editEnabledTools.value.filter((name) => !toRemove.has(name))
+}
+
+async function loadAll(preserveSelection = true) {
   loading.value = true
   errorMsg.value = ''
   try {
@@ -69,6 +216,15 @@ async function loadAll() {
     agents.value = agentList
     llmProfiles.value = poolRes.profiles
     tools.value = toolList
+
+    if (agentList.length > 0) {
+      const target =
+        (preserveSelection && agentList.find((a) => a.id === selectedAgentId.value)) || agentList[0]
+      selectedAgentId.value = target.id
+      syncDraftFromAgent(target)
+    } else {
+      selectedAgentId.value = ''
+    }
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '加载 Agent 配置失败'
   } finally {
@@ -76,36 +232,16 @@ async function loadAll() {
   }
 }
 
-function openEdit(agent: AgentProfile) {
-  editId.value = agent.id
-  editName.value = agent.name
-  editRole.value = agent.role
-  editDescription.value = agent.description
-  editSystemPrompt.value = agent.system_prompt
-  editLlmProfileId.value = agent.llm_profile_id || ''
-  editMaxTurns.value = agent.max_turns ?? 0
-  editEnabledTools.value = [...(agent.enabled_tools || [])]
-  editEnabled.value = agent.enabled
-  modalError.value = ''
-  editModalOpen.value = true
-}
-
-function toggleTool(toolName: string) {
-  if (editEnabledTools.value.includes(toolName)) {
-    editEnabledTools.value = editEnabledTools.value.filter((t) => t !== toolName)
-  } else {
-    editEnabledTools.value = [...editEnabledTools.value, toolName]
-  }
-}
-
 async function handleSave() {
-  if (!editId.value) return
+  if (!selectedAgent.value) return
   saving.value = true
-  modalError.value = ''
+  errorMsg.value = ''
   feedbackMsg.value = ''
+  const targetId = selectedAgent.value.id
+  const nextName = editName.value.trim() || targetId
   try {
-    await updateAgent(editId.value, {
-      name: editName.value.trim() || editId.value,
+    await updateAgent(targetId, {
+      name: nextName,
       description: editDescription.value.trim(),
       system_prompt: editSystemPrompt.value,
       llm_profile_id: editLlmProfileId.value,
@@ -113,188 +249,366 @@ async function handleSave() {
       enabled_tools: editEnabledTools.value,
       enabled: editEnabled.value,
     })
-    editModalOpen.value = false
-    feedbackMsg.value = `已保存 Agent「${editName.value}」配置并同步至运行引擎`
-    await loadAll()
+    feedbackMsg.value = `已保存 Agent「${nextName}」配置并同步至运行引擎`
+    await loadAll(true)
   } catch (err) {
-    modalError.value = err instanceof Error ? err.message : '保存 Agent 配置失败'
+    errorMsg.value = err instanceof Error ? err.message : '保存 Agent 配置失败'
   } finally {
     saving.value = false
   }
 }
 
 onMounted(() => {
-  loadAll()
+  loadAll(false)
 })
 </script>
 
 <template>
-  <div class="space-y-6">
+  <div class="space-y-4">
+    <!-- 紧凑页头 -->
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-semibold text-slate-100">Agent 角色管理</h1>
-        <p class="mt-0.5 text-xs text-slate-400">
-          统一管理 MainAgent（主控指挥）、Goals（目标与约束拆解）、Planner（规划者）、Worker（执行者）与 Retester（复测专家）的系统提示词、专属模型、最大轮数与工具权限
-        </p>
+      <div class="flex min-w-0 items-center gap-3">
+        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
+          <Bot class="h-4 w-4" />
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2.5">
+            <h1 class="text-lg font-semibold tracking-tight text-slate-100">Agent 角色管理</h1>
+            <Badge variant="slate" class="font-mono-code text-[11px] tabular-nums">
+              {{ agents.length }} 个内置角色
+            </Badge>
+          </div>
+          <p class="truncate text-xs text-slate-400">
+            统一编排各内置 Agent 的系统提示词、运行轮数上限与结构化工具调用权限
+          </p>
+        </div>
       </div>
-      <Button variant="outline" size="sm" :disabled="loading" @click="loadAll">
+
+      <Button variant="outline" size="sm" :disabled="loading" @click="loadAll(true)">
         <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
         <span>刷新</span>
       </Button>
     </div>
 
+    <!-- 反馈提示条 -->
     <div
       v-if="errorMsg"
-      class="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
+      class="flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs text-red-300"
     >
-      {{ errorMsg }}
+      <span>{{ errorMsg }}</span>
+      <button
+        type="button"
+        class="rounded p-0.5 text-red-300/80 hover:bg-red-500/20 hover:text-red-200 cursor-pointer"
+        aria-label="关闭错误提示"
+        @click="errorMsg = ''"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
     </div>
     <div
       v-if="feedbackMsg"
-      class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300"
+      class="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300"
     >
-      {{ feedbackMsg }}
+      <span>{{ feedbackMsg }}</span>
+      <button
+        type="button"
+        class="rounded p-0.5 text-emerald-300/80 hover:bg-emerald-500/20 hover:text-emerald-200 cursor-pointer"
+        aria-label="关闭反馈提示"
+        @click="feedbackMsg = ''"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
     </div>
 
-    <div v-if="!agents.length && !loading" class="rounded-2xl border border-dashed border-[#1E293B] py-14 text-center text-xs text-slate-500">
+    <div
+      v-if="!agents.length && !loading"
+      class="rounded-xl border border-dashed border-[#1E293B] py-16 text-center text-xs text-slate-500"
+    >
       暂无 Agent 角色配置。
     </div>
 
-    <div v-else class="grid grid-cols-1 gap-4 lg:grid-cols-3">
-      <Card
-        v-for="agent in agents"
-        :key="agent.id"
-        class="flex flex-col justify-between space-y-4 hover:border-cyan-500/35"
-      >
-        <div class="space-y-3.5">
-          <div class="flex items-start justify-between gap-2">
-            <div class="space-y-1">
-              <div class="flex items-center gap-2">
-                <Bot class="h-4 w-4 text-cyan-400" />
-                <h2 class="text-sm font-semibold text-slate-100">{{ agent.name }}</h2>
-              </div>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Badge :variant="getRoleMeta(agent).badge" class="text-[10px]">
-                  {{ getRoleMeta(agent).label }}
-                </Badge>
-                <Badge :variant="agent.enabled ? 'emerald' : 'slate'" class="text-[10px]">
-                  {{ agent.enabled ? '已启用' : '已停用' }}
-                </Badge>
-              </div>
-            </div>
-            <Button variant="outline" size="sm" @click="openEdit(agent)">
-              <Edit3 class="h-3.5 w-3.5" />
-              <span>配置</span>
-            </Button>
+    <!-- 主从分栏工作台 -->
+    <div v-else class="flex flex-col gap-4 lg:flex-row lg:items-start">
+      <!-- 左侧角色列表轨（桌面 w-72，移动端横向滚动选择） -->
+      <aside class="w-full lg:w-72 lg:shrink-0">
+        <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/70 p-2">
+          <div class="hidden px-2 pt-1 pb-2 text-[11px] font-medium tracking-wider text-slate-500 lg:block">
+            角色列表
           </div>
+          <div class="flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:gap-1 lg:overflow-visible lg:pb-0">
+            <button
+              v-for="agent in agents"
+              :key="agent.id"
+              type="button"
+              class="group relative flex min-w-[200px] shrink-0 flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition-all duration-150 lg:min-w-0 lg:w-full cursor-pointer"
+              :class="
+                selectedAgentId === agent.id
+                  ? 'border-cyan-500/45 bg-cyan-500/10 text-slate-100'
+                  : 'border-transparent bg-transparent text-slate-300 hover:border-[#1E293B] hover:bg-[#1E293B]/45'
+              "
+              @click="selectAgent(agent)"
+            >
+              <span
+                v-if="selectedAgentId === agent.id"
+                class="hidden lg:block absolute top-2 bottom-2 left-0 w-0.5 rounded-full bg-cyan-400"
+              />
 
-          <p class="text-xs leading-relaxed text-slate-400">{{ agent.description }}</p>
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex min-w-0 items-center gap-2">
+                  <span
+                    class="h-2 w-2 shrink-0 rounded-full"
+                    :class="getRoleMeta(agent).dotClass"
+                  />
+                  <span class="truncate text-sm font-semibold text-slate-100">{{ agent.name }}</span>
+                </div>
+                <span
+                  v-if="selectedAgentId === agent.id && isDirty"
+                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
+                  title="有未保存修改"
+                />
+                <span
+                  v-else-if="!agent.enabled"
+                  class="shrink-0 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-500"
+                >
+                  已停用
+                </span>
+              </div>
 
-          <div class="space-y-1.5 rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3 text-[11px]">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-slate-500">绑定 LLM</span>
-              <span class="truncate font-mono-code text-cyan-300">{{ getProfileName(agent.llm_profile_id) }}</span>
-            </div>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-slate-500">最大轮数</span>
-              <span class="font-mono-code text-slate-200">
-                {{ agent.max_turns === 0 ? '不限轮数（按运行时间控制）' : `${agent.max_turns} 轮` }}
+              <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                <span class="truncate">{{ getRoleMeta(agent).shortLabel }}</span>
+                <div class="flex shrink-0 items-center gap-2 font-mono-code text-[10px] text-slate-400 tabular-nums">
+                  <span>{{ agent.max_turns === 0 ? '不限' : `${agent.max_turns} 轮` }}</span>
+                  <span class="text-slate-600">·</span>
+                  <span>{{ (agent.enabled_tools || []).length }} 工具</span>
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右侧内联详情与编辑面板 -->
+      <section
+        v-if="selectedAgent"
+        class="min-w-0 flex-1 overflow-hidden rounded-xl border border-[#1E293B] bg-[#0F172A]/70"
+      >
+        <!-- 顶部操作栏 -->
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] bg-[#020617]/55 px-5 py-3.5">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 class="text-base font-semibold text-slate-100">{{ selectedAgent.name }}</h2>
+            <Badge :variant="getRoleMeta(selectedAgent).badge" class="text-[11px]">
+              {{ getRoleMeta(selectedAgent).label }}
+            </Badge>
+
+            <div class="ml-1 flex items-center gap-2 border-l border-[#1E293B] pl-3">
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="editEnabled"
+                aria-label="启停当前 Agent"
+                class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer"
+                :class="
+                  editEnabled
+                    ? 'border-emerald-500/60 bg-emerald-500/25'
+                    : 'border-[#334155] bg-[#020617]'
+                "
+                @click="editEnabled = !editEnabled"
+              >
+                <span
+                  class="inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150"
+                  :class="editEnabled ? 'translate-x-4 bg-emerald-300' : 'translate-x-0.5 bg-slate-500'"
+                />
+              </button>
+              <span class="text-xs" :class="editEnabled ? 'text-emerald-300' : 'text-slate-500'">
+                {{ editEnabled ? '已启用' : '已停用' }}
               </span>
             </div>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-slate-500">可用工具数</span>
-              <span class="font-mono-code text-emerald-300">{{ (agent.enabled_tools || []).length }} 个</span>
-            </div>
-          </div>
 
-          <!-- 工具徽章 -->
-          <div v-if="agent.enabled_tools?.length" class="flex flex-wrap gap-1">
-            <Badge
-              v-for="t in agent.enabled_tools"
-              :key="t"
-              variant="slate"
-              class="font-mono-code text-[10px]"
-            >
-              {{ t }}
+            <Badge v-if="isDirty" variant="amber" class="text-[11px]">
+              有未保存修改
             </Badge>
           </div>
 
-          <!-- System Prompt 预览 -->
-          <div class="space-y-1">
-            <div class="text-[11px] font-medium text-slate-500">系统提示词（System Prompt）预览</div>
-            <pre class="max-h-28 overflow-hidden rounded-lg border border-[#1E293B] bg-[#020617]/80 p-2.5 whitespace-pre-wrap font-mono-code text-[11px] text-slate-400">{{
-              agent.system_prompt
-            }}</pre>
-          </div>
-        </div>
-      </Card>
-    </div>
-
-    <!-- 编辑 Agent 弹窗 -->
-    <Dialog
-      :open="editModalOpen"
-      :title="`配置 Agent · ${editName}`"
-      description="修改后的系统提示词、绑定模型、轮数上限与工具权限将立即作用于新派发的探索轮次"
-      max-width-class="max-w-3xl"
-      @close="editModalOpen = false"
-    >
-      <div class="space-y-4">
-        <div
-          v-if="modalError"
-          class="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300"
-        >
-          {{ modalError }}
-        </div>
-
-        <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-          <div>
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">显示名称</label>
-            <Input v-model="editName" />
-          </div>
-          <div>
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">最大轮数（0 = 不限轮数，按运行时间控制）</label>
-            <Input
-              :model-value="String(editMaxTurns)"
-              type="number"
-              class="font-mono-code"
-              @update:model-value="(v) => (editMaxTurns = Math.max(0, Math.min(100, Number(v) || 0)))"
-            />
-          </div>
-          <div class="sm:col-span-2">
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">专属 LLM 模型绑定（同步至全局路由）</label>
-            <select
-              v-model="editLlmProfileId"
-              class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-3 py-2 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
-            >
-              <option value="">跟随默认 LLM 故障转移链</option>
-              <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                {{ p.name }} ({{ p.model }})
-              </option>
-            </select>
+          <div class="flex items-center gap-2">
+            <Button variant="outline" size="sm" :disabled="!isDirty || saving" @click="resetDraft">
+              <RotateCcw class="h-3.5 w-3.5" />
+              <span>重置</span>
+            </Button>
+            <Button variant="primary" size="sm" :disabled="!isDirty || saving" @click="handleSave">
+              <Save class="h-3.5 w-3.5" />
+              <span>{{ saving ? '保存中...' : '保存配置' }}</span>
+            </Button>
           </div>
         </div>
 
-        <!-- 启用工具多选 -->
-        <div class="space-y-2">
-          <div class="flex items-center gap-1.5 text-xs font-medium text-slate-200">
-            <Wrench class="h-3.5 w-3.5 text-cyan-400" />
-            <span>允许调用的工具列表（已选 {{ editEnabledTools.length }} 项）</span>
+        <!-- 基础配置表单区 -->
+        <div class="border-b border-[#1E293B] px-5 py-4">
+          <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div>
+              <label class="mb-1.5 block text-xs font-medium text-slate-300">显示名称</label>
+              <Input v-model="editName" class="h-8.5 text-xs" />
+            </div>
+            <div>
+              <label class="mb-1.5 block text-xs font-medium text-slate-300">
+                最大轮数（0 = 不限轮数，按运行时间控制）
+              </label>
+              <Input
+                :model-value="String(editMaxTurns)"
+                type="number"
+                class="h-8.5 font-mono-code text-xs tabular-nums"
+                @update:model-value="(v) => (editMaxTurns = Math.max(0, Math.min(100, Number(v) || 0)))"
+              />
+            </div>
+            <div :class="enabledProfiles.length > 0 ? 'sm:col-span-1' : 'sm:col-span-2'">
+              <label class="mb-1.5 block text-xs font-medium text-slate-300">职责描述</label>
+              <Input v-model="editDescription" placeholder="简述该 Agent 的核心职责与协作定位" class="h-8.5 text-xs" />
+            </div>
+            <div v-if="enabledProfiles.length > 0">
+              <label class="mb-1.5 block text-xs font-medium text-slate-300">默认模型（可选）</label>
+              <select
+                v-model="editLlmProfileId"
+                class="h-8.5 w-full rounded-lg border border-[#1E293B] bg-[#020617] px-3 text-xs text-slate-100 transition-colors focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+              >
+                <option value="">跟随默认模型链</option>
+                <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
+                  {{ p.name }} ({{ p.model }})
+                </option>
+              </select>
+            </div>
           </div>
-          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        </div>
+
+        <!-- 内层标签栏：系统提示词 | 工具权限 -->
+        <div class="flex items-center justify-between gap-3 border-b border-[#1E293B] bg-[#020617]/35 px-5">
+          <div class="flex items-center gap-1">
             <button
-              v-for="tool in tools"
+              type="button"
+              class="relative inline-flex items-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer"
+              :class="activeTab === 'prompt' ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'"
+              @click="activeTab = 'prompt'"
+            >
+              <ShieldCheck class="h-3.5 w-3.5" />
+              <span>系统提示词</span>
+              <span
+                v-if="activeTab === 'prompt'"
+                class="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-cyan-400"
+              />
+            </button>
+
+            <button
+              type="button"
+              class="relative inline-flex items-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer"
+              :class="activeTab === 'tools' ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'"
+              @click="activeTab = 'tools'"
+            >
+              <Wrench class="h-3.5 w-3.5" />
+              <span class="tabular-nums">工具权限（已选 {{ editEnabledTools.length }}/{{ tools.length }}）</span>
+              <span
+                v-if="activeTab === 'tools'"
+                class="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-cyan-400"
+              />
+            </button>
+          </div>
+
+          <div v-if="activeTab === 'prompt'" class="font-mono-code text-[11px] text-slate-500 tabular-nums">
+            {{ promptStats.chars.toLocaleString() }} 字符 · {{ promptStats.lines }} 行
+          </div>
+        </div>
+
+        <!-- Tab 1: 系统提示词编辑器 -->
+        <div v-if="activeTab === 'prompt'" class="p-5">
+          <textarea
+            v-model="editSystemPrompt"
+            placeholder="输入该 Agent 的系统提示词（System Prompt）..."
+            class="min-h-[360px] w-full resize-y rounded-xl border border-[#1E293B] bg-[#020617] p-4 font-mono-code text-xs leading-relaxed text-slate-100 placeholder:text-slate-600 transition-colors focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+          />
+        </div>
+
+        <!-- Tab 2: 结构化工具权限选择器 -->
+        <div v-else class="space-y-3.5 p-5">
+          <!-- 工具筛选与批量操作栏 -->
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div class="relative w-full sm:w-64">
+              <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-500" />
+              <Input
+                v-model="toolKeyword"
+                placeholder="筛选工具名称或标识符..."
+                class="h-8 pl-8 pr-7 text-xs"
+              />
+              <button
+                v-if="toolKeyword"
+                type="button"
+                class="absolute top-2 right-2 rounded p-0.5 text-slate-500 hover:text-slate-200 cursor-pointer"
+                aria-label="清空工具搜索"
+                @click="toolKeyword = ''"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <Button variant="outline" size="sm" :disabled="!filteredTools.length" @click="selectAllFilteredTools">
+                全选当前
+              </Button>
+              <Button variant="ghost" size="sm" :disabled="!filteredTools.length" @click="clearFilteredTools">
+                清空当前
+              </Button>
+            </div>
+          </div>
+
+          <!-- 分类胶囊 -->
+          <div class="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              class="rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors duration-150 cursor-pointer"
+              :class="
+                toolCategoryFilter === 'all'
+                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                  : 'border-transparent bg-[#020617]/60 text-slate-400 hover:bg-[#1E293B]/70 hover:text-slate-200'
+              "
+              @click="toolCategoryFilter = 'all'"
+            >
+              全部分类 ({{ tools.length }})
+            </button>
+            <button
+              v-for="cat in toolCategories"
+              :key="cat"
+              type="button"
+              class="rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors duration-150 cursor-pointer"
+              :class="
+                toolCategoryFilter === cat
+                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                  : 'border-transparent bg-[#020617]/60 text-slate-400 hover:bg-[#1E293B]/70 hover:text-slate-200'
+              "
+              @click="toolCategoryFilter = cat"
+            >
+              {{ getToolCategoryLabel(cat) }}
+            </button>
+          </div>
+
+          <!-- 2-3 列紧凑可选工具网格 -->
+          <div
+            v-if="!filteredTools.length"
+            class="rounded-xl border border-dashed border-[#1E293B] py-10 text-center text-xs text-slate-500"
+          >
+            当前筛选条件下无匹配工具
+          </div>
+
+          <div v-else class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            <button
+              v-for="tool in filteredTools"
               :key="tool.name"
               type="button"
-              class="flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-pointer"
+              class="flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-all duration-150 cursor-pointer"
               :class="
                 editEnabledTools.includes(tool.name)
-                  ? 'border-cyan-500/50 bg-cyan-500/10 text-slate-100'
-                  : 'border-[#1E293B] bg-[#020617]/70 text-slate-400 hover:border-slate-600'
+                  ? 'border-cyan-500/45 bg-cyan-500/10 text-slate-100'
+                  : 'border-[#1E293B] bg-[#020617]/65 text-slate-400 hover:border-slate-600 hover:text-slate-200'
               "
               @click="toggleTool(tool.name)"
             >
               <span
-                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border"
+                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors"
                 :class="
                   editEnabledTools.includes(tool.name)
                     ? 'border-cyan-400 bg-cyan-500 text-slate-950'
@@ -303,35 +617,27 @@ onMounted(() => {
               >
                 <Check v-if="editEnabledTools.includes(tool.name)" class="h-3 w-3 stroke-[3]" />
               </span>
-              <div class="min-w-0">
-                <div class="text-xs font-medium">{{ tool.display_name || tool.name }}</div>
-                <div class="truncate font-mono-code text-[10px] text-slate-500">{{ tool.name }}</div>
+
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1.5">
+                  <span class="truncate text-xs font-medium text-slate-100">
+                    {{ tool.display_name || tool.name }}
+                  </span>
+                  <span
+                    v-if="tool.read_only"
+                    class="shrink-0 rounded border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.2 text-[10px] text-cyan-300"
+                  >
+                    只读
+                  </span>
+                </div>
+                <div class="mt-0.5 truncate font-mono-code text-[10px] text-slate-500">
+                  {{ tool.name }}
+                </div>
               </div>
             </button>
           </div>
         </div>
-
-        <!-- System Prompt 编辑 -->
-        <div>
-          <label class="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-200">
-            <ShieldCheck class="h-3.5 w-3.5 text-emerald-400" />
-            <span>系统提示词（System Prompt）</span>
-          </label>
-          <textarea
-            v-model="editSystemPrompt"
-            rows="10"
-            class="w-full rounded-xl border border-[#1E293B] bg-[#020617] p-3 font-mono-code text-xs leading-relaxed text-slate-100 focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
-          />
-        </div>
-      </div>
-
-      <template #footer>
-        <Button variant="outline" @click="editModalOpen = false">取消</Button>
-        <Button variant="primary" :disabled="saving" @click="handleSave">
-          <Save class="h-4 w-4" />
-          <span>{{ saving ? '保存中...' : '保存 Agent 配置' }}</span>
-        </Button>
-      </template>
-    </Dialog>
+      </section>
+    </div>
   </div>
 </template>
