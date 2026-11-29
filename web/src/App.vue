@@ -76,7 +76,7 @@ const navGroups: Array<{
       { id: 'dashboard', label: '仪表盘', icon: LayoutDashboard },
       { id: 'tasks', label: '任务', icon: ListChecks },
       { id: 'approvals', label: '拦截审批', icon: ShieldAlert },
-      { id: 'assets', label: '资产图', icon: Network },
+      { id: 'assets', label: '资产库', icon: Network },
       { id: 'traffic', label: '流量录制', icon: Radio },
     ],
   },

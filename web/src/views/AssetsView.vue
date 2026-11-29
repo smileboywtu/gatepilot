@@ -1,9 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { VueFlow, type Edge, type Node } from '@vue-flow/core'
-import { Background } from '@vue-flow/background'
-import { Controls } from '@vue-flow/controls'
-import { CheckCircle2, List, Network, Play, RefreshCw, Search, Upload } from 'lucide-vue-next'
+import {
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  Globe,
+  Link2,
+  Play,
+  RefreshCw,
+  Search,
+  Shield,
+  Upload,
+  X,
+} from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -17,98 +28,79 @@ const emit = defineEmits<{
   launchTaskFromUrl: [payload: { url: string; company?: string }]
 }>()
 
-const viewMode = ref<'graph' | 'list'>('graph')
+type DrillLevel = 'company' | 'domain' | 'url'
+
+interface UrlRow {
+  id: string
+  url: string
+  label: string
+  method: string
+  domain: string
+  company: string
+  entryType: string
+  authMethod: string
+  defenses: string[]
+  tested: boolean
+}
+
+interface DomainRow {
+  id: string
+  domain: string
+  company: string
+  urlCount: number
+  testedCount: number
+  untestedCount: number
+  coveragePercent: number
+}
+
+interface CompanyRow {
+  id: string
+  company: string
+  domainCount: number
+  urlCount: number
+  testedCount: number
+  coveragePercent: number
+}
+
+const activeLevel = ref<DrillLevel>('company')
+const selectedCompany = ref<string | null>(null)
+const selectedDomain = ref<string | null>(null)
+const keyword = ref('')
 const loading = ref(false)
 const importOpen = ref(false)
-const keyword = ref('')
-const kindFilter = ref('all')
-const companyFilter = ref('all')
-const domainFilter = ref('all')
 const feedbackMsg = ref('')
 
 const nodes = ref<AssetNode[]>([])
 const edges = ref<AssetEdge[]>([])
-const selectedNodeId = ref<string | null>(null)
 
-const ASSET_KIND_META: Record<
-  string,
-  {
-    label: string
-    border: string
-    bg: string
-    badge: 'purple' | 'cyan' | 'emerald' | 'amber' | 'coral' | 'slate'
-    rank: number
+const URL_KINDS = new Set(['url', 'entry_point', 'endpoint'])
+
+function isUrlKind(kind: string): boolean {
+  return URL_KINDS.has(kind)
+}
+
+function parseHostFromUrl(raw: string): string {
+  if (!raw) return ''
+  try {
+    return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).host
+  } catch {
+    return ''
   }
-> = {
-  company: {
-    label: '公司',
-    border: '#A855F7',
-    bg: 'rgba(168, 85, 247, 0.16)',
-    badge: 'purple',
-    rank: 0,
-  },
-  domain: {
-    label: '域名',
-    border: '#06B6D4',
-    bg: 'rgba(6, 182, 212, 0.14)',
-    badge: 'cyan',
-    rank: 1,
-  },
-  url: {
-    label: 'URL',
-    border: '#10B981',
-    bg: 'rgba(16, 185, 129, 0.14)',
-    badge: 'emerald',
-    rank: 2,
-  },
-  entry_point: {
-    label: 'URL / 入口',
-    border: '#10B981',
-    bg: 'rgba(16, 185, 129, 0.14)',
-    badge: 'emerald',
-    rank: 2,
-  },
-  endpoint: {
-    label: 'URL / 接口',
-    border: '#F59E0B',
-    bg: 'rgba(245, 158, 11, 0.14)',
-    badge: 'amber',
-    rank: 2,
-  },
-  defense_control: {
-    label: '防护组件',
-    border: '#34D399',
-    bg: 'rgba(52, 211, 153, 0.12)',
-    badge: 'emerald',
-    rank: 3,
-  },
-  auth_method: {
-    label: '验证方式',
-    border: '#F59E0B',
-    bg: 'rgba(245, 158, 11, 0.12)',
-    badge: 'amber',
-    rank: 3,
-  },
 }
 
 function getNodeCompany(n: AssetNode): string {
-  if (n.kind === 'company') return n.label
+  if (n.kind === 'company') return n.label.trim()
   const meta = n.metadata || {}
-  return n.company || String(meta.company || '') || ''
+  return (n.company || String(meta.company || '')).trim()
 }
 
 function getNodeDomain(n: AssetNode): string {
-  if (n.kind === 'domain') return n.label
+  if (n.kind === 'domain') return n.label.trim()
   const meta = n.metadata || {}
-  if (n.domain) return n.domain
-  if (meta.domain) return String(meta.domain)
-  if (n.url) {
-    try {
-      return new URL(/^https?:\/\//i.test(n.url) ? n.url : `https://${n.url}`).host
-    } catch {
-      return ''
-    }
-  }
+  const direct = (n.domain || String(meta.domain || meta.host || '')).trim()
+  if (direct) return direct
+  if (n.url) return parseHostFromUrl(n.url)
+  if (isUrlKind(n.kind) && n.label) return parseHostFromUrl(n.label)
   return ''
 }
 
@@ -116,6 +108,22 @@ function isNodeTested(n: AssetNode): boolean {
   if (typeof n.tested === 'boolean') return n.tested
   const meta = n.metadata || {}
   return Boolean(meta.tested)
+}
+
+function methodBadgeVariant(method: string): 'cyan' | 'amber' | 'purple' | 'coral' | 'slate' {
+  switch (method.toUpperCase()) {
+    case 'GET':
+      return 'cyan'
+    case 'POST':
+      return 'amber'
+    case 'PUT':
+    case 'PATCH':
+      return 'purple'
+    case 'DELETE':
+      return 'coral'
+    default:
+      return 'slate'
+  }
 }
 
 async function loadAssets() {
@@ -129,146 +137,330 @@ async function loadAssets() {
   }
 }
 
-const availableCompanies = computed(() => {
-  const set = new Set<string>()
+// 从全局资产图派生三层结构（公司 -> 域名 -> URL / 端点）
+const derivedAssets = computed(() => {
+  const nodeById = new Map<string, AssetNode>()
   for (const n of nodes.value) {
-    const c = getNodeCompany(n)
-    if (c) set.add(c)
+    nodeById.set(n.id, n)
   }
-  return Array.from(set).sort()
-})
 
-const availableDomains = computed(() => {
-  const set = new Set<string>()
-  for (const n of nodes.value) {
-    if (companyFilter.value !== 'all') {
-      const c = getNodeCompany(n)
-      if (c && c !== companyFilter.value) continue
+  // 边关系索引：owns (company->domain), exposes (domain->url), protected_by (url->defense_control)
+  const domainIdToCompany = new Map<string, string>()
+  const domainKeyToCompany = new Map<string, string>()
+  const urlIdToDomain = new Map<string, string>()
+  const urlIdToDefenses = new Map<string, Set<string>>()
+  const urlIdToAuths = new Map<string, Set<string>>()
+
+  const addDefense = (urlId: string, label: string) => {
+    const clean = label.trim()
+    if (!clean) return
+    let set = urlIdToDefenses.get(urlId)
+    if (!set) {
+      set = new Set<string>()
+      urlIdToDefenses.set(urlId, set)
     }
-    const d = getNodeDomain(n)
-    if (d) set.add(d)
+    set.add(clean)
   }
-  return Array.from(set).sort()
-})
 
-const filteredNodes = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
-  return nodes.value.filter((n) => {
-    if (kindFilter.value !== 'all') {
-      if (kindFilter.value === 'url') {
-        if (!['url', 'entry_point', 'endpoint'].includes(n.kind)) return false
-      } else if (n.kind !== kindFilter.value) {
-        return false
+  const addAuth = (urlId: string, label: string) => {
+    const clean = label.trim()
+    if (!clean) return
+    let set = urlIdToAuths.get(urlId)
+    if (!set) {
+      set = new Set<string>()
+      urlIdToAuths.set(urlId, set)
+    }
+    set.add(clean)
+  }
+
+  for (const e of edges.value) {
+    const src = nodeById.get(e.source)
+    const tgt = nodeById.get(e.target)
+    if (!src || !tgt) continue
+
+    const rel = (e.relation || e.label || '').toLowerCase()
+    if (rel === 'owns' || (src.kind === 'company' && tgt.kind === 'domain')) {
+      const compName = getNodeCompany(src)
+      if (compName) {
+        domainIdToCompany.set(tgt.id, compName)
+        const dKey = getNodeDomain(tgt).toLowerCase()
+        if (dKey) domainKeyToCompany.set(dKey, compName)
+      }
+    } else if (rel === 'exposes' || (src.kind === 'domain' && isUrlKind(tgt.kind))) {
+      const domName = getNodeDomain(src)
+      if (domName) urlIdToDomain.set(tgt.id, domName)
+    } else if (rel === 'protected_by' || tgt.kind === 'defense_control' || src.kind === 'defense_control') {
+      if (isUrlKind(src.kind) && tgt.kind === 'defense_control') {
+        addDefense(src.id, tgt.defense_type || tgt.label)
+      } else if (src.kind === 'defense_control' && isUrlKind(tgt.kind)) {
+        addDefense(tgt.id, src.defense_type || src.label)
+      }
+    } else if (tgt.kind === 'auth_method' && isUrlKind(src.kind)) {
+      addAuth(src.id, tgt.auth_method || tgt.label)
+    } else if (src.kind === 'auth_method' && isUrlKind(tgt.kind)) {
+      addAuth(tgt.id, src.auth_method || src.label)
+    }
+  }
+
+  // 补充 domain 节点自身的 company 字段
+  for (const n of nodes.value) {
+    if (n.kind === 'domain') {
+      const dKey = getNodeDomain(n).toLowerCase()
+      const comp = domainIdToCompany.get(n.id) || getNodeCompany(n)
+      if (dKey && comp && !domainKeyToCompany.has(dKey)) {
+        domainKeyToCompany.set(dKey, comp)
       }
     }
-    if (companyFilter.value !== 'all') {
-      const c = getNodeCompany(n)
-      if (c !== companyFilter.value) return false
+  }
+
+  // 1. 构建 URL 列表
+  const urls: UrlRow[] = []
+  for (const n of nodes.value) {
+    if (!isUrlKind(n.kind)) continue
+    const meta = n.metadata || {}
+    const domain = urlIdToDomain.get(n.id) || getNodeDomain(n)
+    const domainKey = domain.toLowerCase()
+    const company = getNodeCompany(n) || (domainKey ? domainKeyToCompany.get(domainKey) || '' : '')
+    const method = (n.method || String(meta.method || '')).trim().toUpperCase()
+    const entryType =
+      (n.entry_type || String(meta.entry_type || '')).trim() ||
+      (n.kind === 'entry_point' ? '注册入口' : n.kind === 'endpoint' ? 'API 端点' : '')
+
+    const authSet = new Set<string>(urlIdToAuths.get(n.id) ?? [])
+    const directAuth = (n.auth_method || String(meta.auth_method || '')).trim()
+    if (directAuth) authSet.add(directAuth)
+
+    const defenseSet = new Set<string>(urlIdToDefenses.get(n.id) ?? [])
+    const directDefense = (n.defense_type || String(meta.control_type || meta.defense_type || '')).trim()
+    if (directDefense) defenseSet.add(directDefense)
+
+    urls.push({
+      id: n.id,
+      url: (n.url || n.label || '').trim(),
+      label: n.label,
+      method,
+      domain,
+      company,
+      entryType,
+      authMethod: Array.from(authSet).join(' / '),
+      defenses: Array.from(defenseSet),
+      tested: isNodeTested(n),
+    })
+  }
+
+  // 2. 构建 Domain 列表（显式 domain 节点 + URL 隐式归属域名）
+  const domainMap = new Map<
+    string,
+    { id: string; domain: string; company: string; urlCount: number; testedCount: number }
+  >()
+
+  for (const n of nodes.value) {
+    if (n.kind !== 'domain') continue
+    const domain = getNodeDomain(n)
+    if (!domain) continue
+    const key = domain.toLowerCase()
+    const comp = domainIdToCompany.get(n.id) || getNodeCompany(n) || domainKeyToCompany.get(key) || ''
+    if (!domainMap.has(key)) {
+      domainMap.set(key, { id: n.id, domain, company: comp, urlCount: 0, testedCount: 0 })
+    } else if (comp && !domainMap.get(key)!.company) {
+      domainMap.get(key)!.company = comp
     }
-    if (domainFilter.value !== 'all') {
-      const d = getNodeDomain(n)
-      if (n.kind !== 'company' && d !== domainFilter.value) return false
+  }
+
+  for (const u of urls) {
+    if (!u.domain) continue
+    const key = u.domain.toLowerCase()
+    let entry = domainMap.get(key)
+    if (!entry) {
+      entry = {
+        id: `domain:${key}`,
+        domain: u.domain,
+        company: u.company,
+        urlCount: 0,
+        testedCount: 0,
+      }
+      domainMap.set(key, entry)
+    } else if (u.company && !entry.company) {
+      entry.company = u.company
+    }
+    entry.urlCount += 1
+    if (u.tested) entry.testedCount += 1
+  }
+
+  const domains: DomainRow[] = Array.from(domainMap.values())
+    .map((d) => ({
+      id: d.id,
+      domain: d.domain,
+      company: d.company,
+      urlCount: d.urlCount,
+      testedCount: d.testedCount,
+      untestedCount: Math.max(0, d.urlCount - d.testedCount),
+      coveragePercent: d.urlCount > 0 ? Math.round((d.testedCount / d.urlCount) * 100) : 0,
+    }))
+    .sort((a, b) => b.urlCount - a.urlCount || a.domain.localeCompare(b.domain))
+
+  // 3. 构建 Company 列表（显式 company 节点 + 域名/URL 归属公司）
+  const companyMap = new Map<
+    string,
+    { id: string; company: string; domainKeys: Set<string>; urlCount: number; testedCount: number }
+  >()
+
+  const ensureCompany = (name: string, id?: string) => {
+    const clean = name.trim()
+    if (!clean) return null
+    const key = clean.toLowerCase()
+    let entry = companyMap.get(key)
+    if (!entry) {
+      entry = {
+        id: id || `company:${key}`,
+        company: clean,
+        domainKeys: new Set<string>(),
+        urlCount: 0,
+        testedCount: 0,
+      }
+      companyMap.set(key, entry)
+    }
+    return entry
+  }
+
+  for (const n of nodes.value) {
+    if (n.kind === 'company') {
+      ensureCompany(n.label, n.id)
+    }
+  }
+
+  for (const d of domains) {
+    if (!d.company) continue
+    const entry = ensureCompany(d.company)
+    if (entry) {
+      entry.domainKeys.add(d.domain.toLowerCase())
+    }
+  }
+
+  for (const u of urls) {
+    if (!u.company) continue
+    const entry = ensureCompany(u.company)
+    if (entry) {
+      if (u.domain) entry.domainKeys.add(u.domain.toLowerCase())
+      entry.urlCount += 1
+      if (u.tested) entry.testedCount += 1
+    }
+  }
+
+  const companies: CompanyRow[] = Array.from(companyMap.values())
+    .map((c) => ({
+      id: c.id,
+      company: c.company,
+      domainCount: c.domainKeys.size,
+      urlCount: c.urlCount,
+      testedCount: c.testedCount,
+      coveragePercent: c.urlCount > 0 ? Math.round((c.testedCount / c.urlCount) * 100) : 0,
+    }))
+    .sort((a, b) => b.urlCount - a.urlCount || b.domainCount - a.domainCount || a.company.localeCompare(b.company))
+
+  return { companies, domains, urls }
+})
+
+// 经搜索与下钻筛选后的三层数据
+const filteredCompanies = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return derivedAssets.value.companies.filter((c) => {
+    if (!kw) return true
+    return c.company.toLowerCase().includes(kw)
+  })
+})
+
+const filteredDomains = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return derivedAssets.value.domains.filter((d) => {
+    if (selectedCompany.value && d.company.toLowerCase() !== selectedCompany.value.toLowerCase()) {
+      return false
+    }
+    if (!kw) return true
+    return d.domain.toLowerCase().includes(kw) || d.company.toLowerCase().includes(kw)
+  })
+})
+
+const filteredUrls = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return derivedAssets.value.urls.filter((u) => {
+    if (selectedCompany.value && u.company.toLowerCase() !== selectedCompany.value.toLowerCase()) {
+      return false
+    }
+    if (selectedDomain.value && u.domain.toLowerCase() !== selectedDomain.value.toLowerCase()) {
+      return false
     }
     if (!kw) return true
     return (
-      n.label.toLowerCase().includes(kw) ||
-      getNodeCompany(n).toLowerCase().includes(kw) ||
-      getNodeDomain(n).toLowerCase().includes(kw) ||
-      (n.url || '').toLowerCase().includes(kw) ||
-      (n.auth_method || '').toLowerCase().includes(kw) ||
-      (n.defense_type || '').toLowerCase().includes(kw)
+      u.url.toLowerCase().includes(kw) ||
+      u.domain.toLowerCase().includes(kw) ||
+      u.company.toLowerCase().includes(kw) ||
+      u.method.toLowerCase().includes(kw) ||
+      u.entryType.toLowerCase().includes(kw) ||
+      u.authMethod.toLowerCase().includes(kw) ||
+      u.defenses.some((d) => d.toLowerCase().includes(kw))
     )
   })
 })
 
-const flowNodes = computed<Node[]>(() => {
-  const rankCounters: Record<number, number> = {}
-  return filteredNodes.value.map((node) => {
-    const meta = ASSET_KIND_META[node.kind] ?? {
-      label: node.kind || '资产',
-      border: '#475569',
-      bg: 'rgba(30, 41, 59, 0.7)',
-      badge: 'slate' as const,
-      rank: 2,
-    }
-    const idx = rankCounters[meta.rank] ?? 0
-    rankCounters[meta.rank] = idx + 1
+const hasBreadcrumbFilter = computed(() => Boolean(selectedCompany.value || selectedDomain.value))
 
-    // 强制 3~4 列分层排版（公司 -> 域名 -> URL -> 防护组件）
-    const position = {
-      x: meta.rank * 300 + 36,
-      y: idx * 102 + 36,
-    }
+// 顶部三层切换标签实时计数
+const levelTabs = computed<Array<{ id: DrillLevel; label: string; count: number; icon: typeof Building2 }>>(() => [
+  {
+    id: 'company',
+    label: '公司',
+    count: filteredCompanies.value.length,
+    icon: Building2,
+  },
+  {
+    id: 'domain',
+    label: '域名',
+    count: filteredDomains.value.length,
+    icon: Globe,
+  },
+  {
+    id: 'url',
+    label: 'URL / 端点',
+    count: filteredUrls.value.length,
+    icon: Link2,
+  },
+])
 
-    const isSelected = selectedNodeId.value === node.id
-    const tested = isNodeTested(node)
-    const isUrlNode = ['url', 'entry_point', 'endpoint'].includes(node.kind)
-    const borderColor = isUrlNode && tested ? '#10B981' : isUrlNode && !tested ? '#F59E0B' : meta.border
-    const bgColor = isUrlNode && tested ? 'rgba(16, 185, 129, 0.18)' : isUrlNode && !tested ? 'rgba(245, 158, 11, 0.13)' : meta.bg
-
-    return {
-      id: node.id,
-      position,
-      data: {
-        label: `[${meta.label}${isUrlNode && tested ? ' · 已测' : ''}] ${node.label}`,
-      },
-      style: {
-        background: bgColor,
-        border: `${isSelected || (isUrlNode && tested) ? '2px' : '1px'} solid ${borderColor}`,
-        borderRadius: '12px',
-        color: '#F1F5F9',
-        fontSize: '12px',
-        padding: '10px 14px',
-        width: '245px',
-        boxShadow: isSelected
-          ? `0 0 0 3px ${borderColor}55`
-          : isUrlNode && tested
-            ? '0 0 18px rgba(16, 185, 129, 0.2)'
-            : '0 8px 20px rgba(2,6,23,0.6)',
-      },
-    }
-  })
-})
-
-const visibleNodeIds = computed(() => new Set(filteredNodes.value.map((n) => n.id)))
-
-const flowEdges = computed<Edge[]>(() =>
-  edges.value
-    .filter((e) => visibleNodeIds.value.has(e.source) && visibleNodeIds.value.has(e.target))
-    .map((e) => ({
-      id: e.id,
-      source: e.source,
-      target: e.target,
-      label: e.label || (e.relation === 'owns' ? '归属' : e.relation === 'exposes' ? '暴露' : e.relation || ''),
-      style: { stroke: '#475569', strokeWidth: 1.5 },
-    })),
-)
-
-const selectedNode = computed(() => nodes.value.find((n) => n.id === selectedNodeId.value) ?? null)
-
-const isSelectedUrlNode = computed(() => {
-  const n = selectedNode.value
-  if (!n) return false
-  return ['url', 'entry_point', 'endpoint'].includes(n.kind) || Boolean(n.url)
-})
-
-function handleLaunchFromSelected() {
-  const n = selectedNode.value
-  if (!n) return
-  const targetUrl = n.url || n.label
-  if (!targetUrl) return
-  emit('launchTaskFromUrl', {
-    url: targetUrl,
-    company: getNodeCompany(n) || undefined,
-  })
+function drillToCompanyDomains(company: string) {
+  selectedCompany.value = company
+  selectedDomain.value = null
+  activeLevel.value = 'domain'
 }
 
-const summaryCounts = computed(() => ({
-  company: nodes.value.filter((n) => n.kind === 'company').length,
-  domain: nodes.value.filter((n) => n.kind === 'domain').length,
-  url: nodes.value.filter((n) => ['url', 'entry_point', 'endpoint'].includes(n.kind)).length,
-  defense_control: nodes.value.filter((n) => n.kind === 'defense_control').length,
-}))
+function drillToDomainUrls(domain: string, company?: string) {
+  selectedDomain.value = domain
+  if (company) {
+    selectedCompany.value = company
+  }
+  activeLevel.value = 'url'
+}
+
+function clearAllFilters(jumpToCompany = false) {
+  selectedCompany.value = null
+  selectedDomain.value = null
+  if (jumpToCompany) {
+    activeLevel.value = 'company'
+  }
+}
+
+function backToCompanyBreadcrumb() {
+  selectedDomain.value = null
+  activeLevel.value = 'domain'
+}
+
+function handleLaunchTask(row: UrlRow) {
+  if (!row.url) return
+  emit('launchTaskFromUrl', {
+    url: row.url,
+    company: row.company || undefined,
+  })
+}
 
 function onImported(result: ImportAssetResult) {
   feedbackMsg.value =
@@ -283,37 +475,16 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="space-y-5">
-    <!-- 顶部栏 -->
+  <div class="space-y-4">
+    <!-- 紧凑顶部标题栏 -->
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-xl font-semibold text-slate-100">全局注册资产图</h1>
+        <h1 class="text-xl font-semibold text-slate-100">全局资产库</h1>
         <p class="mt-0.5 text-xs text-slate-400">
-          以「公司 → 域名 → URL（端点）→ 防护组件」三层结构汇总 AI 发现与手动导入的注册资产覆盖全景
+          按「公司 → 域名 → URL / 端点」三层下钻检索与管理跨任务沉淀资产，单任务资产拓扑请前往任务工作台「探索链路」查看
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <div class="inline-flex rounded-lg border border-[#1E293B] bg-[#020617] p-1">
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium cursor-pointer"
-            :class="viewMode === 'graph' ? 'bg-[#1E293B] text-cyan-300' : 'text-slate-400 hover:text-slate-200'"
-            @click="viewMode = 'graph'"
-          >
-            <Network class="h-3.5 w-3.5" />
-            <span>三层图谱</span>
-          </button>
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium cursor-pointer"
-            :class="viewMode === 'list' ? 'bg-[#1E293B] text-cyan-300' : 'text-slate-400 hover:text-slate-200'"
-            @click="viewMode = 'list'"
-          >
-            <List class="h-3.5 w-3.5" />
-            <span>三列清单</span>
-          </button>
-        </div>
-
         <Button variant="outline" size="sm" :disabled="loading" @click="loadAssets">
           <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
           <span>刷新</span>
@@ -325,198 +496,379 @@ onMounted(() => {
       </div>
     </div>
 
+    <!-- 导入反馈横幅 -->
     <div
       v-if="feedbackMsg"
-      class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300"
+      class="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300"
     >
-      {{ feedbackMsg }}
+      <span>{{ feedbackMsg }}</span>
+      <button
+        type="button"
+        class="text-emerald-300/70 transition-colors hover:text-emerald-200 cursor-pointer"
+        @click="feedbackMsg = ''"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
     </div>
 
-    <!-- 分类统计 + 公司/域名筛选 + 搜索 -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex flex-wrap items-center gap-1.5">
+    <!-- 三层分段页签 + 全局搜索栏 -->
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#0F172A]/85 px-3 py-2">
+      <div class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-[#1E293B] bg-[#020617] p-1">
         <button
-          v-for="item in [
-            { id: 'all', label: `全部 (${nodes.length})` },
-            { id: 'company', label: `公司 (${summaryCounts.company})` },
-            { id: 'domain', label: `域名 (${summaryCounts.domain})` },
-            { id: 'url', label: `URL / 端点 (${summaryCounts.url})` },
-            { id: 'defense_control', label: `防护组件 (${summaryCounts.defense_control})` },
-          ]"
-          :key="item.id"
+          v-for="tab in levelTabs"
+          :key="tab.id"
           type="button"
-          class="rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+          class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
           :class="
-            kindFilter === item.id
-              ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-              : 'border-[#1E293B] bg-[#0F172A]/60 text-slate-400 hover:text-slate-200'
+            activeLevel === tab.id
+              ? 'bg-[#1E293B] text-cyan-300 shadow-sm'
+              : 'text-slate-400 hover:text-slate-200'
           "
-          @click="kindFilter = item.id"
+          @click="activeLevel = tab.id"
         >
-          {{ item.label }}
+          <component :is="tab.icon" class="h-3.5 w-3.5" />
+          <span>{{ tab.label }}</span>
+          <span
+            class="rounded-full px-1.5 py-0.5 font-mono-code text-[10px] tabular-nums"
+            :class="
+              activeLevel === tab.id
+                ? 'bg-cyan-500/20 text-cyan-200'
+                : 'bg-[#0F172A] text-slate-400'
+            "
+          >
+            {{ tab.count }}
+          </span>
         </button>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
-        <select
-          v-model="companyFilter"
-          class="rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1.5 text-xs text-slate-200 focus:border-purple-500/60 focus:outline-none"
+      <div class="relative w-full sm:w-72">
+        <Search class="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-slate-500" />
+        <Input v-model="keyword" placeholder="搜索公司、域名、URL、验证方式或防护..." class="pl-8 pr-7" />
+        <button
+          v-if="keyword"
+          type="button"
+          class="absolute top-2.5 right-2.5 text-slate-500 transition-colors hover:text-slate-300 cursor-pointer"
+          title="清除搜索词"
+          @click="keyword = ''"
         >
-          <option value="all">全部公司</option>
-          <option v-for="c in availableCompanies" :key="c" :value="c">{{ c }}</option>
-        </select>
-
-        <select
-          v-model="domainFilter"
-          class="rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1.5 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
-        >
-          <option value="all">全部域名</option>
-          <option v-for="d in availableDomains" :key="d" :value="d">{{ d }}</option>
-        </select>
-
-        <div class="relative w-56">
-          <Search class="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-slate-500" />
-          <Input v-model="keyword" placeholder="搜索公司、域名或 URL..." class="pl-8" />
-        </div>
+          <X class="h-3.5 w-3.5" />
+        </button>
       </div>
     </div>
 
-    <!-- 图谱视图 -->
-    <div v-if="viewMode === 'graph'" class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      <div class="relative h-[560px] overflow-hidden rounded-xl border border-[#1E293B] bg-[#020617] lg:col-span-9">
-        <!-- 图例提示条 -->
-        <div class="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/90 px-3 py-1.5 text-[11px]">
-          <span class="flex items-center gap-1.5 text-purple-300"><span class="h-2 w-2 rounded-full bg-purple-400" />公司</span>
-          <span class="text-slate-600">→</span>
-          <span class="flex items-center gap-1.5 text-cyan-300"><span class="h-2 w-2 rounded-full bg-cyan-400" />域名</span>
-          <span class="text-slate-600">→</span>
-          <span class="flex items-center gap-1.5 text-emerald-300"><span class="h-2 w-2 rounded-full bg-emerald-400" />URL (已测)</span>
-          <span class="flex items-center gap-1.5 text-amber-300"><span class="h-2 w-2 rounded-full bg-amber-400" />URL (待测)</span>
-        </div>
-
-        <div v-if="!filteredNodes.length" class="flex h-full flex-col items-center justify-center p-8 text-center">
-          <Network class="mb-3 h-10 w-10 text-slate-600" />
-          <div class="text-sm font-medium text-slate-300">暂无注册资产节点</div>
-          <p class="mt-1 max-w-sm text-xs text-slate-500">
-            运行自主探索任务或点击右上角「导入 HAR / cURL」即可自动构建「公司 → 域名 → URL」三层资产覆盖图。
-          </p>
-        </div>
-        <VueFlow
-          v-else
-          :nodes="flowNodes"
-          :edges="flowEdges"
-          :fit-view-on-init="true"
-          :min-zoom="0.3"
-          :max-zoom="1.8"
-          @node-click="(p) => (selectedNodeId = p.node.id)"
+    <!-- 下钻面包屑筛选栏 -->
+    <div
+      v-if="hasBreadcrumbFilter"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/[0.06] px-3.5 py-2 text-xs"
+    >
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-[11px] text-slate-400">下钻路径：</span>
+        <button
+          type="button"
+          class="rounded px-1.5 py-0.5 font-medium text-slate-300 transition-colors hover:bg-[#1E293B] hover:text-cyan-300 cursor-pointer"
+          @click="clearAllFilters(true)"
         >
-          <Background pattern-color="#1E293B" :gap="22" />
-          <Controls position="bottom-left" />
-        </VueFlow>
-      </div>
+          全部公司
+        </button>
 
-      <Card class="h-[560px] overflow-y-auto lg:col-span-3">
-        <h3 class="border-b border-[#1E293B] pb-3 text-xs font-semibold text-slate-200">资产节点属性</h3>
-        <div v-if="!selectedNode" class="py-12 text-center text-xs text-slate-500">
-          点击左侧画布节点查看所属公司、域名、接口路径及测试覆盖状态。
-        </div>
-        <div v-else class="mt-3 space-y-3 text-xs">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <Badge :variant="ASSET_KIND_META[selectedNode.kind]?.badge ?? 'slate'">
-              {{ ASSET_KIND_META[selectedNode.kind]?.label ?? selectedNode.kind }}
-            </Badge>
-            <Badge v-if="isNodeTested(selectedNode)" variant="emerald">
-              <CheckCircle2 class="h-3 w-3" />
-              <span>已测覆盖</span>
-            </Badge>
-          </div>
-          <div class="text-sm font-semibold text-slate-100">{{ selectedNode.label }}</div>
-
-          <Button
-            v-if="isSelectedUrlNode"
-            variant="primary"
-            size="sm"
-            class="w-full justify-center"
-            @click="handleLaunchFromSelected"
+        <template v-if="selectedCompany">
+          <ChevronRight class="h-3.5 w-3.5 text-slate-600" />
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors cursor-pointer"
+            :class="
+              selectedDomain
+                ? 'text-purple-300 hover:bg-[#1E293B] hover:text-purple-200'
+                : 'bg-purple-500/15 text-purple-200'
+            "
+            @click="backToCompanyBreadcrumb"
           >
-            <Play class="h-3.5 w-3.5" />
-            <span>对此入口发起评估</span>
-          </Button>
+            <Building2 class="h-3 w-3" />
+            <span>{{ selectedCompany }}</span>
+          </button>
+        </template>
 
-          <div v-if="getNodeCompany(selectedNode)" class="space-y-1">
-            <div class="text-[11px] text-slate-500">所属公司</div>
-            <div class="text-purple-300">{{ getNodeCompany(selectedNode) }}</div>
-          </div>
-          <div v-if="getNodeDomain(selectedNode)" class="space-y-1">
-            <div class="text-[11px] text-slate-500">所属域名</div>
-            <div class="font-mono-code text-cyan-300">{{ getNodeDomain(selectedNode) }}</div>
-          </div>
-          <div v-if="selectedNode.url" class="space-y-1">
-            <div class="text-[11px] text-slate-500">URL / 接口地址</div>
-            <div class="break-all rounded-lg bg-[#020617] p-2 font-mono-code text-[11px] text-emerald-300">
-              {{ selectedNode.method ? `${selectedNode.method} ` : '' }}{{ selectedNode.url }}
-            </div>
-          </div>
-          <div v-if="selectedNode.auth_method" class="space-y-1">
-            <div class="text-[11px] text-slate-500">验证方式</div>
-            <div class="text-slate-200">{{ selectedNode.auth_method }}</div>
-          </div>
-          <div v-if="selectedNode.defense_type" class="space-y-1">
-            <div class="text-[11px] text-slate-500">防护机制</div>
-            <div class="text-emerald-300">{{ selectedNode.defense_type }}</div>
-          </div>
-          <div v-if="selectedNode.metadata && Object.keys(selectedNode.metadata).length" class="space-y-1">
-            <div class="text-[11px] text-slate-500">元数据</div>
-            <pre class="overflow-auto rounded-lg bg-[#020617] p-2 font-mono-code text-[11px] text-slate-300">{{
-              JSON.stringify(selectedNode.metadata, null, 2)
-            }}</pre>
-          </div>
-        </div>
-      </Card>
+        <template v-if="selectedDomain">
+          <ChevronRight class="h-3.5 w-3.5 text-slate-600" />
+          <span class="inline-flex items-center gap-1 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono-code font-medium text-cyan-200">
+            <Globe class="h-3 w-3" />
+            <span>{{ selectedDomain }}</span>
+          </span>
+        </template>
+      </div>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 rounded-md border border-[#1E293B] bg-[#020617]/80 px-2 py-1 text-[11px] text-slate-300 transition-colors hover:border-cyan-500/40 hover:text-cyan-300 cursor-pointer"
+        @click="clearAllFilters(false)"
+      >
+        <X class="h-3 w-3" />
+        <span>清除筛选</span>
+      </button>
     </div>
 
-    <!-- 列表视图：按 公司 / 域名 / URL 三列清晰展示 -->
-    <div v-else>
-      <Card v-if="!filteredNodes.length" class="py-14 text-center text-xs text-slate-500">
-        暂无匹配的注册资产记录。
+    <!-- Level 1：公司表 -->
+    <div v-if="activeLevel === 'company'">
+      <Card v-if="!filteredCompanies.length" class="py-12 text-center">
+        <Building2 class="mx-auto mb-2.5 h-9 w-9 text-slate-600" />
+        <div class="text-sm font-medium text-slate-300">暂无匹配的公司资产</div>
+        <p class="mt-1 text-xs text-slate-500">
+          运行评估任务或点击右上角「导入 HAR / cURL」后，将自动按公司聚合旗下域名与暴露端点。
+        </p>
       </Card>
+
       <Table v-else>
         <thead class="bg-[#0F172A] text-xs text-slate-400">
           <tr class="border-b border-[#1E293B]">
-            <th class="px-4 py-3 font-medium">公司</th>
-            <th class="px-4 py-3 font-medium">域名</th>
-            <th class="px-4 py-3 font-medium">URL / 节点</th>
-            <th class="px-4 py-3 font-medium">层级与状态</th>
-            <th class="px-4 py-3 font-medium">验证方式 / 防护组件</th>
+            <th class="px-4 py-2.5 font-medium">公司名称</th>
+            <th class="px-4 py-2.5 font-medium">旗下域名</th>
+            <th class="px-4 py-2.5 font-medium">暴露 URL</th>
+            <th class="px-4 py-2.5 font-medium">测试覆盖率</th>
+            <th class="px-4 py-2.5 text-right font-medium">操作</th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-[#1E293B] bg-[#020617]/70 text-xs">
-          <tr v-for="node in filteredNodes" :key="node.id" class="hover:bg-[#0F172A]/70">
-            <td class="px-4 py-3">
-              <Badge v-if="getNodeCompany(node)" variant="purple" class="text-[10px]">
-                {{ getNodeCompany(node) }}
-              </Badge>
-              <span v-else class="text-slate-500">—</span>
-            </td>
-            <td class="px-4 py-3 font-mono-code text-cyan-300">
-              {{ getNodeDomain(node) || '—' }}
-            </td>
-            <td class="max-w-md truncate px-4 py-3 font-mono-code text-slate-200">
-              <span v-if="node.method" class="mr-1.5 rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-300">
-                {{ node.method }}
-              </span>
-              <span>{{ node.url || node.label }}</span>
-            </td>
-            <td class="px-4 py-3">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Badge :variant="ASSET_KIND_META[node.kind]?.badge ?? 'slate'" class="text-[10px]">
-                  {{ ASSET_KIND_META[node.kind]?.label ?? node.kind }}
-                </Badge>
-                <Badge v-if="isNodeTested(node)" variant="emerald" class="text-[10px]">已测</Badge>
+        <tbody class="divide-y divide-[#1E293B] bg-[#020617]/75 text-xs">
+          <tr
+            v-for="row in filteredCompanies"
+            :key="row.id"
+            class="cursor-pointer transition-colors hover:bg-[#0F172A]/85"
+            @click="drillToCompanyDomains(row.company)"
+          >
+            <td class="px-4 py-2.5">
+              <div class="flex items-center gap-2 font-medium text-slate-100">
+                <Building2 class="h-3.5 w-3.5 shrink-0 text-purple-400" />
+                <span>{{ row.company }}</span>
               </div>
             </td>
-            <td class="px-4 py-3 text-slate-300">
-              {{ [node.auth_method, node.defense_type].filter(Boolean).join(' · ') || '—' }}
+            <td class="px-4 py-2.5">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/12 px-2 py-0.5 font-mono-code text-[11px] font-medium text-cyan-300 tabular-nums transition-colors hover:bg-cyan-500/20 cursor-pointer"
+                @click.stop="drillToCompanyDomains(row.company)"
+              >
+                <span>{{ row.domainCount }}</span>
+                <span class="text-[10px] text-cyan-400/80">个域名</span>
+              </button>
+            </td>
+            <td class="px-4 py-2.5 font-mono-code text-slate-200 tabular-nums">
+              {{ row.urlCount }}
+            </td>
+            <td class="px-4 py-2.5">
+              <div class="flex items-center gap-2.5">
+                <div class="h-1.5 w-24 overflow-hidden rounded-full bg-[#1E293B]">
+                  <div
+                    class="h-full rounded-full transition-all duration-300"
+                    :class="row.coveragePercent >= 80 ? 'bg-emerald-400' : row.coveragePercent > 0 ? 'bg-cyan-400' : 'bg-slate-600'"
+                    :style="{ width: `${row.coveragePercent}%` }"
+                  />
+                </div>
+                <span class="font-mono-code text-[11px] text-slate-300 tabular-nums">
+                  {{ row.testedCount }}/{{ row.urlCount }}
+                  <span class="text-slate-500">({{ row.coveragePercent }}%)</span>
+                </span>
+              </div>
+            </td>
+            <td class="px-4 py-2.5 text-right">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 text-xs font-medium text-cyan-400 transition-colors hover:text-cyan-300 cursor-pointer"
+                @click.stop="drillToCompanyDomains(row.company)"
+              >
+                <span>查看域名</span>
+                <ArrowRight class="h-3.5 w-3.5" />
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </Table>
+    </div>
+
+    <!-- Level 2：域名表 -->
+    <div v-else-if="activeLevel === 'domain'">
+      <Card v-if="!filteredDomains.length" class="py-12 text-center">
+        <Globe class="mx-auto mb-2.5 h-9 w-9 text-slate-600" />
+        <div class="text-sm font-medium text-slate-300">暂无匹配的域名记录</div>
+        <p class="mt-1 text-xs text-slate-500">
+          尝试清除下钻筛选条件或导入新的 HAR / cURL 资产线索。
+        </p>
+      </Card>
+
+      <Table v-else>
+        <thead class="bg-[#0F172A] text-xs text-slate-400">
+          <tr class="border-b border-[#1E293B]">
+            <th class="px-4 py-2.5 font-medium">域名</th>
+            <th class="px-4 py-2.5 font-medium">所属公司</th>
+            <th class="px-4 py-2.5 font-medium">暴露 URL</th>
+            <th class="px-4 py-2.5 font-medium">已测 / 待测</th>
+            <th class="px-4 py-2.5 text-right font-medium">操作</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-[#1E293B] bg-[#020617]/75 text-xs">
+          <tr
+            v-for="row in filteredDomains"
+            :key="row.id"
+            class="cursor-pointer transition-colors hover:bg-[#0F172A]/85"
+            @click="drillToDomainUrls(row.domain, row.company || undefined)"
+          >
+            <td class="px-4 py-2.5">
+              <div class="flex items-center gap-2 font-mono-code font-medium text-cyan-300">
+                <Globe class="h-3.5 w-3.5 shrink-0 text-cyan-400/80" />
+                <span>{{ row.domain }}</span>
+              </div>
+            </td>
+            <td class="px-4 py-2.5">
+              <button
+                v-if="row.company"
+                type="button"
+                class="cursor-pointer"
+                title="点击筛选该公司下全部域名"
+                @click.stop="drillToCompanyDomains(row.company)"
+              >
+                <Badge variant="purple" class="text-[10px] hover:brightness-110">
+                  {{ row.company }}
+                </Badge>
+              </button>
+              <span v-else class="text-slate-500">—</span>
+            </td>
+            <td class="px-4 py-2.5 font-mono-code text-slate-200 tabular-nums">
+              {{ row.urlCount }}
+            </td>
+            <td class="px-4 py-2.5">
+              <div class="flex items-center gap-2 font-mono-code text-[11px] tabular-nums">
+                <span class="inline-flex items-center gap-1 text-emerald-300">
+                  <CheckCircle2 class="h-3 w-3" />
+                  <span>{{ row.testedCount }} 已测</span>
+                </span>
+                <span class="text-slate-600">/</span>
+                <span class="inline-flex items-center gap-1 text-amber-300">
+                  <Clock class="h-3 w-3" />
+                  <span>{{ row.untestedCount }} 待测</span>
+                </span>
+              </div>
+            </td>
+            <td class="px-4 py-2.5 text-right">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 text-xs font-medium text-cyan-400 transition-colors hover:text-cyan-300 cursor-pointer"
+                @click.stop="drillToDomainUrls(row.domain, row.company || undefined)"
+              >
+                <span>查看 URL</span>
+                <ArrowRight class="h-3.5 w-3.5" />
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </Table>
+    </div>
+
+    <!-- Level 3：URL / 端点表 -->
+    <div v-else>
+      <Card v-if="!filteredUrls.length" class="py-12 text-center">
+        <Link2 class="mx-auto mb-2.5 h-9 w-9 text-slate-600" />
+        <div class="text-sm font-medium text-slate-300">暂无匹配的 URL / 端点记录</div>
+        <p class="mt-1 text-xs text-slate-500">
+          请调整搜索词、清除下钻路径，或通过右上角导入 HAR / cURL 添加注册入口。
+        </p>
+      </Card>
+
+      <Table v-else>
+        <thead class="bg-[#0F172A] text-xs text-slate-400">
+          <tr class="border-b border-[#1E293B]">
+            <th class="px-4 py-2.5 font-medium">HTTP 方法 / URL</th>
+            <th class="px-4 py-2.5 font-medium">域名</th>
+            <th class="px-4 py-2.5 font-medium">公司</th>
+            <th class="px-4 py-2.5 font-medium">入口类型 / 验证方式</th>
+            <th class="px-4 py-2.5 font-medium">防护组件</th>
+            <th class="px-4 py-2.5 font-medium">状态</th>
+            <th class="px-4 py-2.5 text-right font-medium">操作</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-[#1E293B] bg-[#020617]/75 text-xs">
+          <tr
+            v-for="row in filteredUrls"
+            :key="row.id"
+            class="transition-colors hover:bg-[#0F172A]/85"
+          >
+            <td class="max-w-sm px-4 py-2.5">
+              <div class="flex items-center gap-2">
+                <Badge
+                  v-if="row.method"
+                  :variant="methodBadgeVariant(row.method)"
+                  class="shrink-0 font-mono-code text-[10px]"
+                >
+                  {{ row.method }}
+                </Badge>
+                <span class="truncate font-mono-code text-slate-200" :title="row.url">
+                  {{ row.url }}
+                </span>
+              </div>
+            </td>
+            <td class="px-4 py-2.5">
+              <button
+                v-if="row.domain"
+                type="button"
+                class="font-mono-code text-cyan-300 transition-colors hover:text-cyan-200 hover:underline cursor-pointer"
+                title="点击按此域名筛选"
+                @click="drillToDomainUrls(row.domain, row.company || undefined)"
+              >
+                {{ row.domain }}
+              </button>
+              <span v-else class="text-slate-500">—</span>
+            </td>
+            <td class="px-4 py-2.5">
+              <button
+                v-if="row.company"
+                type="button"
+                class="cursor-pointer"
+                title="点击按该公司筛选"
+                @click="drillToCompanyDomains(row.company)"
+              >
+                <Badge variant="purple" class="text-[10px] hover:brightness-110">
+                  {{ row.company }}
+                </Badge>
+              </button>
+              <span v-else class="text-slate-500">—</span>
+            </td>
+            <td class="px-4 py-2.5 text-slate-300">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span v-if="row.entryType" class="rounded bg-[#0F172A] px-1.5 py-0.5 text-[11px] text-slate-200">
+                  {{ row.entryType }}
+                </span>
+                <span v-if="row.authMethod" class="text-[11px] text-slate-400">
+                  {{ row.authMethod }}
+                </span>
+                <span v-if="!row.entryType && !row.authMethod" class="text-slate-500">—</span>
+              </div>
+            </td>
+            <td class="px-4 py-2.5">
+              <div v-if="row.defenses.length" class="flex flex-wrap items-center gap-1">
+                <Badge
+                  v-for="def in row.defenses"
+                  :key="def"
+                  variant="slate"
+                  class="text-[10px]"
+                >
+                  <Shield class="h-2.5 w-2.5 text-emerald-400" />
+                  <span>{{ def }}</span>
+                </Badge>
+              </div>
+              <span v-else class="text-slate-500">—</span>
+            </td>
+            <td class="px-4 py-2.5">
+              <Badge v-if="row.tested" variant="emerald" class="text-[10px]">
+                <CheckCircle2 class="h-3 w-3" />
+                <span>已测</span>
+              </Badge>
+              <Badge v-else variant="amber" class="text-[10px]">
+                <Clock class="h-3 w-3" />
+                <span>待测</span>
+              </Badge>
+            </td>
+            <td class="px-4 py-2.5 text-right">
+              <Button variant="cyan" size="sm" @click="handleLaunchTask(row)">
+                <Play class="h-3 w-3" />
+                <span>发起评估</span>
+              </Button>
             </td>
           </tr>
         </tbody>

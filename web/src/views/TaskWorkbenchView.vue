@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { VueFlow, type Edge as FlowEdge, type Node as FlowNode } from '@vue-flow/core'
+import { Background } from '@vue-flow/background'
+import { Controls } from '@vue-flow/controls'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -13,6 +16,9 @@ import {
   FileJson,
   FileText,
   GitBranch,
+  Globe,
+  Info,
+  Link2,
   ListTodo,
   Loader2,
   MessageCircleQuestion,
@@ -22,6 +28,7 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  Shield,
   ShieldAlert,
   Sparkles,
   Square,
@@ -41,6 +48,7 @@ import TaskGoalsConstraintsPanel from '@/components/TaskGoalsConstraintsPanel.vu
 import TaskApprovalsPanel from '@/components/TaskApprovalsPanel.vue'
 import TaskMainAgentChat from '@/components/TaskMainAgentChat.vue'
 import {
+  getAssetGraph,
   getTask,
   getTaskFindings,
   getTaskGoals,
@@ -72,6 +80,8 @@ import { downloadTextFile, formatTime } from '@/lib/utils'
 import type {
   ActivityEvent,
   ApprovalRecord,
+  AssetEdge,
+  AssetNode,
   BroadcastItem,
   BroadcastLevel,
   ChatMessage,
@@ -120,6 +130,11 @@ const intents = ref<Intent[]>([])
 const activities = ref<ActivityEvent[]>([])
 const broadcasts = ref<BroadcastItem[]>([])
 const graphData = ref<TaskGraphResponse>({ nodes: [], edges: [], anchors: [] })
+const graphSubView = ref<'causal' | 'assets'>('causal')
+const assetGraphNodes = ref<AssetNode[]>([])
+const assetGraphEdges = ref<AssetEdge[]>([])
+const assetGraphLoading = ref(false)
+const selectedTaskAssetId = ref<string | null>(null)
 const findings = ref<Finding[]>([])
 const trafficRecords = ref<TrafficRecord[]>([])
 
@@ -344,11 +359,362 @@ async function handleChangeInterceptMode(mode: InterceptMode) {
   }
 }
 
+// 本任务作用域资产图（域名 -> URL）派生逻辑
+const TASK_URL_KINDS = new Set(['url', 'entry_point', 'endpoint'])
+
+interface TaskAssetDomainItem {
+  id: string
+  kind: 'domain'
+  domain: string
+  company: string
+  urlCount: number
+  testedCount: number
+  findingUrlCount: number
+}
+
+interface TaskAssetUrlItem {
+  id: string
+  kind: 'url'
+  url: string
+  label: string
+  method: string
+  domain: string
+  domainNodeId: string
+  company: string
+  authMethod: string
+  defenses: string[]
+  tested: boolean
+  linkedFindings: Finding[]
+}
+
+function normalizeHost(raw: string): string {
+  const trimmed = raw.trim().toLowerCase()
+  if (!trimmed) return ''
+  try {
+    return new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`).host.toLowerCase()
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
+  }
+}
+
+function extractAssetDomain(n: AssetNode): string {
+  if (n.kind === 'domain') return n.label.trim()
+  const meta = n.metadata || {}
+  const direct = (n.domain || String(meta.domain || meta.host || '')).trim()
+  if (direct) return direct
+  const rawUrl = n.url || (TASK_URL_KINDS.has(n.kind) ? n.label : '')
+  if (rawUrl) return normalizeHost(rawUrl)
+  return ''
+}
+
+function normalizeUrlKey(raw: string): string {
+  const trimmed = raw.trim().toLowerCase()
+  if (!trimmed) return ''
+  try {
+    const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`)
+    return `${u.host}${u.pathname}`.replace(/\/+$/, '')
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, '').split('?')[0].replace(/\/+$/, '')
+  }
+}
+
+const taskScopedAssets = computed(() => {
+  const nodesList = assetGraphNodes.value
+  const edgesList = assetGraphEdges.value
+  const nodeById = new Map<string, AssetNode>()
+  for (const n of nodesList) {
+    nodeById.set(n.id, n)
+  }
+
+  // 任务允许的宿主集合（target_url host + allowed_hosts）
+  const allowedPatterns: string[] = []
+  const targetHost = normalizeHost(task.value?.target_url || '')
+  if (targetHost) allowedPatterns.push(targetHost)
+  for (const h of task.value?.allowed_hosts || []) {
+    const norm = h.trim().toLowerCase()
+    if (norm) allowedPatterns.push(norm)
+  }
+
+  const matchesTaskHost = (hostRaw: string): boolean => {
+    const host = normalizeHost(hostRaw)
+    if (!host || !allowedPatterns.length) return false
+    return allowedPatterns.some((pattern) => {
+      if (pattern.startsWith('*.')) {
+        const suffix = pattern.slice(2)
+        return host === suffix || host.endsWith(`.${suffix}`)
+      }
+      const cleanPattern = normalizeHost(pattern)
+      return host === cleanPattern || host.endsWith(`.${cleanPattern}`)
+    })
+  }
+
+  // 探索图锚点资产 ID + finding 节点关联资产 ID
+  const anchoredAssetIds = new Set<string>()
+  const findingLinkedAssetIds = new Set<string>()
+  for (const a of graphData.value.anchors || []) {
+    if (a.asset_id) anchoredAssetIds.add(a.asset_id)
+  }
+  const findingNodeIds = new Set<string>()
+  for (const gn of graphData.value.nodes || []) {
+    if (gn.asset_id) anchoredAssetIds.add(gn.asset_id)
+    if ((gn.kind || '').toLowerCase() === 'finding') {
+      findingNodeIds.add(gn.id)
+      if (gn.asset_id) findingLinkedAssetIds.add(gn.asset_id)
+    }
+  }
+  for (const a of graphData.value.anchors || []) {
+    if (findingNodeIds.has(a.node_id) && a.asset_id) {
+      findingLinkedAssetIds.add(a.asset_id)
+    }
+  }
+
+  // 流量录制中已命中的 URL 集合，用于补充“已测”状态
+  const trafficUrlKeys = new Set<string>()
+  for (const rec of trafficRecords.value) {
+    const k = normalizeUrlKey(rec.url)
+    if (k) trafficUrlKeys.add(k)
+  }
+
+  // 边索引：domain->url (exposes) 与 url->defense_control (protected_by)
+  const urlIdToDomainNode = new Map<string, AssetNode>()
+  const urlIdToDefenses = new Map<string, Set<string>>()
+  for (const e of edgesList) {
+    const src = nodeById.get(e.source)
+    const tgt = nodeById.get(e.target)
+    if (!src || !tgt) continue
+    const rel = (e.relation || e.label || '').toLowerCase()
+    if (rel === 'exposes' || (src.kind === 'domain' && TASK_URL_KINDS.has(tgt.kind))) {
+      urlIdToDomainNode.set(tgt.id, src)
+    } else if (rel === 'protected_by' || tgt.kind === 'defense_control' || src.kind === 'defense_control') {
+      const urlNode = TASK_URL_KINDS.has(src.kind) ? src : TASK_URL_KINDS.has(tgt.kind) ? tgt : null
+      const defNode = src.kind === 'defense_control' ? src : tgt.kind === 'defense_control' ? tgt : null
+      if (urlNode && defNode) {
+        let set = urlIdToDefenses.get(urlNode.id)
+        if (!set) {
+          set = new Set<string>()
+          urlIdToDefenses.set(urlNode.id, set)
+        }
+        set.add((defNode.defense_type || defNode.label).trim())
+      }
+    }
+  }
+
+  // 筛选与本任务相关的 URL 节点
+  const matchedUrlNodes: AssetNode[] = []
+  const matchedUrlIds = new Set<string>()
+  for (const n of nodesList) {
+    if (!TASK_URL_KINDS.has(n.kind)) continue
+    const dom = urlIdToDomainNode.get(n.id)?.label || extractAssetDomain(n)
+    const metaTaskId = String(n.metadata?.task_id || '')
+    const isTaskMatch =
+      anchoredAssetIds.has(n.id) ||
+      n.task_id === props.taskId ||
+      metaTaskId === props.taskId ||
+      matchesTaskHost(dom)
+    if (isTaskMatch) {
+      matchedUrlNodes.push(n)
+      matchedUrlIds.add(n.id)
+    }
+  }
+
+  // 构建域名表（显式匹配本任务的 domain 节点 + 被选中 URL 的所属域名）
+  const domainMap = new Map<string, TaskAssetDomainItem>()
+  const ensureDomain = (domainName: string, explicitNode?: AssetNode): TaskAssetDomainItem => {
+    const key = normalizeHost(domainName) || domainName.trim().toLowerCase()
+    let item = domainMap.get(key)
+    if (!item) {
+      item = {
+        id: explicitNode?.id || `task-domain:${key}`,
+        kind: 'domain',
+        domain: explicitNode?.label?.trim() || domainName.trim(),
+        company: explicitNode?.company || String(explicitNode?.metadata?.company || '') || task.value?.company || '',
+        urlCount: 0,
+        testedCount: 0,
+        findingUrlCount: 0,
+      }
+      domainMap.set(key, item)
+    }
+    return item
+  }
+
+  for (const n of nodesList) {
+    if (n.kind !== 'domain') continue
+    const metaTaskId = String(n.metadata?.task_id || '')
+    const isTaskMatch =
+      anchoredAssetIds.has(n.id) ||
+      n.task_id === props.taskId ||
+      metaTaskId === props.taskId ||
+      matchesTaskHost(n.label) ||
+      matchesTaskHost(extractAssetDomain(n))
+    if (isTaskMatch) {
+      ensureDomain(n.label || extractAssetDomain(n), n)
+    }
+  }
+
+  // 构建 URL 列表并关联发现短板 / 已测状态
+  const urls: TaskAssetUrlItem[] = matchedUrlNodes.map((n) => {
+    const parentDomainNode = urlIdToDomainNode.get(n.id)
+    const domainName = parentDomainNode?.label?.trim() || extractAssetDomain(n) || targetHost || '未分类域名'
+    const domItem = ensureDomain(domainName, parentDomainNode)
+
+    const urlStr = (n.url || n.label || '').trim()
+    const urlKey = normalizeUrlKey(urlStr)
+    const linkedFindings = findings.value.filter((f) => {
+      if (findingLinkedAssetIds.has(n.id)) return true
+      if (!f.entry_point) return false
+      const fKey = normalizeUrlKey(f.entry_point)
+      return Boolean(fKey && urlKey && (fKey === urlKey || fKey.includes(urlKey) || urlKey.includes(fKey)))
+    })
+    const hasFinding = findingLinkedAssetIds.has(n.id) || linkedFindings.length > 0
+    const tested =
+      Boolean(n.tested) ||
+      Boolean(n.metadata?.tested) ||
+      (Boolean(urlKey) && trafficUrlKeys.has(urlKey)) ||
+      hasFinding
+
+    const defenseSet = new Set<string>(urlIdToDefenses.get(n.id) ?? [])
+    const directDef = (n.defense_type || String(n.metadata?.control_type || '')).trim()
+    if (directDef) defenseSet.add(directDef)
+
+    domItem.urlCount += 1
+    if (tested) domItem.testedCount += 1
+    if (hasFinding) domItem.findingUrlCount += 1
+
+    return {
+      id: n.id,
+      kind: 'url',
+      url: urlStr,
+      label: n.label,
+      method: (n.method || String(n.metadata?.method || '')).trim().toUpperCase(),
+      domain: domItem.domain,
+      domainNodeId: domItem.id,
+      company: n.company || String(n.metadata?.company || '') || domItem.company,
+      authMethod: (n.auth_method || String(n.metadata?.auth_method || '')).trim(),
+      defenses: Array.from(defenseSet),
+      tested,
+      linkedFindings,
+    }
+  })
+
+  const domains = Array.from(domainMap.values()).sort(
+    (a, b) => b.findingUrlCount - a.findingUrlCount || b.urlCount - a.urlCount || a.domain.localeCompare(b.domain),
+  )
+
+  return { domains, urls }
+})
+
+const taskAssetFlowNodes = computed<FlowNode[]>(() => {
+  const { domains, urls } = taskScopedAssets.value
+  const flowList: FlowNode[] = []
+
+  // 左列：域名节点
+  domains.forEach((dom, idx) => {
+    const isSelected = selectedTaskAssetId.value === dom.id
+    flowList.push({
+      id: dom.id,
+      position: { x: 44, y: idx * 108 + 44 },
+      data: {
+        label: `[域名] ${dom.domain} (${dom.testedCount}/${dom.urlCount})`,
+      },
+      style: {
+        background: 'rgba(6, 182, 212, 0.14)',
+        border: `${isSelected ? '2px' : '1px'} solid #06B6D4`,
+        borderRadius: '12px',
+        color: '#F1F5F9',
+        fontSize: '12px',
+        padding: '10px 14px',
+        width: '240px',
+        boxShadow: isSelected
+          ? '0 0 0 3px rgba(6, 182, 212, 0.35), 0 10px 22px rgba(2,6,23,0.75)'
+          : '0 8px 20px rgba(2,6,23,0.6)',
+      },
+    })
+  })
+
+  // 右列：URL 节点（发现短板 coral > 已测 emerald > 待测 amber）
+  urls.forEach((u, idx) => {
+    const isSelected = selectedTaskAssetId.value === u.id
+    const hasFinding = u.linkedFindings.length > 0
+    const borderColor = hasFinding ? '#EF4444' : u.tested ? '#10B981' : '#F59E0B'
+    const bgColor = hasFinding
+      ? 'rgba(239, 68, 68, 0.18)'
+      : u.tested
+        ? 'rgba(16, 185, 129, 0.16)'
+        : 'rgba(245, 158, 11, 0.12)'
+    const statusTag = hasFinding ? '短板' : u.tested ? '已测' : '待测'
+    const methodPrefix = u.method ? `${u.method} ` : ''
+    const displayText = u.url.replace(/^https?:\/\/[^/]+/i, '') || u.url
+
+    flowList.push({
+      id: u.id,
+      position: { x: 390, y: idx * 96 + 44 },
+      data: {
+        label: `[${statusTag}] ${methodPrefix}${displayText}`,
+      },
+      style: {
+        background: bgColor,
+        border: `${isSelected || hasFinding || u.tested ? '2px' : '1px'} solid ${borderColor}`,
+        borderRadius: '12px',
+        color: '#F1F5F9',
+        fontSize: '12px',
+        padding: '10px 14px',
+        width: '280px',
+        boxShadow: isSelected
+          ? `0 0 0 3px ${borderColor}55, 0 12px 24px rgba(2,6,23,0.8)`
+          : hasFinding
+            ? '0 0 18px rgba(239, 68, 68, 0.25)'
+            : u.tested
+              ? '0 0 16px rgba(16, 185, 129, 0.18)'
+              : '0 8px 20px rgba(2,6,23,0.6)',
+      },
+    })
+  })
+
+  return flowList
+})
+
+const taskAssetFlowEdges = computed<FlowEdge[]>(() =>
+  taskScopedAssets.value.urls.map((u) => {
+    const hasFinding = u.linkedFindings.length > 0
+    return {
+      id: `edge-${u.domainNodeId}-${u.id}`,
+      source: u.domainNodeId,
+      target: u.id,
+      label: hasFinding ? '短板入口' : '暴露',
+      animated: hasFinding,
+      style: {
+        stroke: hasFinding ? '#EF4444' : u.tested ? '#10B981' : '#475569',
+        strokeWidth: hasFinding ? 2 : 1.5,
+      },
+    }
+  }),
+)
+
+const selectedTaskAsset = computed<TaskAssetDomainItem | TaskAssetUrlItem | null>(() => {
+  if (!selectedTaskAssetId.value) return null
+  const dom = taskScopedAssets.value.domains.find((d) => d.id === selectedTaskAssetId.value)
+  if (dom) return dom
+  return taskScopedAssets.value.urls.find((u) => u.id === selectedTaskAssetId.value) ?? null
+})
+
+async function refreshTaskAssetGraph() {
+  assetGraphLoading.value = true
+  try {
+    const res = await getAssetGraph()
+    assetGraphNodes.value = res.nodes
+    assetGraphEdges.value = res.edges
+  } catch {
+    // 忽略局部刷新失败
+  } finally {
+    assetGraphLoading.value = false
+  }
+}
+
 async function loadAll() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const [detail, graph, findingList, traffic, goalsRes, approvalsRes, chatList] = await Promise.all([
+    const [detail, graph, findingList, traffic, goalsRes, approvalsRes, chatList, globalAssets] = await Promise.all([
       getTask(props.taskId),
       getTaskGraph(props.taskId).catch(() => ({ nodes: [], edges: [], anchors: [] })),
       getTaskFindings(props.taskId).catch(() => []),
@@ -356,6 +722,7 @@ async function loadAll() {
       getTaskGoals(props.taskId).catch(() => ({ goals: [], constraints: [] })),
       listTaskApprovals(props.taskId).catch(() => ({ approvals: [], intercept_mode: 'off' as InterceptMode })),
       listTaskChat(props.taskId).catch(() => []),
+      getAssetGraph().catch(() => ({ nodes: [], edges: [] })),
     ])
     task.value = detail.task
     todos.value = detail.todos || []
@@ -372,6 +739,8 @@ async function loadAll() {
     approvals.value = approvalsRes.approvals
     interceptMode.value = (detail.task?.intercept_mode || approvalsRes.intercept_mode || 'off') as InterceptMode
     chatMessages.value = chatList
+    assetGraphNodes.value = globalAssets.nodes
+    assetGraphEdges.value = globalAssets.edges
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '加载任务详情失败'
   } finally {
@@ -396,14 +765,17 @@ async function refreshTaskSummary() {
 }
 
 async function refreshGraphAndFindings() {
-  const [graph, findingList, traffic] = await Promise.all([
+  const [graph, findingList, traffic, globalAssets] = await Promise.all([
     getTaskGraph(props.taskId).catch(() => graphData.value),
     getTaskFindings(props.taskId).catch(() => findings.value),
     listTraffic(props.taskId).catch(() => trafficRecords.value),
+    getAssetGraph().catch(() => ({ nodes: assetGraphNodes.value, edges: assetGraphEdges.value })),
   ])
   graphData.value = graph
   findings.value = findingList
   trafficRecords.value = traffic
+  assetGraphNodes.value = globalAssets.nodes
+  assetGraphEdges.value = globalAssets.edges
 }
 
 function connectSSE() {
@@ -532,6 +904,7 @@ onMounted(() => {
 watch(
   () => props.taskId,
   () => {
+    selectedTaskAssetId.value = null
     if (props.initialTab) {
       activeTab.value = props.initialTab
     }
@@ -1171,14 +1544,278 @@ onBeforeUnmount(() => {
       </div>
     </Card>
 
-    <!-- 页签 4：探索链路（Vue Flow 因果图） -->
-    <div v-if="activeTab === 'graph'">
+    <!-- 页签 4：探索链路（因果探索图 + 本任务资产图 域名 -> URL 双视图切换） -->
+    <div v-if="activeTab === 'graph'" class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/85 px-3 py-2">
+        <div class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-[#1E293B] bg-[#020617] p-1">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            :class="
+              graphSubView === 'causal'
+                ? 'bg-[#1E293B] text-cyan-300 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            "
+            @click="graphSubView = 'causal'"
+          >
+            <GitBranch class="h-3.5 w-3.5" />
+            <span>因果探索图</span>
+            <span
+              class="rounded-full px-1.5 py-0.5 font-mono-code text-[10px] tabular-nums"
+              :class="
+                graphSubView === 'causal'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : 'bg-[#0F172A] text-slate-400'
+              "
+            >
+              {{ graphData.nodes.length }}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            :class="
+              graphSubView === 'assets'
+                ? 'bg-[#1E293B] text-cyan-300 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            "
+            @click="graphSubView = 'assets'"
+          >
+            <Network class="h-3.5 w-3.5" />
+            <span>本任务资产图（域名 → URL）</span>
+            <span
+              class="rounded-full px-1.5 py-0.5 font-mono-code text-[10px] tabular-nums"
+              :class="
+                graphSubView === 'assets'
+                  ? 'bg-cyan-500/20 text-cyan-200'
+                  : 'bg-[#0F172A] text-slate-400'
+              "
+            >
+              {{ taskScopedAssets.domains.length }} / {{ taskScopedAssets.urls.length }}
+            </span>
+          </button>
+        </div>
+
+        <div class="flex items-center gap-2 text-[11px] text-slate-400">
+          <span v-if="graphSubView === 'causal'">目标 → 意图 → 事实 → 发现</span>
+          <template v-else>
+            <span>仅展示与当前任务作用域及锚点相关的域名与 URL 覆盖</span>
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2 text-[11px]"
+              :disabled="assetGraphLoading"
+              @click="refreshTaskAssetGraph"
+            >
+              <RefreshCw class="h-3 w-3" :class="assetGraphLoading && 'animate-spin'" />
+              <span>刷新</span>
+            </Button>
+          </template>
+        </div>
+      </div>
+
       <TaskExplorationGraph
+        v-if="graphSubView === 'causal'"
         :nodes="graphData.nodes"
         :edges="graphData.edges"
         :anchors="graphData.anchors"
         @open-traffic="openTrafficById"
       />
+
+      <!-- 本任务资产图（域名 -> URL） -->
+      <div v-else class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div class="relative h-[540px] overflow-hidden rounded-xl border border-[#1E293B] bg-[#020617] lg:col-span-8">
+          <!-- 图例 -->
+          <div
+            class="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2.5 rounded-lg border border-[#1E293B] bg-[#0F172A]/90 px-3 py-1.5 backdrop-blur"
+          >
+            <span class="flex items-center gap-1.5 text-[11px] text-cyan-300">
+              <span class="h-2 w-2 rounded-full bg-[#06B6D4]" />域名
+            </span>
+            <span class="text-[11px] text-slate-600">→</span>
+            <span class="flex items-center gap-1.5 text-[11px] text-emerald-300">
+              <span class="h-2 w-2 rounded-full bg-[#10B981]" />已测 URL
+            </span>
+            <span class="flex items-center gap-1.5 text-[11px] text-red-300">
+              <span class="h-2 w-2 rounded-full bg-[#EF4444]" />关联短板 URL
+            </span>
+            <span class="flex items-center gap-1.5 text-[11px] text-amber-300">
+              <span class="h-2 w-2 rounded-full bg-[#F59E0B]" />待测 URL
+            </span>
+          </div>
+
+          <div
+            v-if="!taskAssetFlowNodes.length"
+            class="flex h-full flex-col items-center justify-center p-8 text-center"
+          >
+            <Network class="mb-3 h-10 w-10 text-slate-600" />
+            <div class="text-sm font-medium text-slate-300">暂无本任务作用域资产节点</div>
+            <p class="mt-1 max-w-sm text-xs text-slate-500">
+              任务探索发现目标域名下的注册入口与接口后，将在此按「域名 → URL」两列清晰呈现覆盖与短板分布。
+            </p>
+          </div>
+
+          <VueFlow
+            v-else
+            :nodes="taskAssetFlowNodes"
+            :edges="taskAssetFlowEdges"
+            :fit-view-on-init="true"
+            :min-zoom="0.3"
+            :max-zoom="1.8"
+            @node-click="(p) => (selectedTaskAssetId = p.node.id)"
+          >
+            <Background pattern-color="#1E293B" :gap="22" />
+            <Controls position="bottom-left" />
+          </VueFlow>
+        </div>
+
+        <!-- 右侧资产节点检查器 -->
+        <div class="flex h-[540px] flex-col rounded-xl border border-[#1E293B] bg-[#0F172A]/90 p-4 lg:col-span-4">
+          <div class="mb-3 flex items-center justify-between border-b border-[#1E293B] pb-3">
+            <div class="flex items-center gap-2 text-xs font-semibold text-slate-200">
+              <Info class="h-4 w-4 text-cyan-400" />
+              <span>任务资产节点详情</span>
+            </div>
+            <span class="font-mono-code text-[11px] text-slate-500 tabular-nums">
+              {{ taskScopedAssets.domains.length }} 域名 · {{ taskScopedAssets.urls.length }} URL
+            </span>
+          </div>
+
+          <div
+            v-if="!selectedTaskAsset"
+            class="flex flex-1 flex-col items-center justify-center text-center text-xs text-slate-500"
+          >
+            点击左侧画布中的域名或 URL 节点，查看测试覆盖状态、防护组件及关联短板。
+          </div>
+
+          <!-- 域名详情 -->
+          <div
+            v-else-if="selectedTaskAsset.kind === 'domain'"
+            class="flex-1 space-y-4 overflow-y-auto pr-1 text-xs"
+          >
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <Badge variant="cyan">
+                  <Globe class="h-3 w-3" />
+                  <span>域名</span>
+                </Badge>
+                <Badge v-if="selectedTaskAsset.company" variant="purple" class="text-[10px]">
+                  {{ selectedTaskAsset.company }}
+                </Badge>
+              </div>
+              <div class="font-mono-code text-sm font-semibold text-cyan-300">
+                {{ selectedTaskAsset.domain }}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2">
+              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/80 p-2.5 text-center">
+                <div class="text-[10px] text-slate-400">暴露 URL</div>
+                <div class="mt-1 font-mono-code text-base font-bold text-slate-100 tabular-nums">
+                  {{ selectedTaskAsset.urlCount }}
+                </div>
+              </div>
+              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/80 p-2.5 text-center">
+                <div class="text-[10px] text-slate-400">已测覆盖</div>
+                <div class="mt-1 font-mono-code text-base font-bold text-emerald-300 tabular-nums">
+                  {{ selectedTaskAsset.testedCount }}
+                </div>
+              </div>
+              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/80 p-2.5 text-center">
+                <div class="text-[10px] text-slate-400">短板入口</div>
+                <div class="mt-1 font-mono-code text-base font-bold text-red-300 tabular-nums">
+                  {{ selectedTaskAsset.findingUrlCount }}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- URL 详情 -->
+          <div v-else class="flex-1 space-y-3.5 overflow-y-auto pr-1 text-xs">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Badge v-if="selectedTaskAsset.method" variant="cyan" class="font-mono-code text-[10px]">
+                {{ selectedTaskAsset.method }}
+              </Badge>
+              <Badge v-if="selectedTaskAsset.linkedFindings.length" variant="coral">
+                <AlertTriangle class="h-3 w-3" />
+                <span>关联 {{ selectedTaskAsset.linkedFindings.length }} 项短板</span>
+              </Badge>
+              <Badge v-else-if="selectedTaskAsset.tested" variant="emerald">
+                <CheckCircle2 class="h-3 w-3" />
+                <span>已测覆盖</span>
+              </Badge>
+              <Badge v-else variant="amber">
+                <Clock class="h-3 w-3" />
+                <span>待测</span>
+              </Badge>
+            </div>
+
+            <div class="space-y-1">
+              <div class="text-[11px] text-slate-500">完整 URL</div>
+              <div class="break-all rounded-lg border border-[#1E293B] bg-[#020617] p-2.5 font-mono-code text-[11px] text-emerald-300">
+                {{ selectedTaskAsset.url }}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 p-2.5">
+                <div class="text-[10px] text-slate-500">所属域名</div>
+                <div class="mt-0.5 truncate font-mono-code text-[11px] text-cyan-300">
+                  {{ selectedTaskAsset.domain }}
+                </div>
+              </div>
+              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 p-2.5">
+                <div class="text-[10px] text-slate-500">验证方式</div>
+                <div class="mt-0.5 truncate text-[11px] text-slate-200">
+                  {{ selectedTaskAsset.authMethod || '未识别' }}
+                </div>
+              </div>
+            </div>
+
+            <div v-if="selectedTaskAsset.defenses.length" class="space-y-1.5">
+              <div class="flex items-center gap-1 text-[11px] text-slate-400">
+                <Shield class="h-3.5 w-3.5 text-emerald-400" />
+                <span>防护组件</span>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <Badge v-for="def in selectedTaskAsset.defenses" :key="def" variant="slate" class="text-[10px]">
+                  {{ def }}
+                </Badge>
+              </div>
+            </div>
+
+            <div v-if="selectedTaskAsset.linkedFindings.length" class="space-y-2 border-t border-[#1E293B] pt-3">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="flex items-center gap-1 font-medium text-red-300">
+                  <Link2 class="h-3.5 w-3.5" />
+                  <span>关联发现短板</span>
+                </span>
+                <button
+                  type="button"
+                  class="text-cyan-400 hover:text-cyan-300 hover:underline cursor-pointer"
+                  @click="activeTab = 'findings'"
+                >
+                  前往复测 →
+                </button>
+              </div>
+              <div
+                v-for="f in selectedTaskAsset.linkedFindings"
+                :key="f.id"
+                class="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5"
+              >
+                <div class="flex items-center gap-1.5">
+                  <Badge :variant="SEVERITY_META[f.severity]?.badge ?? 'coral'" class="text-[10px]">
+                    {{ SEVERITY_META[f.severity]?.label ?? f.severity }}
+                  </Badge>
+                  <span class="truncate font-semibold text-slate-100">{{ f.title }}</span>
+                </div>
+                <p class="mt-1 line-clamp-2 text-[11px] text-slate-300">{{ f.summary }}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- 页签 5：发现与复测 -->
