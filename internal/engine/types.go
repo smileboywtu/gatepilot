@@ -132,6 +132,9 @@ type SystemSettings struct {
 	WrapupGraceSeconds       int                   `json:"wrapup_grace_seconds"`       // default 15, clamped 3..120
 	RequestProxyURL          string                `json:"request_proxy_url"`
 	NoProxy                  string                `json:"no_proxy"`
+	ProbeInsecureSkipVerify  bool                  `json:"probe_insecure_skip_verify"`
+	ProbeAllowLegacyTLS      bool                  `json:"probe_allow_legacy_tls"`
+	ProbeCustomCAPEM         string                `json:"probe_custom_ca_pem,omitempty"`
 	WebSearch                agent.WebSearchConfig `json:"web_search"`
 }
 
@@ -142,6 +145,8 @@ func DefaultSystemSettings() SystemSettings {
 		DefaultTimeoutMinutes:    30,
 		WrapupGraceSeconds:       15,
 		NoProxy:                  "127.0.0.1,localhost",
+		ProbeInsecureSkipVerify:  true,
+		ProbeAllowLegacyTLS:      true,
 		WebSearch: agent.WebSearchConfig{
 			Enabled:    false,
 			Provider:   agent.SearchProviderDuckDuckGo,
@@ -188,6 +193,7 @@ func (s SystemSettings) Normalize() SystemSettings {
 	if out.NoProxy == "" {
 		out.NoProxy = "127.0.0.1,localhost"
 	}
+	out.ProbeCustomCAPEM = strings.TrimSpace(out.ProbeCustomCAPEM)
 	out.WebSearch = out.WebSearch.Normalize()
 	return out
 }
@@ -324,10 +330,11 @@ type Task struct {
 	AllowedPaths      []string             `json:"allowed_paths,omitempty"`
 	MaxRequests       int                  `json:"max_requests"`
 	MaxQPS            float64              `json:"max_qps"`
-	WorkerCount        int                  `json:"worker_count"`
-	WorkerConcurrency  int                  `json:"worker_concurrency"`
-	TimeoutMinutes     int                  `json:"timeout_minutes"`
-	WrapupGraceSeconds int                  `json:"wrapup_grace_seconds,omitempty"`
+	WorkerCount          int                  `json:"worker_count"`
+	WorkerConcurrency    int                  `json:"worker_concurrency"`
+	TimeoutMinutes       int                  `json:"timeout_minutes"`
+	WorkerTimeoutSeconds int                  `json:"worker_timeout_seconds"`
+	WrapupGraceSeconds   int                  `json:"wrapup_grace_seconds,omitempty"`
 	LLMChain           []string             `json:"llm_chain,omitempty"`
 	PlannerProfileID   string               `json:"planner_profile_id,omitempty"`
 	WorkerProfileID    string               `json:"worker_profile_id,omitempty"`
@@ -361,10 +368,11 @@ type CreateTaskRequest struct {
 	AllowedPaths      []string             `json:"allowed_paths,omitempty"`
 	MaxRequests       int                  `json:"max_requests,omitempty"`
 	MaxQPS            float64              `json:"max_qps,omitempty"`
-	WorkerCount        int                  `json:"worker_count,omitempty"`
-	WorkerConcurrency  int                  `json:"worker_concurrency,omitempty"`
-	TimeoutMinutes     int                  `json:"timeout_minutes,omitempty"`
-	WrapupGraceSeconds int                  `json:"wrapup_grace_seconds,omitempty"`
+	WorkerCount          int                  `json:"worker_count,omitempty"`
+	WorkerConcurrency    int                  `json:"worker_concurrency,omitempty"`
+	TimeoutMinutes       int                  `json:"timeout_minutes,omitempty"`
+	WorkerTimeoutSeconds int                  `json:"worker_timeout_seconds,omitempty"`
+	WrapupGraceSeconds   int                  `json:"wrapup_grace_seconds,omitempty"`
 	LLMChain           []string             `json:"llm_chain,omitempty"`
 	PlannerProfileID   string               `json:"planner_profile_id,omitempty"`
 	WorkerProfileID    string               `json:"worker_profile_id,omitempty"`
@@ -372,10 +380,12 @@ type CreateTaskRequest struct {
 	Dye                guardrails.DyeConfig `json:"dye,omitempty"`
 
 	// Optional test overrides (ignored in JSON).
-	TimeoutOverride         time.Duration `json:"-"`
-	WrapupGraceOverride     time.Duration `json:"-"`
-	PlannerDebounceOverride time.Duration `json:"-"`
-	PlannerIntervalOverride time.Duration `json:"-"`
+	TimeoutOverride               time.Duration `json:"-"`
+	WorkerTimeoutOverride         time.Duration `json:"-"`
+	WorkerSettlementGraceOverride time.Duration `json:"-"`
+	WrapupGraceOverride           time.Duration `json:"-"`
+	PlannerDebounceOverride       time.Duration `json:"-"`
+	PlannerIntervalOverride       time.Duration `json:"-"`
 }
 
 // ChatMessage represents a single turn in the interactive MainAgent command conversation.

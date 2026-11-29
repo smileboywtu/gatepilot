@@ -2,8 +2,11 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Globe,
+  Lock,
   Play,
   RefreshCw,
   Save,
@@ -40,9 +43,13 @@ const baseRuntimeSettings = ref({
   wrapup_grace_seconds: 15,
 })
 
-// 流量代理配置（专用于目标探测请求）
+// 流量代理与目标 TLS 兼容配置（专用于目标探测请求）
 const requestProxyUrl = ref('')
 const noProxy = ref('127.0.0.1,localhost')
+const probeInsecureSkipVerify = ref(true)
+const probeAllowLegacyTLS = ref(true)
+const probeCustomCAPEM = ref('')
+const showCustomCAPEM = ref(false)
 
 type ProxyFieldKey = 'request' | 'search'
 const testingProxyKey = ref<ProxyFieldKey | null>(null)
@@ -108,6 +115,12 @@ async function loadSettings() {
     }
     requestProxyUrl.value = data.request_proxy_url || ''
     noProxy.value = data.no_proxy ?? '127.0.0.1,localhost'
+    probeInsecureSkipVerify.value = data.probe_insecure_skip_verify ?? true
+    probeAllowLegacyTLS.value = data.probe_allow_legacy_tls ?? true
+    probeCustomCAPEM.value = data.probe_custom_ca_pem || ''
+    if (probeCustomCAPEM.value.trim()) {
+      showCustomCAPEM.value = true
+    }
 
     searchEnabled.value = Boolean(data.web_search?.enabled)
     const provider = data.web_search?.provider
@@ -134,6 +147,9 @@ async function handleSaveSettings() {
       ...baseRuntimeSettings.value,
       request_proxy_url: requestProxyUrl.value.trim(),
       no_proxy: noProxy.value.trim() || '127.0.0.1,localhost',
+      probe_insecure_skip_verify: probeInsecureSkipVerify.value,
+      probe_allow_legacy_tls: probeAllowLegacyTLS.value,
+      probe_custom_ca_pem: probeCustomCAPEM.value.trim(),
       web_search: {
         enabled: searchEnabled.value,
         provider: searchProvider.value,
@@ -315,6 +331,74 @@ onMounted(() => {
           <p class="text-[11px] text-slate-500">
             命中的本地或内网目标（如内置靶场 127.0.0.1）将强制直连，避免经过外部代理导致回环失败。
           </p>
+        </div>
+
+        <!-- 目标探测 TLS 兼容配置 -->
+        <div class="space-y-3 border-t border-[#1E293B] pt-4">
+          <div class="flex items-center justify-between text-xs font-medium text-slate-200">
+            <span class="flex items-center gap-1.5">
+              <Lock class="h-3.5 w-3.5 text-amber-400" />
+              <span>目标探测 TLS / 证书兼容（仅目标流量）</span>
+            </span>
+            <span class="text-[11px] font-normal text-slate-500">不影响 LLM / 搜索 / MCP 严格校验</span>
+          </div>
+
+          <div class="space-y-2 rounded-xl border border-[#1E293B] bg-[#020617]/70 p-3">
+            <label class="flex cursor-pointer items-start gap-2.5 text-xs text-slate-200">
+              <input
+                v-model="probeInsecureSkipVerify"
+                type="checkbox"
+                class="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-slate-600 bg-[#0F172A] accent-cyan-500"
+              />
+              <div>
+                <div class="font-medium text-slate-100">忽略目标自签名 / 非官方 SSL 证书</div>
+                <div class="text-[11px] text-slate-400">
+                  允许 Worker 与复测专家探测测试环境、内网 IP 或自签 HTTPS 站点
+                </div>
+              </div>
+            </label>
+
+            <label class="flex cursor-pointer items-start gap-2.5 border-t border-[#1E293B]/80 pt-2 text-xs text-slate-200">
+              <input
+                v-model="probeAllowLegacyTLS"
+                type="checkbox"
+                class="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-slate-600 bg-[#0F172A] accent-cyan-500"
+              />
+              <div>
+                <div class="font-medium text-slate-100">兼容低版本 TLS（TLS 1.0 / 1.1 及旧密码套件）</div>
+                <div class="text-[11px] text-slate-400">
+                  自动放开 TLS 1.0/1.1 协商及传统密码套件，适配老旧注册入口与历史网关
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <!-- 可折叠自定义 CA PEM -->
+          <div class="rounded-xl border border-[#1E293B] bg-[#020617]/60">
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-left text-xs text-slate-300 hover:text-slate-100"
+              @click="showCustomCAPEM = !showCustomCAPEM"
+            >
+              <span class="font-medium">
+                自定义 CA 根证书 PEM（可选）
+                <span v-if="probeCustomCAPEM.trim()" class="ml-1.5 text-[10px] text-emerald-400">已配置</span>
+              </span>
+              <ChevronUp v-if="showCustomCAPEM" class="h-3.5 w-3.5 text-slate-400" />
+              <ChevronDown v-else class="h-3.5 w-3.5 text-slate-400" />
+            </button>
+            <div v-if="showCustomCAPEM" class="space-y-1.5 border-t border-[#1E293B] p-3">
+              <textarea
+                v-model="probeCustomCAPEM"
+                rows="4"
+                placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"
+                class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-2 font-mono-code text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+              />
+              <p class="text-[11px] text-slate-500">
+                关闭「忽略自签名证书」时，可将企业私有 CA 或代理（如 Burp / mitmproxy）根证书粘贴至此。
+              </p>
+            </div>
+          </div>
         </div>
       </Card>
 

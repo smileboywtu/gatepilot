@@ -26,14 +26,16 @@ import (
 )
 
 const (
-	defaultWorkerCount      = 2
-	defaultMaxRequests      = 80
-	defaultMaxQPS           = 8.0
-	defaultMaxWorkerTurns   = 8
-	defaultMaxPlannerRounds = 24
-	defaultGlobalProjectID  = "global"
-	defaultPlannerDebounce  = 400 * time.Millisecond
-	defaultPlannerInterval  = 30 * time.Second
+	defaultWorkerCount           = 2
+	defaultMaxRequests           = 80
+	defaultMaxQPS                = 8.0
+	defaultWorkerTimeoutSeconds  = 300
+	defaultWorkerSettlementGrace = 30 * time.Second
+	safetyMaxWorkerTurns         = 100
+	safetyMaxPlannerRounds       = 100
+	defaultGlobalProjectID       = "global"
+	defaultPlannerDebounce       = 400 * time.Millisecond
+	defaultPlannerInterval       = 30 * time.Second
 )
 
 var (
@@ -397,6 +399,17 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		wrapupGraceSec = 120
 	}
 
+	workerTimeoutSec := req.WorkerTimeoutSeconds
+	if workerTimeoutSec <= 0 {
+		workerTimeoutSec = defaultWorkerTimeoutSeconds
+	}
+	if workerTimeoutSec < 10 {
+		workerTimeoutSec = 10
+	}
+	if workerTimeoutSec > 3600 {
+		workerTimeoutSec = 3600
+	}
+
 	company := strings.TrimSpace(req.Company)
 	if company == "" {
 		company = graph.InferCompanyFromDomain(parsed.Host)
@@ -519,10 +532,11 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		AllowedPaths:       slices.Clone(req.AllowedPaths),
 		MaxRequests:        maxReq,
 		MaxQPS:             maxQPS,
-		WorkerCount:        workers,
-		WorkerConcurrency:  workers,
-		TimeoutMinutes:     timeoutMin,
-		WrapupGraceSeconds: wrapupGraceSec,
+		WorkerCount:          workers,
+		WorkerConcurrency:    workers,
+		TimeoutMinutes:       timeoutMin,
+		WorkerTimeoutSeconds: workerTimeoutSec,
+		WrapupGraceSeconds:   wrapupGraceSec,
 		LLMChain:           slices.Clone(req.LLMChain),
 		PlannerProfileID:   strings.TrimSpace(req.PlannerProfileID),
 		WorkerProfileID:    strings.TrimSpace(req.WorkerProfileID),
@@ -563,8 +577,10 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		intentStepSeq:        make(map[string]int),
 		broadcasts:           make([]BroadcastItem, 0),
 		approvedSimilarRules: make(map[string]bool),
-		timeoutOverride:      req.TimeoutOverride,
-		wrapupGraceOverride:  req.WrapupGraceOverride,
+		timeoutOverride:               req.TimeoutOverride,
+		workerTimeoutOverride:         req.WorkerTimeoutOverride,
+		workerSettlementGraceOverride: req.WorkerSettlementGraceOverride,
+		wrapupGraceOverride:           req.WrapupGraceOverride,
 		plannerDebounce:      debounceDur,
 		plannerInterval:      intervalDur,
 		triggerIn:            make(chan TriggerEvent, 64),
@@ -1314,8 +1330,10 @@ type TaskRunner struct {
 	guard               *guardrails.Guard
 	llmClient           agent.LLMClient
 	toolbox             *agent.ToolBox
-	timeoutOverride     time.Duration
-	wrapupGraceOverride time.Duration
+	timeoutOverride               time.Duration
+	workerTimeoutOverride         time.Duration
+	workerSettlementGraceOverride time.Duration
+	wrapupGraceOverride           time.Duration
 	wrapupGraceDur      time.Duration
 	wrapupOnce          sync.Once
 
@@ -1387,7 +1405,11 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	r.manager.mu.RUnlock()
 
 	if baseTransport == nil {
-		if tr, trErr := netproxy.NewHTTPTransport(settings.RequestProxyURL, settings.NoProxy); trErr == nil {
+		if tr, trErr := netproxy.NewProbeHTTPTransport(settings.RequestProxyURL, settings.NoProxy, netproxy.TLSOptions{
+			InsecureSkipVerify: settings.ProbeInsecureSkipVerify,
+			AllowLegacyTLS:     settings.ProbeAllowLegacyTLS,
+			CustomCAPEM:        settings.ProbeCustomCAPEM,
+		}); trErr == nil {
 			baseTransport = tr
 		}
 	}
@@ -2527,7 +2549,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 		if pa, ok := r.manager.agents.GetAgent(agent.RolePlanner); ok && pa.MaxTurns > 0 {
 			maxRounds = pa.MaxTurns
 		} else {
-			maxRounds = defaultMaxPlannerRounds
+			maxRounds = safetyMaxPlannerRounds
 		}
 	}
 
@@ -2571,6 +2593,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 		}
 
 		digest := r.buildDualGraphDigest(triggers)
+		_, triggerSummary := r.formatPlannerWakeupReasons(triggers)
 		messages := []agent.Message{
 			{Role: "user", Content: digest},
 		}
@@ -2597,13 +2620,17 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 			}
 
 			if strings.TrimSpace(resp.Content) != "" {
+				thinkMsg := resp.Content
+				if subTurn == 1 && triggerSummary != "" {
+					thinkMsg = fmt.Sprintf("【唤醒：%s】%s", triggerSummary, resp.Content)
+				}
 				r.manager.publish(ActivityEvent{
 					ID:        newID("evt"),
 					TaskID:    r.task.ID,
 					Type:      EventPlannerThink,
 					Actor:     "planner",
-					Message:   resp.Content,
-					Data:      map[string]any{"round": round, "sub_turn": subTurn},
+					Message:   thinkMsg,
+					Data:      map[string]any{"round": round, "sub_turn": subTurn, "trigger_reason": triggerSummary},
 					Timestamp: time.Now().UTC(),
 				})
 			}
@@ -3339,9 +3366,61 @@ func drainSteerMessages(ch chan string) []string {
 	}
 }
 
+func isSettlementToolName(name string) bool {
+	switch name {
+	case "record_asset", "record_fact", "record_finding":
+		return true
+	default:
+		return false
+	}
+}
+
+func filterSettlementTools(defs []agent.ToolDefinition) []agent.ToolDefinition {
+	out := make([]agent.ToolDefinition, 0, 3)
+	for _, d := range defs {
+		if isSettlementToolName(d.Name) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (r *TaskRunner) computeIntentBudget() time.Duration {
+	workerTimeout := r.workerTimeoutOverride
+	if workerTimeout <= 0 {
+		r.mu.RLock()
+		sec := r.task.WorkerTimeoutSeconds
+		r.mu.RUnlock()
+		if sec <= 0 {
+			sec = defaultWorkerTimeoutSeconds
+		}
+		workerTimeout = time.Duration(sec) * time.Second
+	}
+
+	effectiveBudget := workerTimeout
+	r.mu.RLock()
+	deadlineAt := r.task.DeadlineAt
+	r.mu.RUnlock()
+	if deadlineAt != nil {
+		remaining := time.Until(*deadlineAt)
+		if remaining < effectiveBudget {
+			if remaining <= 0 {
+				effectiveBudget = time.Millisecond
+			} else {
+				effectiveBudget = remaining
+			}
+		}
+	}
+	return effectiveBudget
+}
+
 func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, intent *Intent) {
-	// Per-intent cancellable context so kill_work terminates ONLY this intent and frees the Worker slot.
-	intentCtx, intentCancel := context.WithCancel(poolCtx)
+	effectiveBudget := r.computeIntentBudget()
+
+	// killCtx is cancelled only by pool shutdown or Planner kill_work.
+	killCtx, killCancel := context.WithCancel(poolCtx)
+	// intentCtx enforces the per-intent effective wall-clock budget (min(workerTimeout, taskDeadline - now)).
+	intentCtx, intentCancel := context.WithTimeout(killCtx, effectiveBudget)
 	handle := &activeWorkHandle{
 		intentID:  intent.ID,
 		workerID:  workerID,
@@ -3349,7 +3428,7 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 		assetIDs:  slices.Clone(intent.AssetIDs),
 		startedAt: time.Now().UTC(),
 		steerCh:   make(chan string, 16),
-		cancel:    intentCancel,
+		cancel:    killCancel,
 	}
 
 	r.activeMu.Lock()
@@ -3361,6 +3440,7 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 		delete(r.activeWorks, intent.ID)
 		r.activeMu.Unlock()
 		intentCancel()
+		killCancel()
 
 		r.mu.Lock()
 		r.activeWorkers--
@@ -3396,21 +3476,29 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 	var execErr error
 	toolDefs := r.toolbox.Definitions()
 
-	maxTurns := r.manager.maxWorkerTurns
-	if maxTurns <= 0 {
-		if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok && wa.MaxTurns > 0 {
-			maxTurns = wa.MaxTurns
-		} else {
-			maxTurns = defaultMaxWorkerTurns
-		}
+	// max_turns == 0 means unlimited turns (governed by effectiveBudget, task deadline,
+	// Guardrails request budget, and Planner steer/kill), with a high internal safety ceiling.
+	explicitMaxTurns := 0
+	if r.manager.maxWorkerTurns > 0 {
+		explicitMaxTurns = r.manager.maxWorkerTurns
+	} else if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok && wa.MaxTurns > 0 {
+		explicitMaxTurns = wa.MaxTurns
 	}
+	loopLimit := explicitMaxTurns
+	if loopLimit <= 0 {
+		loopLimit = safetyMaxWorkerTurns
+	}
+
 	sysPrompt := workerSystemPrompt
 	if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok && strings.TrimSpace(wa.SystemPrompt) != "" {
 		sysPrompt = wa.SystemPrompt
 	}
 	sysPrompt += r.manager.skills.BuildPromptAppendix()
 
-	for turn := 1; turn <= maxTurns; turn++ {
+	naturalDone := false
+	hitTurnLimit := false
+
+	for turn := 1; turn <= loopLimit; turn++ {
 		if !r.waitIfPaused(intentCtx) {
 			break
 		}
@@ -3447,7 +3535,7 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 
 		if len(resp.ToolCalls) == 0 {
 			// Check once more if a steering message arrived during the LLM call; if so, continue for another turn!
-			if steered := drainSteerMessages(handle.steerCh); len(steered) > 0 && turn < maxTurns {
+			if steered := drainSteerMessages(handle.steerCh); len(steered) > 0 && turn < loopLimit {
 				messages = append(messages, agent.Message{
 					Role:    "assistant",
 					Content: resp.Content,
@@ -3460,6 +3548,7 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 				}
 				continue
 			}
+			naturalDone = true
 			break
 		}
 
@@ -3528,11 +3617,104 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 			if finalSummary == "" {
 				finalSummary = "收到优雅收尾指令，已完成当前探测步骤并保存证据"
 			}
+			naturalDone = true
 			break
+		}
+
+		if turn == loopLimit && intentCtx.Err() == nil {
+			hitTurnLimit = true
 		}
 	}
 
 	// If killed by Planner, keep "cancelled" status intact in FrontierStore and Exploration Graph.
+	if stored, ok := r.frontier.GetIntent(context.Background(), intent.ID); ok && stored.Status == "cancelled" {
+		return
+	}
+
+	timedOut := errors.Is(intentCtx.Err(), context.DeadlineExceeded) && killCtx.Err() == nil && poolCtx.Err() == nil
+
+	// Settlement / Wrap-up Turn: when reaching effective wall-clock budget or explicit max_turns,
+	// run 1 final turn restricted to record_asset / record_fact / record_finding so discoveries are never lost.
+	if (timedOut || (!naturalDone && hitTurnLimit)) && killCtx.Err() == nil && poolCtx.Err() == nil && !r.isWrappingUp() {
+		settlementGrace := r.workerSettlementGraceOverride
+		if settlementGrace <= 0 {
+			settlementGrace = defaultWorkerSettlementGrace
+		}
+		settleCtx, settleCancel := context.WithTimeout(killCtx, settlementGrace)
+		settlementTools := filterSettlementTools(toolDefs)
+		messages = append(messages, agent.Message{
+			Role:    "user",
+			Content: "已到达本意图的时间/轮数预算：请立即停止新的外部探测，仅调用 `record_asset` / `record_fact` / `record_finding` 将已发现的线索写回双图并输出简洁结论结束。",
+		})
+
+		settleResp, settleErr := r.chatForRole(settleCtx, agent.RoleWorker, agent.ChatRequest{
+			SystemPrompt: sysPrompt,
+			Messages:     messages,
+			Tools:        settlementTools,
+			Temperature:  0.1,
+		})
+		if settleErr == nil {
+			if strings.TrimSpace(settleResp.Content) != "" {
+				finalSummary = settleResp.Content
+			}
+			if len(settleResp.ToolCalls) > 0 {
+				allowedCalls := make([]agent.ToolCall, 0, len(settleResp.ToolCalls))
+				for _, tc := range settleResp.ToolCalls {
+					if isSettlementToolName(tc.Name) {
+						allowedCalls = append(allowedCalls, tc)
+					}
+				}
+				if len(allowedCalls) > 0 {
+					agent.ExecuteToolCallsBatch(settleCtx, allowedCalls, r.isToolReadOnly, func(callCtx context.Context, tc agent.ToolCall) string {
+						if callCtx.Err() != nil {
+							return `{"status":"aborted","error":"结算工具执行已中止"}`
+						}
+						handle.setLastToolCall(fmt.Sprintf("%s(%s)", tc.Name, truncateSnippet(tc.Arguments, 120)))
+
+						r.manager.publish(ActivityEvent{
+							ID:        newID("evt"),
+							TaskID:    r.task.ID,
+							Type:      EventWorkerToolCall,
+							Actor:     workerID,
+							IntentID:  intent.ID,
+							Message:   fmt.Sprintf("结算调用工具 %s", tc.Name),
+							Data:      map[string]any{"tool": tc.Name, "arguments": tc.Arguments, "settlement": true},
+							Timestamp: time.Now().UTC(),
+						})
+
+						toolResult, toolErr := r.toolbox.Execute(withWorkerID(callCtx, workerID), intent.ID, tc.Name, tc.Arguments)
+						if toolErr != nil {
+							toolResult = fmt.Sprintf(`{"error":%q}`, toolErr.Error())
+						}
+
+						r.appendTrace(agent.TraceEntry{
+							WorkerID:  workerID,
+							IntentID:  intent.ID,
+							ToolName:  tc.Name,
+							Arguments: truncateSnippet(tc.Arguments, 240),
+							Summary:   truncateSnippet(toolResult, 300),
+							Timestamp: time.Now().UTC(),
+						})
+
+						r.manager.publish(ActivityEvent{
+							ID:        newID("evt"),
+							TaskID:    r.task.ID,
+							Type:      EventWorkerToolResult,
+							Actor:     workerID,
+							IntentID:  intent.ID,
+							Message:   fmt.Sprintf("结算工具 %s 执行完成", tc.Name),
+							Data:      map[string]any{"tool": tc.Name, "result_preview": truncateSnippet(toolResult, 400), "settlement": true},
+							Timestamp: time.Now().UTC(),
+						})
+						return toolResult
+					})
+				}
+			}
+		}
+		settleCancel()
+	}
+
+	// Re-check cancellation in case kill_work fired during the Settlement Turn.
 	if stored, ok := r.frontier.GetIntent(context.Background(), intent.ID); ok && stored.Status == "cancelled" {
 		return
 	}
@@ -3542,6 +3724,41 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 	if execErr != nil {
 		status = "failed"
 		errMsg = execErr.Error()
+	} else if timedOut {
+		status = "timed_out"
+		budgetStr := effectiveBudget.Round(time.Millisecond).String()
+		if strings.TrimSpace(finalSummary) == "" {
+			finalSummary = fmt.Sprintf("意图达到时间预算（%s），已完成结算收尾", budgetStr)
+		}
+		now := time.Now().UTC()
+		factID := newID("fact")
+		r.mu.Lock()
+		taskID := r.task.ID
+		r.nodes = append(r.nodes, ExplorationNode{
+			ID:       factID,
+			TaskID:   taskID,
+			NodeType: NodeTypeFact,
+			Label:    fmt.Sprintf("意图执行超时收尾：%s", intent.Title),
+			Summary:  fmt.Sprintf("单意图达到时间预算（%s），已执行结算轮次写回线索并释放 Worker 槽位。结论：%s", budgetStr, truncateSnippet(finalSummary, 240)),
+			Status:   "medium",
+			Metadata: map[string]any{
+				"intent_id":        intent.ID,
+				"timed_out":        true,
+				"worker":           workerID,
+				"effective_budget": budgetStr,
+				"confidence":       "high",
+			},
+			CreatedAt: now,
+		})
+		r.edges = append(r.edges, ExplorationEdge{
+			ID:       newID("edge"),
+			Source:   intent.ID,
+			Target:   factID,
+			Relation: EdgeYields,
+		})
+		r.mu.Unlock()
+
+		r.emitBroadcast("warn", "lifecycle", "Worker 意图达到时间预算", fmt.Sprintf("[%s / %s] 达到单意图时间预算（%s），已完成结算收尾并释放槽位", workerID, intent.Title, budgetStr), workerID)
 	}
 	_ = r.frontier.CompleteIntent(context.Background(), intent.ID, status, finalSummary, errMsg)
 
@@ -3612,7 +3829,11 @@ func (r *TaskRunner) retestFinding(ctx context.Context, findingID string) (Retes
 
 	if baseTransport == nil {
 		settings := r.manager.GetSettings()
-		if tr, trErr := netproxy.NewHTTPTransport(settings.RequestProxyURL, settings.NoProxy); trErr == nil {
+		if tr, trErr := netproxy.NewProbeHTTPTransport(settings.RequestProxyURL, settings.NoProxy, netproxy.TLSOptions{
+			InsecureSkipVerify: settings.ProbeInsecureSkipVerify,
+			AllowLegacyTLS:     settings.ProbeAllowLegacyTLS,
+			CustomCAPEM:        settings.ProbeCustomCAPEM,
+		}); trErr == nil {
 			baseTransport = tr
 		}
 	}
@@ -3889,13 +4110,111 @@ func (r *TaskRunner) allGoalsProvenLocked() bool {
 	return hasPrimary && primaryProven
 }
 
+func (r *TaskRunner) formatPlannerWakeupReasons(triggers []TriggerEvent) (string, string) {
+	if len(triggers) == 0 {
+		return "", ""
+	}
+	var lines []string
+	var shortTags []string
+	seen := make(map[string]struct{}, len(triggers))
+	seenShort := make(map[string]struct{}, len(triggers))
+
+	addShort := func(tag string) {
+		if tag == "" {
+			return
+		}
+		if _, ok := seenShort[tag]; !ok {
+			seenShort[tag] = struct{}{}
+			shortTags = append(shortTags, tag)
+		}
+	}
+
+	for _, tr := range triggers {
+		detail := strings.TrimSpace(truncateSnippet(tr.Detail, 160))
+		dedupKey := tr.Kind + "|" + tr.IntentID + "|" + detail
+		if tr.Kind == TriggerPeriodicCheck || tr.Kind == TriggerInit {
+			dedupKey = tr.Kind
+		}
+		if _, ok := seen[dedupKey]; ok {
+			continue
+		}
+		seen[dedupKey] = struct{}{}
+
+		switch tr.Kind {
+		case TriggerInit:
+			lines = append(lines, "- [init] 首次规划：拆解 TodoList 并派发首批意图")
+			addShort("首次规划")
+		case TriggerIntentDone:
+			summary := detail
+			if tr.IntentID != "" && r.frontier != nil {
+				if it, ok := r.frontier.GetIntent(context.Background(), tr.IntentID); ok && strings.TrimSpace(it.Summary) != "" {
+					summary = truncateSnippet(it.Summary, 160)
+				}
+			}
+			if summary != "" {
+				lines = append(lines, fmt.Sprintf("- [intent_done] 意图 `%s` 已完成（%s）：优先评估新事实并推进下一步", tr.IntentID, summary))
+			} else {
+				lines = append(lines, fmt.Sprintf("- [intent_done] 意图 `%s` 已完成：优先评估新事实并推进下一步", tr.IntentID))
+			}
+			addShort("意图完成(" + tr.IntentID + ")")
+		case TriggerFinding:
+			if detail != "" {
+				lines = append(lines, fmt.Sprintf("- [finding] 刚确认新短板（%s）：评估是否可组合打穿顶层目标或转向未测入口", detail))
+			} else {
+				lines = append(lines, "- [finding] 刚确认新短板：评估是否可组合打穿顶层目标或转向未测入口")
+			}
+			addShort("新短板")
+		case TriggerAsset:
+			if detail != "" {
+				lines = append(lines, fmt.Sprintf("- [asset] 刚发现新资产（%s）：决定是否纳入覆盖", detail))
+			} else {
+				lines = append(lines, "- [asset] 刚发现新资产：决定是否纳入覆盖")
+			}
+			addShort("新资产")
+		case TriggerHumanHint, TriggerGoalAdded, TriggerGoalEdited, TriggerGoalDeleted, TriggerConstraintChanged:
+			if detail != "" {
+				lines = append(lines, fmt.Sprintf("- [%s] 操作员刚更新目标/红线/提示（%s）：优先按最新人工要求重规划，必要时对跑偏 Worker 调 `steer_work`/`kill_work`", tr.Kind, detail))
+			} else {
+				lines = append(lines, fmt.Sprintf("- [%s] 操作员刚更新目标/红线/提示：优先按最新人工要求重规划，必要时对跑偏 Worker 调 `steer_work`/`kill_work`", tr.Kind))
+			}
+			addShort("人工指令更新")
+		case TriggerPeriodicCheck:
+			lines = append(lines, "- [periodic_check] 定时巡检唤醒：优先调 `list_active_works` 检查是否有卡死/跑偏 Worker，无异常则直接结束本轮、勿重复派发意图")
+			addShort("定时巡检")
+		default:
+			if detail != "" {
+				lines = append(lines, fmt.Sprintf("- [%s] %s", tr.Kind, detail))
+			} else {
+				lines = append(lines, fmt.Sprintf("- [%s]", tr.Kind))
+			}
+			addShort(tr.Kind)
+		}
+	}
+
+	if len(lines) == 0 {
+		return "", ""
+	}
+	var b strings.Builder
+	b.WriteString("【本次唤醒原因（请优先关注以下变化，避免重扫全图）】\n")
+	for _, line := range lines {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	b.WriteByte('\n')
+	return b.String(), strings.Join(shortTags, " / ")
+}
+
 func (r *TaskRunner) buildDualGraphDigest(triggers []TriggerEvent) string {
 	activeWorks := r.listActiveWorksSnapshot()
+	wakeupHeader, _ := r.formatPlannerWakeupReasons(triggers)
 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	var b strings.Builder
+	if wakeupHeader != "" {
+		b.WriteString(wakeupHeader)
+	}
 	fmt.Fprintf(&b, "目标 URL: %s\n", r.task.TargetURL)
 	if r.task.PrimaryObjective != "" {
 		fmt.Fprintf(&b, "核心红队主目标 (Primary Objective): %s\n", r.task.PrimaryObjective)

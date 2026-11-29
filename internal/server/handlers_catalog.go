@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -32,6 +33,9 @@ type updateSettingsPayload struct {
 	RequestProxyURL          *string                 `json:"request_proxy_url,omitempty"`
 	SearchProxyURL           *string                 `json:"search_proxy_url,omitempty"`
 	NoProxy                  *string                 `json:"no_proxy,omitempty"`
+	ProbeInsecureSkipVerify  *bool                   `json:"probe_insecure_skip_verify,omitempty"`
+	ProbeAllowLegacyTLS      *bool                   `json:"probe_allow_legacy_tls,omitempty"`
+	ProbeCustomCAPEM         *string                 `json:"probe_custom_ca_pem,omitempty"`
 	WebSearch                *updateWebSearchPayload `json:"web_search,omitempty"`
 }
 
@@ -61,6 +65,22 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.NoProxy != nil {
 		merged.NoProxy = strings.TrimSpace(*in.NoProxy)
+	}
+	if in.ProbeInsecureSkipVerify != nil {
+		merged.ProbeInsecureSkipVerify = *in.ProbeInsecureSkipVerify
+	}
+	if in.ProbeAllowLegacyTLS != nil {
+		merged.ProbeAllowLegacyTLS = *in.ProbeAllowLegacyTLS
+	}
+	if in.ProbeCustomCAPEM != nil {
+		merged.ProbeCustomCAPEM = strings.TrimSpace(*in.ProbeCustomCAPEM)
+	}
+	if merged.ProbeCustomCAPEM != "" {
+		pool := x509.NewCertPool()
+		if ok := pool.AppendCertsFromPEM([]byte(merged.ProbeCustomCAPEM)); !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "probe_custom_ca_pem: 无效的 CA PEM 证书格式"})
+			return
+		}
 	}
 	if in.SearchProxyURL != nil && (in.WebSearch == nil || in.WebSearch.SearchProxyURL == nil) {
 		merged.WebSearch.SearchProxyURL = strings.TrimSpace(*in.SearchProxyURL)

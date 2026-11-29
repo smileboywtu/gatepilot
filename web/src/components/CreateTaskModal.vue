@@ -66,6 +66,7 @@ const defaultInterceptMode = ref<InterceptMode>('off')
 const interceptMode = ref<InterceptMode>('off')
 const workerConcurrency = ref<number>(3)
 const timeoutMinutes = ref<number>(30)
+const workerTimeoutSeconds = ref<number>(300)
 const wrapupGraceSeconds = ref<number>(15)
 const taskLlmChain = ref<string[]>([])
 const addChainProfileId = ref<string>('')
@@ -107,6 +108,7 @@ const dyeHeader = ref('X-GatePilot-Dye')
 const dyeValue = ref('gatepilot-oss-eval')
 
 const TIMEOUT_QUICK = [10, 30, 60, 120]
+const WORKER_TIMEOUT_QUICK = [120, 300, 600]
 
 const selectedTemplateIds = ref<string[]>(
   FALLBACK_TEMPLATES.filter((t) => t.default_checked).map((t) => t.id),
@@ -322,6 +324,7 @@ function resetForm() {
   dyeValue.value = 'gatepilot-oss-eval'
   workerConcurrency.value = globalSettings.value.default_worker_concurrency || 3
   timeoutMinutes.value = globalSettings.value.default_timeout_minutes || 30
+  workerTimeoutSeconds.value = 300
   wrapupGraceSeconds.value = globalSettings.value.wrapup_grace_seconds || 15
   plannerProfileId.value = ''
   workerProfileId.value = ''
@@ -372,6 +375,7 @@ async function handleSubmit() {
       dye_value: dyeValue.value.trim() || 'gatepilot-oss-eval',
       worker_concurrency: Math.min(8, Math.max(1, Number(workerConcurrency.value) || 3)),
       timeout_minutes: Math.min(240, Math.max(1, Number(timeoutMinutes.value) || 30)),
+      worker_timeout_seconds: Math.min(3600, Math.max(10, Number(workerTimeoutSeconds.value) || 300)),
       wrapup_grace_seconds: Math.min(120, Math.max(3, Number(wrapupGraceSeconds.value) || 15)),
       llm_chain: taskLlmChain.value.length ? taskLlmChain.value : undefined,
       planner_profile_id: plannerProfileId.value || undefined,
@@ -512,7 +516,7 @@ async function handleSubmit() {
               <span v-if="taskLlmChain.length > 1"> +{{ taskLlmChain.length - 1 }} 备选</span>
             </Badge>
             <Badge variant="cyan" class="font-mono-code text-[10px]">
-              {{ workerConcurrency }}W · {{ timeoutMinutes }}m · 收尾 {{ wrapupGraceSeconds }}s
+              {{ workerConcurrency }}W · {{ timeoutMinutes }}m · 单意图 {{ workerTimeoutSeconds }}s · 收尾 {{ wrapupGraceSeconds }}s
             </Badge>
             <Badge :variant="INTERCEPT_MODE_META[interceptMode].badge" class="text-[10px]">
               拦截：{{ INTERCEPT_MODE_META[interceptMode].shortLabel }}
@@ -617,36 +621,73 @@ async function handleSubmit() {
             </div>
           </div>
 
-          <!-- 任务超时（分钟） -->
-          <div class="space-y-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
-            <div class="flex items-center justify-between text-xs">
-              <span class="flex items-center gap-1.5 font-medium text-slate-200">
-                <Clock class="h-3.5 w-3.5 text-amber-400" />
-                <span>任务超时（分钟）</span>
-              </span>
-              <span class="font-mono-code text-amber-300">{{ timeoutMinutes }} 分钟</span>
+          <!-- 任务总超时（分钟） & 单意图超时（秒） -->
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <!-- 任务总超时（分钟） -->
+            <div class="space-y-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+              <div class="flex items-center justify-between text-xs">
+                <span class="flex items-center gap-1.5 font-medium text-slate-200">
+                  <Clock class="h-3.5 w-3.5 text-amber-400" />
+                  <span>任务总超时（分钟）</span>
+                </span>
+                <span class="font-mono-code text-amber-300">{{ timeoutMinutes }} 分钟</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-for="m in TIMEOUT_QUICK"
+                  :key="m"
+                  type="button"
+                  class="rounded-md border px-2 py-1 font-mono-code text-xs transition-colors cursor-pointer"
+                  :class="
+                    timeoutMinutes === m
+                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+                      : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                  "
+                  @click="timeoutMinutes = m"
+                >
+                  {{ m }}m
+                </button>
+                <Input
+                  :model-value="String(timeoutMinutes)"
+                  type="number"
+                  class="w-20 font-mono-code"
+                  @update:model-value="(v) => (timeoutMinutes = Math.min(240, Math.max(1, Number(v) || 30)))"
+                />
+              </div>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                v-for="m in TIMEOUT_QUICK"
-                :key="m"
-                type="button"
-                class="rounded-md border px-2.5 py-1 font-mono-code text-xs transition-colors cursor-pointer"
-                :class="
-                  timeoutMinutes === m
-                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
-                    : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:border-slate-600 hover:text-slate-200'
-                "
-                @click="timeoutMinutes = m"
-              >
-                {{ m }} 分钟
-              </button>
-              <Input
-                :model-value="String(timeoutMinutes)"
-                type="number"
-                class="w-24 font-mono-code"
-                @update:model-value="(v) => (timeoutMinutes = Math.min(240, Math.max(1, Number(v) || 30)))"
-              />
+
+            <!-- 单意图超时（秒） -->
+            <div class="space-y-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+              <div class="flex items-center justify-between text-xs">
+                <span class="flex items-center gap-1.5 font-medium text-slate-200">
+                  <Clock class="h-3.5 w-3.5 text-cyan-400" />
+                  <span>单意图超时（秒）</span>
+                </span>
+                <span class="font-mono-code text-cyan-300">{{ workerTimeoutSeconds }} 秒</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-for="sec in WORKER_TIMEOUT_QUICK"
+                  :key="sec"
+                  type="button"
+                  class="rounded-md border px-2 py-1 font-mono-code text-xs transition-colors cursor-pointer"
+                  :class="
+                    workerTimeoutSeconds === sec
+                      ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
+                      : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                  "
+                  @click="workerTimeoutSeconds = sec"
+                >
+                  {{ sec }}s
+                </button>
+                <Input
+                  :model-value="String(workerTimeoutSeconds)"
+                  type="number"
+                  class="w-20 font-mono-code"
+                  @update:model-value="(v) => (workerTimeoutSeconds = Math.min(3600, Math.max(10, Number(v) || 300)))"
+                />
+              </div>
+              <p class="text-[11px] text-slate-500">单条 Worker 意图的时间预算（默认 300 秒，到期自动触发结算轮次写回线索）。</p>
             </div>
           </div>
 

@@ -31,9 +31,10 @@ type apiTask struct {
 	MaxQPS            float64  `json:"max_qps,omitempty"`
 	MaxRequests       int      `json:"max_requests"`
 	RequestsUsed      int      `json:"requests_used"`
-	WorkerConcurrency  int      `json:"worker_concurrency"`
-	TimeoutMinutes     int      `json:"timeout_minutes"`
-	WrapupGraceSeconds int      `json:"wrapup_grace_seconds,omitempty"`
+	WorkerConcurrency    int      `json:"worker_concurrency"`
+	TimeoutMinutes       int      `json:"timeout_minutes"`
+	WorkerTimeoutSeconds int      `json:"worker_timeout_seconds,omitempty"`
+	WrapupGraceSeconds   int      `json:"wrapup_grace_seconds,omitempty"`
 	LLMChain           []string `json:"llm_chain,omitempty"`
 	PlannerProfileID   string   `json:"planner_profile_id,omitempty"`
 	WorkerProfileID    string   `json:"worker_profile_id,omitempty"`
@@ -167,10 +168,11 @@ type createTaskPayload struct {
 	AllowedPaths      []string `json:"allowed_paths"`
 	MaxQPS            float64  `json:"max_qps"`
 	MaxRequests       int      `json:"max_requests"`
-	WorkerCount        int      `json:"worker_count"`
-	WorkerConcurrency  int      `json:"worker_concurrency"`
-	TimeoutMinutes     int      `json:"timeout_minutes"`
-	WrapupGraceSeconds int      `json:"wrapup_grace_seconds"`
+	WorkerCount          int      `json:"worker_count"`
+	WorkerConcurrency    int      `json:"worker_concurrency"`
+	TimeoutMinutes       int      `json:"timeout_minutes"`
+	WorkerTimeoutSeconds int      `json:"worker_timeout_seconds"`
+	WrapupGraceSeconds   int      `json:"wrapup_grace_seconds"`
 	LLMChain           []string `json:"llm_chain"`
 	PlannerProfileID   string   `json:"planner_profile_id"`
 	WorkerProfileID    string   `json:"worker_profile_id"`
@@ -267,10 +269,11 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		AllowedPaths:      in.AllowedPaths,
 		MaxRequests:       in.MaxRequests,
 		MaxQPS:            in.MaxQPS,
-		WorkerCount:        in.WorkerCount,
-		WorkerConcurrency:  in.WorkerConcurrency,
-		TimeoutMinutes:     in.TimeoutMinutes,
-		WrapupGraceSeconds: in.WrapupGraceSeconds,
+		WorkerCount:          in.WorkerCount,
+		WorkerConcurrency:    in.WorkerConcurrency,
+		TimeoutMinutes:       in.TimeoutMinutes,
+		WorkerTimeoutSeconds: in.WorkerTimeoutSeconds,
+		WrapupGraceSeconds:   in.WrapupGraceSeconds,
 		LLMChain:           in.LLMChain,
 		PlannerProfileID:   in.PlannerProfileID,
 		WorkerProfileID:    in.WorkerProfileID,
@@ -953,9 +956,10 @@ func (s *Server) toAPITask(t engine.Task) apiTask {
 		MaxQPS:            t.MaxQPS,
 		MaxRequests:       t.MaxRequests,
 		RequestsUsed:      t.RequestsUsed,
-		WorkerConcurrency:  t.WorkerConcurrency,
-		TimeoutMinutes:     t.TimeoutMinutes,
-		WrapupGraceSeconds: t.WrapupGraceSeconds,
+		WorkerConcurrency:    t.WorkerConcurrency,
+		TimeoutMinutes:       t.TimeoutMinutes,
+		WorkerTimeoutSeconds: t.WorkerTimeoutSeconds,
+		WrapupGraceSeconds:   t.WrapupGraceSeconds,
 		LLMChain:           t.LLMChain,
 		PlannerProfileID:   t.PlannerProfileID,
 		WorkerProfileID:    t.WorkerProfileID,

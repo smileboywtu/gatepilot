@@ -402,6 +402,9 @@ export async function getSystemSettings(): Promise<SystemSettings> {
     wrapup_grace_seconds: data.wrapup_grace_seconds ?? 15,
     request_proxy_url: data.request_proxy_url ?? '',
     no_proxy: data.no_proxy ?? '127.0.0.1,localhost',
+    probe_insecure_skip_verify: data.probe_insecure_skip_verify ?? true,
+    probe_allow_legacy_tls: data.probe_allow_legacy_tls ?? true,
+    probe_custom_ca_pem: data.probe_custom_ca_pem ?? '',
     web_search: {
       enabled: data.web_search?.enabled ?? false,
       provider: data.web_search?.provider ?? 'duckduckgo',

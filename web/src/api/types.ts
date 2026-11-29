@@ -65,6 +65,7 @@ export interface Task {
   dye_value?: string
   worker_concurrency?: number
   timeout_minutes?: number
+  worker_timeout_seconds?: number
   wrapup_grace_seconds?: number
   llm_chain?: string[]
   planner_profile_id?: string
@@ -103,6 +104,7 @@ export interface CreateTaskInput {
   dye_value?: string
   worker_concurrency?: number
   timeout_minutes?: number
+  worker_timeout_seconds?: number
   wrapup_grace_seconds?: number
   llm_chain?: string[]
   planner_profile_id?: string
@@ -125,7 +127,7 @@ export interface TodoItem {
   updated_at?: string
 }
 
-export type IntentStatus = 'queued' | 'running' | 'completed' | 'failed'
+export type IntentStatus = 'queued' | 'running' | 'completed' | 'done' | 'timed_out' | 'failed' | 'cancelled'
 
 export interface Intent {
   id: string
@@ -463,6 +465,9 @@ export interface SystemSettings {
   wrapup_grace_seconds: number
   request_proxy_url?: string
   no_proxy?: string
+  probe_insecure_skip_verify?: boolean
+  probe_allow_legacy_tls?: boolean
+  probe_custom_ca_pem?: string
   web_search?: WebSearchConfig
 }
 

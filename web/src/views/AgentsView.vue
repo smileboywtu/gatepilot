@@ -27,7 +27,7 @@ const editRole = ref('')
 const editDescription = ref('')
 const editSystemPrompt = ref('')
 const editLlmProfileId = ref('')
-const editMaxTurns = ref(12)
+const editMaxTurns = ref(0)
 const editEnabledTools = ref<string[]>([])
 const editEnabled = ref(true)
 
@@ -83,7 +83,7 @@ function openEdit(agent: AgentProfile) {
   editDescription.value = agent.description
   editSystemPrompt.value = agent.system_prompt
   editLlmProfileId.value = agent.llm_profile_id || ''
-  editMaxTurns.value = agent.max_turns || 12
+  editMaxTurns.value = agent.max_turns ?? 0
   editEnabledTools.value = [...(agent.enabled_tools || [])]
   editEnabled.value = agent.enabled
   modalError.value = ''
@@ -109,7 +109,7 @@ async function handleSave() {
       description: editDescription.value.trim(),
       system_prompt: editSystemPrompt.value,
       llm_profile_id: editLlmProfileId.value,
-      max_turns: Math.max(1, Math.min(100, Number(editMaxTurns.value) || 12)),
+      max_turns: Math.max(0, Math.min(100, Number(editMaxTurns.value) || 0)),
       enabled_tools: editEnabledTools.value,
       enabled: editEnabled.value,
     })
@@ -196,8 +196,10 @@ onMounted(() => {
               <span class="truncate font-mono-code text-cyan-300">{{ getProfileName(agent.llm_profile_id) }}</span>
             </div>
             <div class="flex items-center justify-between gap-2">
-              <span class="text-slate-500">最大推理轮数</span>
-              <span class="font-mono-code text-slate-200">{{ agent.max_turns }} 轮</span>
+              <span class="text-slate-500">最大轮数</span>
+              <span class="font-mono-code text-slate-200">
+                {{ agent.max_turns === 0 ? '不限轮数（按运行时间控制）' : `${agent.max_turns} 轮` }}
+              </span>
             </div>
             <div class="flex items-center justify-between gap-2">
               <span class="text-slate-500">可用工具数</span>
@@ -250,12 +252,12 @@ onMounted(() => {
             <Input v-model="editName" />
           </div>
           <div>
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">最大推理轮数（Max Turns）</label>
+            <label class="mb-1.5 block text-xs font-medium text-slate-200">最大轮数（0 = 不限轮数，按运行时间控制）</label>
             <Input
               :model-value="String(editMaxTurns)"
               type="number"
               class="font-mono-code"
-              @update:model-value="(v) => (editMaxTurns = Math.max(1, Number(v) || 12))"
+              @update:model-value="(v) => (editMaxTurns = Math.max(0, Math.min(100, Number(v) || 0)))"
             />
           </div>
           <div class="sm:col-span-2">

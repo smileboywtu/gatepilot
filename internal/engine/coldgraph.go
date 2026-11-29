@@ -97,7 +97,7 @@ func IsNodeLiveSeed(n ExplorationNode) bool {
 		return false
 	case NodeTypeIntent:
 		switch st {
-		case "done", "completed", "failed", "cancelled", "canceled":
+		case "done", "completed", "failed", "cancelled", "canceled", "timed_out":
 			return false
 		default: // open, queued, running, paused, ""
 			return true

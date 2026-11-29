@@ -2,6 +2,8 @@ package netproxy
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -13,6 +15,15 @@ import (
 	"strings"
 	"time"
 )
+
+// TLSOptions controls TLS compatibility for target-probing HTTP transports.
+// It is intentionally scoped to target probes (Worker / Retester) and never applied
+// to LLM, Web Search, MCP, or Cloudflare transports.
+type TLSOptions struct {
+	InsecureSkipVerify bool
+	AllowLegacyTLS     bool
+	CustomCAPEM        string
+}
 
 const (
 	defaultDialTimeout = 30 * time.Second
@@ -190,6 +201,66 @@ func NewHTTPTransport(proxyURL, noProxy string) (*http.Transport, error) {
 	default:
 		return nil, fmt.Errorf("unsupported proxy scheme: %s", parsed.Scheme)
 	}
+}
+
+// NewProbeHTTPTransport returns an *http.Transport for target-probing HTTP requests
+// (Worker & Retester), combining proxy/noProxy routing with optional TLS compatibility
+// (self-signed certificates, legacy TLS 1.0/1.1 + insecure cipher suites, and custom CA PEM).
+func NewProbeHTTPTransport(proxyURL, noProxy string, tlsOpts TLSOptions) (*http.Transport, error) {
+	tr, err := NewHTTPTransport(proxyURL, noProxy)
+	if err != nil {
+		return nil, err
+	}
+
+	var tlsCfg *tls.Config
+	if tr.TLSClientConfig != nil {
+		tlsCfg = tr.TLSClientConfig.Clone()
+	} else {
+		tlsCfg = &tls.Config{}
+	}
+
+	if tlsOpts.InsecureSkipVerify {
+		tlsCfg.InsecureSkipVerify = true
+	}
+
+	if tlsOpts.AllowLegacyTLS {
+		tlsCfg.MinVersion = tls.VersionTLS10
+		tlsCfg.CipherSuites = allTLSCipherSuiteIDs()
+	}
+
+	if trimmedPEM := strings.TrimSpace(tlsOpts.CustomCAPEM); trimmedPEM != "" {
+		pool, poolErr := x509.SystemCertPool()
+		if poolErr != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if ok := pool.AppendCertsFromPEM([]byte(trimmedPEM)); !ok {
+			return nil, errors.New("invalid custom CA PEM certificate")
+		}
+		tlsCfg.RootCAs = pool
+	}
+
+	tr.TLSClientConfig = tlsCfg
+	return tr, nil
+}
+
+func allTLSCipherSuiteIDs() []uint16 {
+	secure := tls.CipherSuites()
+	insecure := tls.InsecureCipherSuites()
+	seen := make(map[uint16]struct{}, len(secure)+len(insecure))
+	ids := make([]uint16, 0, len(secure)+len(insecure))
+	for _, cs := range secure {
+		if _, ok := seen[cs.ID]; !ok {
+			seen[cs.ID] = struct{}{}
+			ids = append(ids, cs.ID)
+		}
+	}
+	for _, cs := range insecure {
+		if _, ok := seen[cs.ID]; !ok {
+			seen[cs.ID] = struct{}{}
+			ids = append(ids, cs.ID)
+		}
+	}
+	return ids
 }
 
 // TestProxy validates proxyURL's scheme and dials the proxy TCP endpoint with a timeout.

@@ -149,7 +149,7 @@ func NewAgentRegistry() *AgentRegistry {
 			Role:         RolePlanner,
 			Description:  "负责围绕核心红队主目标维护双图谱全局视角与共享 TodoList，动态拆解与派发探索意图，并在所有目标验证完毕时收口。",
 			SystemPrompt: DefaultPlannerSystemPrompt,
-			MaxTurns:     24,
+			MaxTurns:     0,
 			EnabledTools: plannerTools,
 			Enabled:      true,
 		},
@@ -159,7 +159,7 @@ func NewAgentRegistry() *AgentRegistry {
 			Role:         RoleWorker,
 			Description:  "并发领取 Frontier 意图，调用页面抓取、受控 HTTP 探测、邮箱收码和图谱写入工具收集真实证据。",
 			SystemPrompt: DefaultWorkerSystemPrompt,
-			MaxTurns:     8,
+			MaxTurns:     0,
 			EnabledTools: workerTools,
 			Enabled:      true,
 		},
@@ -169,7 +169,7 @@ func NewAgentRegistry() *AgentRegistry {
 			Role:         RoleRetester,
 			Description:  "基于历史染色流量证据对已记录的注册防线缺陷执行自动化重放复测，验证修复效果。",
 			SystemPrompt: DefaultRetesterSystemPrompt,
-			MaxTurns:     4,
+			MaxTurns:     0,
 			EnabledTools: retesterTools,
 			Enabled:      true,
 		},
@@ -251,10 +251,10 @@ func (r *AgentRegistry) UpdateAgent(id string, patch AgentUpdatePatch) (AgentSpe
 	if patch.LLMProfileID != nil {
 		a.LLMProfileID = strings.TrimSpace(*patch.LLMProfileID)
 	}
-	if patch.MaxTurns != nil && *patch.MaxTurns > 0 {
+	if patch.MaxTurns != nil && *patch.MaxTurns >= 0 {
 		mt := *patch.MaxTurns
-		if mt > 64 {
-			mt = 64
+		if mt > 100 {
+			mt = 100
 		}
 		a.MaxTurns = mt
 	}
