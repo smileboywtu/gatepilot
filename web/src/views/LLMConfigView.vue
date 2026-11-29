@@ -93,6 +93,7 @@ const formMaskedKey = ref('')
 const formProxyUrl = ref('')
 const formModel = ref('gpt-4o')
 const formMaxTokens = ref(16384)
+const formContextWindow = ref(128000)
 const formThinkingEnabled = ref(false)
 const formReasoningEffort = ref<ReasoningEffort>('off')
 const formEnabled = ref(true)
@@ -106,6 +107,7 @@ const fetchModelsHint = ref('')
 const fetchModelsError = ref('')
 
 const MAX_TOKEN_QUICK = [8192, 16384, 32768, 65536]
+const CONTEXT_WINDOW_QUICK = [64000, 128000, 200000]
 
 const EFFORT_OPTIONS: Array<{ value: ReasoningEffort; label: string; desc: string }> = [
   { value: 'off', label: '关闭 (off)', desc: '标准快速响应' },
@@ -252,6 +254,7 @@ function openCreateModal() {
   formProxyUrl.value = ''
   formModel.value = 'gpt-4o'
   formMaxTokens.value = 16384
+  formContextWindow.value = 128000
   formThinkingEnabled.value = false
   formReasoningEffort.value = 'off'
   formEnabled.value = true
@@ -270,6 +273,7 @@ function openEditModal(profile: LLMProfile) {
   formProxyUrl.value = profile.proxy_url || ''
   formModel.value = profile.model
   formMaxTokens.value = profile.max_tokens || 16384
+  formContextWindow.value = profile.context_window || 128000
   formThinkingEnabled.value = Boolean(profile.thinking_enabled)
   formReasoningEffort.value = profile.reasoning_effort || (profile.thinking_enabled ? 'medium' : 'off')
   formEnabled.value = profile.enabled
@@ -356,6 +360,7 @@ async function handleSaveProfile() {
       proxy_url: formProxyUrl.value.trim(),
       model: formModel.value.trim(),
       max_tokens: Math.max(512, Number(formMaxTokens.value) || 16384),
+      context_window: Math.max(4096, Number(formContextWindow.value) || 128000),
       thinking_enabled: formThinkingEnabled.value && formReasoningEffort.value !== 'off',
       reasoning_effort: formThinkingEnabled.value ? formReasoningEffort.value : 'off',
       enabled: formEnabled.value,
@@ -705,6 +710,10 @@ onMounted(() => {
                 <span class="font-mono-code text-cyan-300">{{ profile.max_tokens || 16384 }}</span>
               </div>
               <div class="flex items-center justify-between gap-2">
+                <span class="text-slate-500">上下文窗口</span>
+                <span class="font-mono-code text-purple-300">{{ (profile.context_window || 128000).toLocaleString() }}</span>
+              </div>
+              <div class="flex items-center justify-between gap-2">
                 <span class="text-slate-500">接口地址</span>
                 <span class="max-w-[180px] truncate font-mono-code text-slate-400" :title="profile.base_url">
                   {{ profile.base_url }}
@@ -1032,6 +1041,38 @@ onMounted(() => {
                   @click="formMaxTokens = tk"
                 >
                   {{ tk }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 上下文窗口 Context Window -->
+          <div class="sm:col-span-2">
+            <div class="mb-1.5 flex flex-wrap items-center justify-between gap-1">
+              <label class="block text-xs font-medium text-slate-200">上下文窗口（Context Window，默认 128000）</label>
+              <span class="text-[11px] text-slate-500">用于自动上下文压缩（Compaction）阈值计算</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <Input
+                :model-value="String(formContextWindow)"
+                type="number"
+                class="w-36 font-mono-code"
+                @update:model-value="(v) => (formContextWindow = Math.max(4096, Number(v) || 128000))"
+              />
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="cw in CONTEXT_WINDOW_QUICK"
+                  :key="cw"
+                  type="button"
+                  class="rounded-md border px-2.5 py-1 font-mono-code text-xs transition-colors cursor-pointer"
+                  :class="
+                    formContextWindow === cw
+                      ? 'border-purple-500/60 bg-purple-500/15 text-purple-300'
+                      : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:text-slate-200'
+                  "
+                  @click="formContextWindow = cw"
+                >
+                  {{ cw }}
                 </button>
               </div>
             </div>

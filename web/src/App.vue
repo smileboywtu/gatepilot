@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   AlertCircle,
   BookOpen,
@@ -13,6 +13,7 @@ import {
   Plus,
   Radio,
   Settings,
+  ShieldAlert,
   Wrench,
 } from 'lucide-vue-next'
 import Button from '@/components/ui/Button.vue'
@@ -21,6 +22,7 @@ import CreateTaskModal from '@/components/CreateTaskModal.vue'
 import DashboardView from '@/views/DashboardView.vue'
 import TasksView from '@/views/TasksView.vue'
 import TaskWorkbenchView from '@/views/TaskWorkbenchView.vue'
+import ApprovalsView from '@/views/ApprovalsView.vue'
 import AssetsView from '@/views/AssetsView.vue'
 import TrafficView from '@/views/TrafficView.vue'
 import AgentsView from '@/views/AgentsView.vue'
@@ -30,13 +32,14 @@ import SkillsView from '@/views/SkillsView.vue'
 import MailConfigView from '@/views/MailConfigView.vue'
 import LLMConfigView from '@/views/LLMConfigView.vue'
 import SettingsView from '@/views/SettingsView.vue'
-import { getHealth, getLLMConfig, getTemplates, listLLMProfiles } from '@/api/client'
+import { getHealth, getLLMConfig, getTemplates, listGlobalApprovals, listLLMProfiles } from '@/api/client'
 import { FALLBACK_TEMPLATES } from '@/api/fallbackData'
 import type { HealthStatus, Task, TestTemplate } from '@/api/types'
 
 type NavView =
   | 'dashboard'
   | 'tasks'
+  | 'approvals'
   | 'assets'
   | 'traffic'
   | 'agents'
@@ -49,12 +52,15 @@ type NavView =
 
 const activeView = ref<NavView>('dashboard')
 const activeTaskId = ref<string | null>(null)
+const activeTaskInitialTab = ref<'broadcast' | 'approvals'>('broadcast')
 const createModalOpen = ref(false)
 
 const health = ref<HealthStatus | null>(null)
 const backendOnline = ref(false)
 const llmConfigured = ref<boolean | null>(null)
 const templates = ref<TestTemplate[]>(FALLBACK_TEMPLATES)
+const pendingApprovalsCount = ref(0)
+let approvalsPollTimer: ReturnType<typeof setInterval> | null = null
 
 const dashboardRef = ref<InstanceType<typeof DashboardView> | null>(null)
 const tasksRef = ref<InstanceType<typeof TasksView> | null>(null)
@@ -68,6 +74,7 @@ const navGroups: Array<{
     items: [
       { id: 'dashboard', label: '仪表盘', icon: LayoutDashboard },
       { id: 'tasks', label: '任务', icon: ListChecks },
+      { id: 'approvals', label: '拦截审批', icon: ShieldAlert },
       { id: 'assets', label: '资产图', icon: Network },
       { id: 'traffic', label: '流量录制', icon: Radio },
     ],
@@ -89,18 +96,30 @@ const navGroups: Array<{
 function navigateTo(view: NavView) {
   activeView.value = view
   activeTaskId.value = null
+  activeTaskInitialTab.value = 'broadcast'
 }
 
-function openTask(taskId: string) {
+function openTask(taskId: string, initialTab: 'broadcast' | 'approvals' = 'broadcast') {
+  activeTaskInitialTab.value = initialTab
   activeView.value = 'tasks'
   activeTaskId.value = taskId
 }
 
 function onTaskCreated(task: Task) {
+  activeTaskInitialTab.value = 'broadcast'
   activeView.value = 'tasks'
   activeTaskId.value = task.id
   dashboardRef.value?.refresh()
   tasksRef.value?.refresh()
+}
+
+async function refreshPendingApprovalsCount() {
+  try {
+    const list = await listGlobalApprovals()
+    pendingApprovalsCount.value = list.filter((a) => a.status === 'pending').length
+  } catch {
+    // 忽略后端离线时的轮询错误
+  }
 }
 
 async function bootstrap() {
@@ -135,10 +154,22 @@ async function bootstrap() {
       llmConfigured.value = Boolean(legacyRes.configured)
     }
   }
+
+  await refreshPendingApprovalsCount()
 }
 
 onMounted(() => {
   bootstrap()
+  approvalsPollTimer = setInterval(() => {
+    refreshPendingApprovalsCount()
+  }, 10000)
+})
+
+onBeforeUnmount(() => {
+  if (approvalsPollTimer) {
+    clearInterval(approvalsPollTimer)
+    approvalsPollTimer = null
+  }
 })
 </script>
 
@@ -186,7 +217,14 @@ onMounted(() => {
               <span>{{ item.label }}</span>
             </span>
             <span
-              v-if="item.id === 'llm' && llmConfigured === false"
+              v-if="item.id === 'approvals' && pendingApprovalsCount > 0"
+              class="inline-flex min-w-[20px] items-center justify-center rounded-full border border-red-500/50 bg-red-500/20 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-red-300 animate-pulse"
+              :title="`${pendingApprovalsCount} 项高危调用待人工审批`"
+            >
+              {{ pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount }}
+            </span>
+            <span
+              v-else-if="item.id === 'llm' && llmConfigured === false"
               class="h-2 w-2 rounded-full bg-amber-400"
               title="尚未配置 LLM API Key"
             />
@@ -249,7 +287,13 @@ onMounted(() => {
           v-else-if="activeView === 'tasks' && activeTaskId"
           :task-id="activeTaskId"
           :templates="templates"
-          @back="activeTaskId = null"
+          :initial-tab="activeTaskInitialTab"
+          @back="
+            () => {
+              activeTaskId = null
+              activeTaskInitialTab = 'broadcast'
+            }
+          "
         />
 
         <TasksView
@@ -258,6 +302,12 @@ onMounted(() => {
           :templates="templates"
           @open-create-task="createModalOpen = true"
           @open-task="openTask"
+        />
+
+        <ApprovalsView
+          v-else-if="activeView === 'approvals'"
+          @open-task="(id) => openTask(id, 'approvals')"
+          @pending-count-change="(count) => (pendingApprovalsCount = count)"
         />
 
         <AssetsView v-else-if="activeView === 'assets'" />

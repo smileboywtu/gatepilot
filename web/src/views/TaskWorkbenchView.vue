@@ -83,15 +83,6 @@ import type {
   TrafficRecord,
 } from '@/api/types'
 
-const props = defineProps<{
-  taskId: string
-  templates: TestTemplate[]
-}>()
-
-const emit = defineEmits<{
-  back: []
-}>()
-
 type WorkbenchTab =
   | 'broadcast'
   | 'goals'
@@ -103,7 +94,17 @@ type WorkbenchTab =
   | 'traffic'
   | 'mainagent'
 
-const activeTab = ref<WorkbenchTab>('broadcast')
+const props = defineProps<{
+  taskId: string
+  templates: TestTemplate[]
+  initialTab?: WorkbenchTab
+}>()
+
+const emit = defineEmits<{
+  back: []
+}>()
+
+const activeTab = ref<WorkbenchTab>(props.initialTab || 'broadcast')
 const loading = ref(false)
 const actionBusy = ref(false)
 const errorMsg = ref('')
@@ -509,8 +510,20 @@ onMounted(() => {
 watch(
   () => props.taskId,
   () => {
+    if (props.initialTab) {
+      activeTab.value = props.initialTab
+    }
     loadAll()
     connectSSE()
+  },
+)
+
+watch(
+  () => props.initialTab,
+  (next) => {
+    if (next) {
+      activeTab.value = next
+    }
   },
 )
 

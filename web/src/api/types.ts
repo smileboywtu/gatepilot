@@ -375,6 +375,7 @@ export interface LLMProfile {
   proxy_url?: string
   model: string
   max_tokens: number
+  context_window?: number
   thinking_enabled: boolean
   reasoning_effort: ReasoningEffort
   enabled: boolean
