@@ -25,7 +25,7 @@ import Dialog from '@/components/ui/Dialog.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Badge from '@/components/ui/Badge.vue'
-import { createTask, getSystemSettings, getTemplates, listLLMProfiles } from '@/api/client'
+import { createTask, getInterceptConfig, getSystemSettings, getTemplates, listLLMProfiles } from '@/api/client'
 import {
   DEFAULT_PRIMARY_OBJECTIVE,
   FALLBACK_PRESETS,
@@ -62,6 +62,7 @@ const harOrCurl = ref('')
 
 // 区块 1：任务执行与模型配置（任务级，支持一键展开/微调）
 const showTaskModelConfig = ref(false)
+const defaultInterceptMode = ref<InterceptMode>('off')
 const interceptMode = ref<InterceptMode>('off')
 const workerConcurrency = ref<number>(3)
 const timeoutMinutes = ref<number>(30)
@@ -169,7 +170,7 @@ watch(
     if (!isOpen) return
     errorMsg.value = ''
     step.value = 1
-    const [tplRes, poolRes, settingsRes] = await Promise.all([
+    const [tplRes, poolRes, settingsRes, interceptRes] = await Promise.all([
       getTemplates(),
       listLLMProfiles().catch(() => ({
         profiles: [],
@@ -181,6 +182,7 @@ watch(
         default_timeout_minutes: 30,
         wrapup_grace_seconds: 15,
       })),
+      getInterceptConfig().catch(() => null),
     ])
     templates.value = tplRes.templates
     presets.value = tplRes.presets
@@ -191,6 +193,10 @@ watch(
     workerConcurrency.value = settingsRes.default_worker_concurrency || 3
     timeoutMinutes.value = settingsRes.default_timeout_minutes || 30
     wrapupGraceSeconds.value = settingsRes.wrapup_grace_seconds || 15
+    if (interceptRes?.default_mode) {
+      defaultInterceptMode.value = interceptRes.default_mode
+      interceptMode.value = interceptRes.default_mode
+    }
 
     // 默认自动选入当前「已激活模型」作为本任务 LLM 链的首选节点
     const defaultActive =
@@ -305,7 +311,7 @@ function resetForm() {
   nameManuallyEdited.value = false
   harOrCurl.value = ''
   showTaskModelConfig.value = false
-  interceptMode.value = 'off'
+  interceptMode.value = defaultInterceptMode.value
   primaryObjective.value = DEFAULT_PRIMARY_OBJECTIVE
   showGuardrails.value = false
   allowedHostsText.value = ''

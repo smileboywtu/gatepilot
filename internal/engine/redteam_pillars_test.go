@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -540,5 +541,220 @@ func TestCreateTaskRequestJSONFields(t *testing.T) {
 	}
 	if req.PrimaryObjective != "突破登录注册防线" || req.InterceptMode != InterceptModeCustody {
 		t.Fatalf("unexpected decoded request: %+v", req)
+	}
+}
+
+func TestInterceptConfigCustomRulesAndBurstThreshold(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(ManagerConfig{})
+
+	// 1. Verify defaults
+	def := mgr.GetInterceptConfig()
+	if def.DefaultMode != InterceptModeOff || def.BurstRepeatThreshold != 5 || !def.BurstRepeatEnabled || !def.SensitiveURLEnabled || !def.MCPInterceptEnabled {
+		t.Fatalf("unexpected default InterceptConfig: %+v", def)
+	}
+	if def.CustodyFallback != CustodyFallbackEscalateManual || def.CustodySystemPrompt == "" {
+		t.Fatalf("unexpected default custody settings: %+v", def)
+	}
+
+	// 2. Update config with custom burst threshold, custom rules, and empty prompt (should restore default)
+	updated := mgr.SetInterceptConfig(InterceptConfig{
+		DefaultMode:          InterceptModeCustody,
+		BurstRepeatEnabled:   true,
+		BurstRepeatThreshold: 3,
+		SensitiveURLEnabled:  true,
+		SensitiveKeywords:    []string{"withdraw", "PAY"},
+		MCPInterceptEnabled:  false,
+		CustomRules: []CustomInterceptRule{
+			{
+				ID:          "rule_billing",
+				Name:        "计费接口拦截",
+				ToolPattern: "http_*",
+				ArgPattern:  `(billing|invoice)/v[12]`,
+				RiskReason:  "命中自定义计费高危接口规则",
+				Enabled:     true,
+			},
+			{
+				ID:          "rule_disabled",
+				Name:        "已禁用规则",
+				ToolPattern: "*",
+				ArgPattern:  "register",
+				RiskReason:  "不应触发",
+				Enabled:     false,
+			},
+		},
+		CustodyProfileID:    "prof_custody_1",
+		CustodyFallback:     CustodyFallbackEscalateManual,
+		CustodySystemPrompt: "",
+	})
+
+	if updated.CustodySystemPrompt != DefaultCustodySystemPrompt {
+		t.Fatalf("expected empty custody_system_prompt to restore default, got %q", updated.CustodySystemPrompt)
+	}
+	if updated.BurstRepeatThreshold != 3 {
+		t.Fatalf("expected burst_repeat_threshold=3, got %d", updated.BurstRepeatThreshold)
+	}
+
+	// 3. EvaluateHighRiskWithConfig checks
+	// Burst threshold = 3: repeat=2 passes, repeat=3 triggers
+	if hr, _, _ := EvaluateHighRiskWithConfig("http_probe", `{"url":"https://a.test/register","repeat":2}`, nil, updated); hr {
+		t.Fatal("expected repeat=2 not to trigger when threshold=3")
+	}
+	if hr, key, _ := EvaluateHighRiskWithConfig("http_probe", `{"url":"https://a.test/register","repeat":3}`, nil, updated); !hr || key != "http_probe:high_repeat" {
+		t.Fatalf("expected repeat=3 to trigger high_repeat, got hr=%v key=%q", hr, key)
+	}
+
+	// MCP disabled -> should not trigger
+	if hr, _, _ := EvaluateHighRiskWithConfig("mcp_browser_click", `{"selector":"#btn"}`, nil, updated); hr {
+		t.Fatal("expected mcp tool not to trigger when mcp_intercept_enabled=false")
+	}
+
+	// Custom regex rule matches http_probe with billing/v2
+	if hr, key, reason := EvaluateHighRiskWithConfig("http_probe", `{"url":"https://a.test/api/billing/v2/charge","repeat":1}`, nil, updated); !hr || key != "custom:rule_billing" || !strings.Contains(reason, "计费") {
+		t.Fatalf("expected custom rule_billing match, got hr=%v key=%q reason=%q", hr, key, reason)
+	}
+
+	// Disabled custom rule does not match
+	if hr, _, _ := EvaluateHighRiskWithConfig("http_probe", `{"url":"https://a.test/register","repeat":1}`, nil, updated); hr {
+		t.Fatal("expected disabled custom rule not to trigger")
+	}
+
+	// 4. CreateTask inherits DefaultMode when intercept_mode omitted
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		TargetURL:  "https://inherit.example.test/signup",
+		Authorized: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	if task.InterceptMode != InterceptModeCustody {
+		t.Fatalf("expected CreateTask to inherit default_mode=custody, got %q", task.InterceptMode)
+	}
+}
+
+func TestCustodyFallbackEscalateManualAndAutoReject(t *testing.T) {
+	ctx := context.Background()
+
+	var hitCount atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer targetSrv.Close()
+
+	var seenSystemPrompt atomic.Value
+	var llmErr atomic.Bool
+	llmErr.Store(true)
+
+	llm := &funcLLMClient{
+		fn: func(_ context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {
+			seenSystemPrompt.Store(req.SystemPrompt)
+			if llmErr.Load() {
+				return agent.ChatResponse{}, errors.New("upstream 503 service unavailable")
+			}
+			return agent.ChatResponse{Content: `{"decision":"uncertain","reason":"需要人工确认目标环境"}`}, nil
+		},
+	}
+
+	mgr := NewManager(ManagerConfig{LLMClient: llm})
+	cfg := mgr.GetInterceptConfig()
+	cfg.DefaultMode = InterceptModeCustody
+	cfg.CustodyFallback = CustodyFallbackEscalateManual
+	cfg.CustodySystemPrompt = "自定义托管审查提示词（Custody Reviewer）"
+	mgr.SetInterceptConfig(cfg)
+
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		TargetURL:  targetSrv.URL + "/register",
+		Authorized: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	runner, _ := mgr.getRunner(task.ID)
+	runner.llmClient = llm
+	tb := agent.NewToolBox(agent.ToolBoxConfig{
+		Store:          mgr.store,
+		PreExecuteHook: runner.interceptToolCall,
+	})
+
+	// Subscribe to SSE events to verify EventApprovalRequired is emitted on escalation.
+	evCh, unsub := mgr.SubscribeEvents(task.ID)
+	defer unsub()
+
+	// Case 1: Custody LLM returns error -> escalates to pending manual approval!
+	callDone := make(chan error, 1)
+	go func() {
+		_, execErr := tb.Execute(withWorkerID(ctx, "worker-esc"), "int_esc_1", "http_probe", mustJSONString(map[string]any{
+			"method": "POST",
+			"url":    targetSrv.URL + "/api/send-sms",
+			"repeat": 1,
+		}))
+		callDone <- execErr
+	}()
+
+	var pendingID string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		approvals, _, _ := mgr.ListTaskApprovals(task.ID)
+		for _, a := range approvals {
+			if a.Status == "pending" {
+				pendingID = a.ID
+				break
+			}
+		}
+		if pendingID != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if pendingID == "" {
+		t.Fatal("expected custody LLM failure with escalate_manual to create a pending manual approval")
+	}
+
+	// Verify custom system prompt was used.
+	if sp, _ := seenSystemPrompt.Load().(string); !strings.Contains(sp, "自定义托管审查提示词") {
+		t.Fatalf("expected custom custody_system_prompt to be used, got %q", sp)
+	}
+
+	// Verify EventApprovalRequired was published.
+	sawApprovalEvent := false
+	drainDeadline := time.After(200 * time.Millisecond)
+	for !sawApprovalEvent {
+		select {
+		case ev := <-evCh:
+			if ev.Type == EventApprovalRequired {
+				sawApprovalEvent = true
+			}
+		case <-drainDeadline:
+			goto doneDrain
+		}
+	}
+doneDrain:
+	if !sawApprovalEvent {
+		t.Fatal("expected EventApprovalRequired to be published on custody->manual escalation")
+	}
+
+	// Operator approves -> Worker unblocks and executes HTTP probe.
+	if _, err := mgr.DecideApproval(pendingID, "approve", "人工复核放行"); err != nil {
+		t.Fatalf("DecideApproval failed: %v", err)
+	}
+	if execErr := <-callDone; execErr != nil {
+		t.Fatalf("expected escalated approval to succeed after operator approve, got %v", execErr)
+	}
+	if hitCount.Load() != 1 {
+		t.Fatalf("expected 1 HTTP hit after escalated approval, got %d", hitCount.Load())
+	}
+
+	// Case 2: Custody fallback = auto_reject -> fails immediately without pending approval.
+	cfg.CustodyFallback = CustodyFallbackAutoReject
+	mgr.SetInterceptConfig(cfg)
+	if _, err := tb.Execute(withWorkerID(ctx, "worker-esc"), "int_esc_2", "http_probe", mustJSONString(map[string]any{
+		"method": "POST",
+		"url":    targetSrv.URL + "/api/send-sms",
+		"repeat": 1,
+	})); err == nil || !strings.Contains(err.Error(), "高危托管已拒绝") {
+		t.Fatalf("expected auto_reject fallback to reject immediately, got %v", err)
 	}
 }

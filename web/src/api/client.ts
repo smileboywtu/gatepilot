@@ -16,6 +16,7 @@ import type {
   HealthStatus,
   ImportAssetInput,
   ImportAssetResult,
+  InterceptConfig,
   InterceptMode,
   LLMConfig,
   LLMModelOption,
@@ -730,4 +731,27 @@ export async function listGlobalApprovals(): Promise<ApprovalRecord[]> {
   )
   if (Array.isArray(data)) return data
   return data.approvals ?? []
+}
+
+export async function getInterceptConfig(): Promise<InterceptConfig> {
+  const data = await requestJson<Partial<InterceptConfig>>('/api/v1/intercept/config')
+  return {
+    default_mode: (data.default_mode as InterceptMode) || 'off',
+    burst_repeat_enabled: data.burst_repeat_enabled ?? true,
+    burst_repeat_threshold: data.burst_repeat_threshold ?? 5,
+    sensitive_url_enabled: data.sensitive_url_enabled ?? true,
+    sensitive_keywords: data.sensitive_keywords ?? ['pay', 'order', 'delete', 'admin', 'sms', 'send-sms', 'send_sms'],
+    mcp_intercept_enabled: data.mcp_intercept_enabled ?? true,
+    custom_rules: data.custom_rules ?? [],
+    custody_profile_id: data.custody_profile_id ?? '',
+    custody_fallback: data.custody_fallback === 'auto_reject' ? 'auto_reject' : 'escalate_manual',
+    custody_system_prompt: data.custody_system_prompt ?? '',
+  }
+}
+
+export async function updateInterceptConfig(config: InterceptConfig): Promise<InterceptConfig> {
+  return requestJson<InterceptConfig>('/api/v1/intercept/config', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  })
 }

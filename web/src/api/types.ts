@@ -666,3 +666,27 @@ export interface TaskApprovalsResponse {
   approvals: ApprovalRecord[]
   intercept_mode: InterceptMode
 }
+
+export type CustodyFallback = 'escalate_manual' | 'auto_reject'
+
+export interface CustomInterceptRule {
+  id: string
+  name: string
+  tool_pattern: string
+  arg_pattern: string
+  risk_reason: string
+  enabled: boolean
+}
+
+export interface InterceptConfig {
+  default_mode: InterceptMode
+  burst_repeat_enabled: boolean
+  burst_repeat_threshold: number
+  sensitive_url_enabled: boolean
+  sensitive_keywords: string[]
+  mcp_intercept_enabled: boolean
+  custom_rules: CustomInterceptRule[]
+  custody_profile_id: string
+  custody_fallback: CustodyFallback
+  custody_system_prompt: string
+}

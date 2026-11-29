@@ -72,6 +72,7 @@ type Manager struct {
 	llmOverride      agent.LLMClient
 	mcpManager       *mcp.Manager
 	settings         SystemSettings
+	interceptCfg     InterceptConfig
 	agents           *agent.AgentRegistry
 	tools            *agent.ToolRegistry
 	skills           *agent.SkillRegistry
@@ -138,6 +139,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		llmOverride:      cfg.LLMClient,
 		mcpManager:       mcpMgr,
 		settings:         settings,
+		interceptCfg:     DefaultInterceptConfig(),
 		agents:           agent.NewAgentRegistry(),
 		tools:            agent.NewToolRegistry(),
 		skills:           agent.NewSkillRegistry(),
@@ -421,7 +423,12 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 	if primaryObj == "" {
 		primaryObj = agent.DefaultPrimaryObjective
 	}
-	interceptMode := NormalizeInterceptMode(string(req.InterceptMode))
+	var interceptMode InterceptMode
+	if strings.TrimSpace(string(req.InterceptMode)) == "" {
+		interceptMode = m.GetInterceptConfig().DefaultMode
+	} else {
+		interceptMode = NormalizeInterceptMode(string(req.InterceptMode))
+	}
 
 	primaryGoal := agent.GoalSpec{
 		ID:          "goal_primary",

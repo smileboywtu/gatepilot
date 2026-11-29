@@ -99,3 +99,31 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, rec)
 }
+
+func (s *Server) handleGetInterceptConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.GetInterceptConfig())
+}
+
+func (s *Server) handleUpdateInterceptConfig(w http.ResponseWriter, r *http.Request) {
+	var payload engine.InterceptConfig
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
+		return
+	}
+	if rawMode := strings.ToLower(strings.TrimSpace(string(payload.DefaultMode))); rawMode != "" {
+		if rawMode != string(engine.InterceptModeOff) &&
+			rawMode != string(engine.InterceptModeManual) &&
+			rawMode != string(engine.InterceptModeCustody) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "default_mode 仅支持 off / manual / custody"})
+			return
+		}
+	}
+	if rawFallback := strings.ToLower(strings.TrimSpace(payload.CustodyFallback)); rawFallback != "" {
+		if rawFallback != engine.CustodyFallbackEscalateManual && rawFallback != engine.CustodyFallbackAutoReject {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "custody_fallback 仅支持 escalate_manual / auto_reject"})
+			return
+		}
+	}
+	updated := s.engine.SetInterceptConfig(payload)
+	writeJSON(w, http.StatusOK, updated)
+}

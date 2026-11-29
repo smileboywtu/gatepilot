@@ -164,9 +164,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/findings", s.handleGetTaskFindings)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/report", s.handleGetTaskReport)
 
-	// High-Risk Intercept Approvals (Global Audit Log & Decision)
+	// High-Risk Intercept Approvals (Global Audit Log, Decision & Rule/Custody Config)
 	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListAllApprovals)
 	s.mux.HandleFunc("POST /api/v1/approvals/{id}/decide", s.handleDecideApproval)
+	s.mux.HandleFunc("GET /api/v1/intercept/config", s.handleGetInterceptConfig)
+	s.mux.HandleFunc("PUT /api/v1/intercept/config", s.handleUpdateInterceptConfig)
 
 	// Finding Retest
 	s.mux.HandleFunc("POST /api/v1/findings/{id}/retest", s.handleRetestFinding)

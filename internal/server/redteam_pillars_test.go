@@ -230,3 +230,101 @@ func TestRedTeamPillarsRESTEndpoints(t *testing.T) {
 		t.Fatalf("expected 5 built-in agents from GET /api/v1/agents, got %d", len(agentsPayload.Agents))
 	}
 }
+
+func TestInterceptConfigRESTEndpoints(t *testing.T) {
+	store := db.NewMemStore()
+	gs := graph.NewMemGraphStore()
+	mgr := engine.NewManager(engine.ManagerConfig{
+		LLMClient:  &stubRedTeamLLM{},
+		Store:      store,
+		GraphStore: gs,
+	})
+	srv := NewWithManager(config.Config{}, store, gs, mgr)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. GET /api/v1/intercept/config returns defaults.
+	getResp, err := http.Get(ts.URL + "/api/v1/intercept/config")
+	if err != nil || getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/intercept/config failed: resp=%v err=%v", getResp, err)
+	}
+	var defCfg engine.InterceptConfig
+	if err := json.NewDecoder(getResp.Body).Decode(&defCfg); err != nil {
+		t.Fatalf("decode default InterceptConfig failed: %v", err)
+	}
+	getResp.Body.Close()
+	if defCfg.DefaultMode != engine.InterceptModeOff || defCfg.BurstRepeatThreshold != 5 || defCfg.CustodyFallback != engine.CustodyFallbackEscalateManual {
+		t.Fatalf("unexpected default InterceptConfig: %+v", defCfg)
+	}
+
+	// 2. PUT /api/v1/intercept/config updates & normalizes config.
+	putBody := `{
+		"default_mode": "manual",
+		"burst_repeat_enabled": true,
+		"burst_repeat_threshold": 3,
+		"sensitive_url_enabled": true,
+		"sensitive_keywords": ["pay", "withdraw"],
+		"mcp_intercept_enabled": true,
+		"custom_rules": [
+			{
+				"name": "提现接口拦截",
+				"tool_pattern": "http_probe",
+				"arg_pattern": "withdraw",
+				"risk_reason": "涉及资金提现操作",
+				"enabled": true
+			}
+		],
+		"custody_profile_id": "llm_1",
+		"custody_fallback": "auto_reject",
+		"custody_system_prompt": ""
+	}`
+	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/intercept/config", strings.NewReader(putBody))
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/intercept/config failed: resp=%v err=%v", putResp, err)
+	}
+	var updatedCfg engine.InterceptConfig
+	if err := json.NewDecoder(putResp.Body).Decode(&updatedCfg); err != nil {
+		t.Fatalf("decode updated InterceptConfig failed: %v", err)
+	}
+	putResp.Body.Close()
+	if updatedCfg.DefaultMode != engine.InterceptModeManual || updatedCfg.BurstRepeatThreshold != 3 || updatedCfg.CustodyFallback != engine.CustodyFallbackAutoReject {
+		t.Fatalf("unexpected updated InterceptConfig: %+v", updatedCfg)
+	}
+	if updatedCfg.CustodySystemPrompt != engine.DefaultCustodySystemPrompt {
+		t.Fatalf("expected empty prompt to restore default, got %q", updatedCfg.CustodySystemPrompt)
+	}
+	if len(updatedCfg.CustomRules) != 1 || updatedCfg.CustomRules[0].ID == "" {
+		t.Fatalf("expected 1 custom rule with generated ID, got %+v", updatedCfg.CustomRules)
+	}
+
+	// 3. Invalid default_mode returns 400.
+	badReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/intercept/config", strings.NewReader(`{"default_mode":"invalid"}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatalf("PUT invalid default_mode failed: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid default_mode, got %d", badResp.StatusCode)
+	}
+
+	// 4. POST /api/v1/tasks omitting intercept_mode inherits default_mode ("manual").
+	createResp, err := http.Post(ts.URL+"/api/v1/tasks", "application/json", strings.NewReader(`{
+		"name": "继承默认拦截模式测试",
+		"target_url": "https://inherit.example.test/signup",
+		"template_ids": ["multi_entry_discovery"],
+		"authorized": true
+	}`))
+	if err != nil || createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/tasks failed: resp=%v err=%v", createResp, err)
+	}
+	var created apiTask
+	_ = json.NewDecoder(createResp.Body).Decode(&created)
+	createResp.Body.Close()
+	if created.InterceptMode != "manual" {
+		t.Fatalf("expected task to inherit default_mode=manual, got %q", created.InterceptMode)
+	}
+}
