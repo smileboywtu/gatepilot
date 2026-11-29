@@ -149,12 +149,21 @@ const PRESETS: Array<{
   },
   {
     label: 'DeepSeek',
-    name: 'DeepSeek 通用',
+    name: 'DeepSeek Chat',
     provider: 'openai',
-    baseUrl: 'https://api.deepseek.com/v1',
+    baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-chat',
     thinking: false,
     effort: 'off',
+  },
+  {
+    label: 'DeepSeek 思考',
+    name: 'DeepSeek Reasoner',
+    provider: 'openai',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-reasoner',
+    thinking: true,
+    effort: 'medium',
   },
   {
     label: 'Anthropic Claude',
