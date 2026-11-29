@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { VueFlow, type Edge, type Node } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
-import { CheckCircle2, List, Network, RefreshCw, Search, Upload } from 'lucide-vue-next'
+import { CheckCircle2, List, Network, Play, RefreshCw, Search, Upload } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -12,6 +12,10 @@ import Table from '@/components/ui/Table.vue'
 import ImportAssetsModal from '@/components/ImportAssetsModal.vue'
 import { getAssetGraph } from '@/api/client'
 import type { AssetEdge, AssetNode, ImportAssetResult } from '@/api/types'
+
+const emit = defineEmits<{
+  launchTaskFromUrl: [payload: { url: string; company?: string }]
+}>()
 
 const viewMode = ref<'graph' | 'list'>('graph')
 const loading = ref(false)
@@ -242,6 +246,23 @@ const flowEdges = computed<Edge[]>(() =>
 
 const selectedNode = computed(() => nodes.value.find((n) => n.id === selectedNodeId.value) ?? null)
 
+const isSelectedUrlNode = computed(() => {
+  const n = selectedNode.value
+  if (!n) return false
+  return ['url', 'entry_point', 'endpoint'].includes(n.kind) || Boolean(n.url)
+})
+
+function handleLaunchFromSelected() {
+  const n = selectedNode.value
+  if (!n) return
+  const targetUrl = n.url || n.label
+  if (!targetUrl) return
+  emit('launchTaskFromUrl', {
+    url: targetUrl,
+    company: getNodeCompany(n) || undefined,
+  })
+}
+
 const summaryCounts = computed(() => ({
   company: nodes.value.filter((n) => n.kind === 'company').length,
   domain: nodes.value.filter((n) => n.kind === 'domain').length,
@@ -410,6 +431,17 @@ onMounted(() => {
             </Badge>
           </div>
           <div class="text-sm font-semibold text-slate-100">{{ selectedNode.label }}</div>
+
+          <Button
+            v-if="isSelectedUrlNode"
+            variant="primary"
+            size="sm"
+            class="w-full justify-center"
+            @click="handleLaunchFromSelected"
+          >
+            <Play class="h-3.5 w-3.5" />
+            <span>对此入口发起评估</span>
+          </Button>
 
           <div v-if="getNodeCompany(selectedNode)" class="space-y-1">
             <div class="text-[11px] text-slate-500">所属公司</div>

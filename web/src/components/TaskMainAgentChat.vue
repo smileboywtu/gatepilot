@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import { Bot, Command, Send, Sparkles, User, Zap } from 'lucide-vue-next'
+import { Bot, Command, MessageCircleQuestion, Send, Sparkles, User, Zap } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -17,17 +17,30 @@ const emit = defineEmits<{
   updated: []
   feedback: [message: string]
   error: [message: string]
+  openSideQuestion: []
 }>()
 
 const inputText = ref('')
 const sending = ref(false)
 const scrollContainer = ref<HTMLElement | null>(null)
 
-const quickCommands = [
-  '新增目标：重点排查 H5 拉新注册页的发码频控与图形验证码绕过',
-  '添加禁止约束：禁止访问 /pay、/order 及生产短信群发接口',
-  '查看当前活跃 Worker 状态，若有卡住或低效探测请直接纠偏',
-  '优先围绕邮箱注册 +alias 别名绕过与旧版接口短板发起串联突破',
+const quickCommands: Array<{ label: string; prompt: string }> = [
+  {
+    label: '查看在途 Worker',
+    prompt: '查看当前在途 Worker 状态，若有卡住或低效探测请直接纠偏',
+  },
+  {
+    label: '列出未测注册入口',
+    prompt: '列出当前已发现但尚未覆盖测试的注册入口与发码接口，并按薄弱度排序',
+  },
+  {
+    label: '聚焦最薄弱入口',
+    prompt: '聚焦当前最薄弱的注册入口，优先围绕邮箱别名绕过或旧版发码接口发起串联突破',
+  },
+  {
+    label: '添加红线约束',
+    prompt: '添加禁止约束：禁止访问 /pay、/order 及生产短信群发接口',
+  },
 ]
 
 function getActionBadgeVariant(action: string): 'emerald' | 'coral' | 'amber' | 'cyan' | 'purple' {
@@ -80,28 +93,39 @@ async function handleSend() {
 </script>
 
 <template>
-  <Card class="space-y-4">
+  <Card class="flex flex-col space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
-      <div class="flex items-center gap-2.5">
-        <div class="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-300">
+      <div class="flex min-w-0 items-center gap-2.5">
+        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-300">
           <Command class="h-4 w-4" />
         </div>
-        <div>
-          <div class="flex items-center gap-2">
-            <h2 class="text-sm font-semibold text-slate-100">主控指挥（MainAgent）</h2>
-            <Badge variant="amber" class="text-[10px]">可执行工具闭环</Badge>
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="text-sm font-semibold text-slate-100">主控指挥</h2>
+            <Badge variant="amber" class="text-[10px]">MainAgent 工具闭环</Badge>
           </div>
-          <p class="text-[11px] text-slate-400">
-            通过自然语言下达战术指令，MainAgent 可直接新增/编辑/删除目标、添加红线约束、纠偏或终止在途 Worker（只读提问请使用顶栏「旁路提问」）
+          <p class="truncate text-[11px] text-slate-400">
+            实时下达战术指令、增删目标约束或纠偏在途 Worker；只读态势咨询请点右侧「旁路提问」
           </p>
         </div>
       </div>
+
+      <Button
+        variant="cyan"
+        size="sm"
+        class="shrink-0 border-purple-500/50 bg-purple-500/15 text-purple-200 hover:bg-purple-500/25"
+        title="打开旁路提问抽屉（只读实时态势，不打断探索执行）"
+        @click="emit('openSideQuestion')"
+      >
+        <MessageCircleQuestion class="h-3.5 w-3.5" />
+        <span>旁路提问</span>
+      </Button>
     </div>
 
     <!-- 对话历史流 -->
     <div
       ref="scrollContainer"
-      class="max-h-[420px] space-y-3 overflow-y-auto rounded-xl border border-[#1E293B] bg-[#020617]/85 p-4"
+      class="min-h-[340px] max-h-[460px] space-y-3 overflow-y-auto rounded-xl border border-[#1E293B] bg-[#020617]/85 p-4"
     >
       <div v-if="!messages.length" class="flex flex-col items-center justify-center py-12 text-center">
         <Sparkles class="mb-2.5 h-8 w-8 text-amber-400/70" />
@@ -161,15 +185,17 @@ async function handleSend() {
     </div>
 
     <!-- 快捷指挥指令 -->
-    <div class="flex flex-wrap gap-1.5">
+    <div class="flex flex-wrap items-center gap-1.5">
+      <span class="text-[11px] text-slate-500">快捷指令：</span>
       <button
         v-for="cmd in quickCommands"
-        :key="cmd"
+        :key="cmd.label"
         type="button"
-        class="rounded-md border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-[11px] text-slate-400 transition-colors hover:border-amber-500/40 hover:text-amber-300 cursor-pointer"
-        @click="inputText = cmd"
+        class="rounded-full border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-[11px] text-slate-300 transition-colors hover:border-amber-500/50 hover:bg-amber-500/10 hover:text-amber-200 cursor-pointer"
+        :title="cmd.prompt"
+        @click="inputText = cmd.prompt"
       >
-        + {{ cmd }}
+        {{ cmd.label }}
       </button>
     </div>
 

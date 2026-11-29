@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowRight,
+  Copy,
   Pause,
   Play,
   Plus,
@@ -26,6 +27,7 @@ defineProps<{
 const emit = defineEmits<{
   openCreateTask: []
   openTask: [taskId: string]
+  cloneTask: [task: Task]
 }>()
 
 const tasks = ref<Task[]>([])
@@ -34,18 +36,46 @@ const keyword = ref('')
 const statusFilter = ref<'all' | TaskStatus>('all')
 const busyTaskId = ref<string | null>(null)
 const errorMsg = ref('')
+let pollTimer: ReturnType<typeof setInterval> | null = null
 
-async function loadTasks() {
-  loading.value = true
-  errorMsg.value = ''
+const hasActiveTasks = computed(() =>
+  tasks.value.some((t) => t.status === 'running' || t.status === 'wrapping_up'),
+)
+
+async function loadTasks(silent = false) {
+  if (!silent) {
+    loading.value = true
+    errorMsg.value = ''
+  }
   try {
     tasks.value = await listTasks()
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '拉取任务列表失败'
+    if (!silent) {
+      errorMsg.value = err instanceof Error ? err.message : '拉取任务列表失败'
+    }
   } finally {
-    loading.value = false
+    if (!silent) {
+      loading.value = false
+    }
   }
 }
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+watch(hasActiveTasks, (active) => {
+  if (active && !pollTimer) {
+    pollTimer = setInterval(() => {
+      loadTasks(true)
+    }, 5000)
+  } else if (!active) {
+    stopPolling()
+  }
+})
 
 const filteredTasks = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
@@ -80,7 +110,11 @@ onMounted(() => {
   loadTasks()
 })
 
-defineExpose({ refresh: loadTasks })
+onBeforeUnmount(() => {
+  stopPolling()
+})
+
+defineExpose({ refresh: () => loadTasks(false) })
 </script>
 
 <template>
@@ -94,7 +128,11 @@ defineExpose({ refresh: loadTasks })
         </p>
       </div>
       <div class="flex items-center gap-2">
-        <Button variant="outline" size="sm" :disabled="loading" @click="loadTasks">
+        <Badge v-if="hasActiveTasks" variant="cyan" class="text-[10px]">
+          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
+          <span>每 5s 自动同步</span>
+        </Badge>
+        <Button variant="outline" size="sm" :disabled="loading" @click="loadTasks(false)">
           <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
           <span>刷新</span>
         </Button>
@@ -282,6 +320,15 @@ defineExpose({ refresh: loadTasks })
               >
                 <Square class="h-3 w-3" />
                 <span>停止</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                title="克隆此任务配置并打开新建弹窗"
+                @click="emit('cloneTask', task)"
+              >
+                <Copy class="h-3 w-3" />
+                <span>克隆配置</span>
               </Button>
               <Button variant="ghost" size="sm" @click="emit('openTask', task.id)">
                 <span>工作台</span>

@@ -49,6 +49,9 @@ const emit = defineEmits<{
   updated: [configured: boolean]
 }>()
 
+type LLMTab = 'pool' | 'usage'
+const activeTab = ref<LLMTab>('pool')
+
 const loading = ref(false)
 const errorMsg = ref('')
 const feedbackMsg = ref('')
@@ -497,8 +500,43 @@ onMounted(() => {
       {{ feedbackMsg }}
     </div>
 
-    <!-- 区块 0：LLM 用量统计（总计 + 按模型分类） -->
-    <Card class="space-y-4">
+    <!-- 顶部双页签切换 -->
+    <div class="flex flex-wrap items-center gap-2 border-b border-[#1E293B] pb-3">
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer"
+        :class="
+          activeTab === 'pool'
+            ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200 shadow-[0_0_16px_rgba(6,182,212,0.12)]'
+            : 'border-[#1E293B] bg-[#0F172A]/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+        "
+        @click="activeTab = 'pool'"
+      >
+        <Bot class="h-3.5 w-3.5" />
+        <span>模型配置池</span>
+        <Badge variant="slate" class="font-mono-code text-[10px]">{{ profiles.length }}</Badge>
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer"
+        :class="
+          activeTab === 'usage'
+            ? 'border-purple-500/60 bg-purple-500/15 text-purple-200 shadow-[0_0_16px_rgba(168,85,247,0.12)]'
+            : 'border-[#1E293B] bg-[#0F172A]/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+        "
+        @click="activeTab = 'usage'"
+      >
+        <Activity class="h-3.5 w-3.5" />
+        <span>用量统计</span>
+        <Badge v-if="usage.total.requests > 0" variant="purple" class="font-mono-code text-[10px]">
+          {{ usage.total.requests }} 次
+        </Badge>
+      </button>
+    </div>
+
+    <!-- 页签 2：LLM 用量统计（总计 + 按模型分类） -->
+    <Card v-if="activeTab === 'usage'" class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
         <div class="flex items-center gap-2">
           <Activity class="h-4 w-4 text-purple-400" />
@@ -576,8 +614,8 @@ onMounted(() => {
       </div>
     </Card>
 
-    <!-- 区块 1：多模型配置池 -->
-    <section class="space-y-3">
+    <!-- 页签 1：多模型配置池（默认首屏展示） -->
+    <section v-if="activeTab === 'pool'" class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <Bot class="h-4 w-4 text-cyan-400" />

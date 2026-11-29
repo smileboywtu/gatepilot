@@ -80,6 +80,7 @@ const configLoading = ref(false)
 const configSaving = ref(false)
 const configError = ref('')
 const configSuccess = ref('')
+const savedConfigSnapshot = ref('')
 const llmProfiles = ref<LLMProfile[]>([])
 const activeProfileId = ref('')
 
@@ -192,6 +193,21 @@ let countdownTimer: ReturnType<typeof setInterval> | null = null
 const nowMs = ref(Date.now())
 
 const enabledProfiles = computed(() => llmProfiles.value.filter((p) => p.enabled))
+
+const hasUnsavedChanges = computed(
+  () => Boolean(savedConfigSnapshot.value) && JSON.stringify(interceptConfig.value) !== savedConfigSnapshot.value,
+)
+
+function resetConfigChanges() {
+  if (!savedConfigSnapshot.value) return
+  try {
+    interceptConfig.value = JSON.parse(savedConfigSnapshot.value) as InterceptConfig
+    configError.value = ''
+    configSuccess.value = ''
+  } catch {
+    // 忽略快照解析失败
+  }
+}
 
 const activeProfileLabel = computed(() => {
   const found = llmProfiles.value.find((p) => p.id === activeProfileId.value)
@@ -447,7 +463,11 @@ async function loadConfigData() {
         custody_timeout_seconds: cfgRes.value.custody_timeout_seconds ?? 30,
         manual_timeout_seconds: cfgRes.value.manual_timeout_seconds ?? 300,
       }
+      savedConfigSnapshot.value = JSON.stringify(interceptConfig.value)
     } else {
+      if (!savedConfigSnapshot.value) {
+        savedConfigSnapshot.value = JSON.stringify(interceptConfig.value)
+      }
       configError.value =
         cfgRes.reason instanceof Error ? cfgRes.reason.message : '加载拦截规则与托管配置失败'
     }
@@ -493,6 +513,7 @@ async function handleSaveConfig() {
       custody_timeout_seconds: saved.custody_timeout_seconds ?? 30,
       manual_timeout_seconds: saved.manual_timeout_seconds ?? 300,
     }
+    savedConfigSnapshot.value = JSON.stringify(interceptConfig.value)
     configSuccess.value = '高危拦截规则与 LLM 托管超时配置已保存并立即生效'
   } catch (err) {
     configError.value = err instanceof Error ? err.message : '保存配置失败'
@@ -1714,20 +1735,51 @@ defineExpose({ refresh: loadAll })
         </div>
       </Card>
 
-      <!-- 底部醒目保存栏 -->
+      <!-- 底部保存栏：存在未保存更改时自动吸底高亮提示 -->
       <div
-        class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/35 bg-[#0F172A]/90 px-4 py-3.5"
+        v-if="hasUnsavedChanges"
+        class="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/55 bg-[#0F172A]/95 px-4 py-3 shadow-[0_16px_48px_rgba(2,6,23,0.92)] backdrop-blur-md"
+      >
+        <div class="flex items-center gap-2 text-xs font-medium text-amber-200">
+          <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400" />
+          <span>有未保存的拦截配置更改</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="configSaving"
+            @click="resetConfigChanges"
+          >
+            <RotateCcw class="h-3.5 w-3.5" />
+            <span>重置</span>
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            :disabled="configSaving || configLoading"
+            @click="handleSaveConfig"
+          >
+            <Save class="h-3.5 w-3.5" />
+            <span>{{ configSaving ? '正在保存...' : '保存配置' }}</span>
+          </Button>
+        </div>
+      </div>
+
+      <div
+        v-else
+        class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#0F172A]/75 px-4 py-3"
       >
         <div class="text-xs text-slate-400">
-          保存后立即更新全局高危拦截规则与托管审查器配置，所有运行中及新建任务均自动生效。
+          当前拦截规则与托管审查器配置已与服务端同步；修改任意项后可一键保存生效。
         </div>
         <Button
-          variant="cyan"
-          size="md"
+          variant="outline"
+          size="sm"
           :disabled="configSaving || configLoading"
           @click="handleSaveConfig"
         >
-          <Save class="h-4 w-4" />
+          <Save class="h-3.5 w-3.5" />
           <span>{{ configSaving ? '正在保存...' : '保存配置' }}</span>
         </Button>
       </div>

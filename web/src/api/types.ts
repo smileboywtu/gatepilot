@@ -113,6 +113,30 @@ export interface CreateTaskInput {
   auto_start: boolean
 }
 
+export interface CreateTaskDraft {
+  name?: string
+  company?: string
+  target_url?: string
+  primary_objective?: PrimaryObjective
+  intercept_mode?: InterceptMode
+  template_ids?: string[]
+  note?: string
+  har_or_curl?: string
+  allowed_hosts?: string[]
+  max_qps?: number
+  max_requests?: number
+  dye_header?: string
+  dye_value?: string
+  worker_concurrency?: number
+  timeout_minutes?: number
+  worker_timeout_seconds?: number
+  wrapup_grace_seconds?: number
+  llm_chain?: string[]
+  planner_profile_id?: string
+  worker_profile_id?: string
+  retester_profile_id?: string
+}
+
 export type TodoStatus = 'pending' | 'in_progress' | 'done' | 'blocked' | 'skipped'
 
 export interface TodoItem {

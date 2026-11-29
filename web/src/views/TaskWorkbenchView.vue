@@ -4,11 +4,14 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
   Circle,
   Clock,
   Cpu,
   Download,
   ExternalLink,
+  FileJson,
+  FileText,
   GitBranch,
   ListTodo,
   Loader2,
@@ -23,6 +26,7 @@ import {
   Sparkles,
   Square,
   Tag,
+  Target,
   Terminal,
 } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
@@ -84,6 +88,7 @@ import type {
 } from '@/api/types'
 
 type WorkbenchTab =
+  | 'mainagent'
   | 'broadcast'
   | 'goals'
   | 'approvals'
@@ -92,7 +97,6 @@ type WorkbenchTab =
   | 'graph'
   | 'findings'
   | 'traffic'
-  | 'mainagent'
 
 const props = defineProps<{
   taskId: string
@@ -104,7 +108,7 @@ const emit = defineEmits<{
   back: []
 }>()
 
-const activeTab = ref<WorkbenchTab>(props.initialTab || 'broadcast')
+const activeTab = ref<WorkbenchTab>(props.initialTab || 'mainagent')
 const loading = ref(false)
 const actionBusy = ref(false)
 const errorMsg = ref('')
@@ -138,6 +142,8 @@ const retestingId = ref<string | null>(null)
 const selectedTraffic = ref<TrafficRecord | null>(null)
 const drawerOpen = ref(false)
 const sideQuestionOpen = ref(false)
+const exportMenuOpen = ref(false)
+const exportMenuRef = ref<HTMLElement | null>(null)
 
 const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
@@ -158,8 +164,13 @@ const todoProgress = computed(() => {
 })
 
 const tabs = computed<TabItem[]>(() => [
+  {
+    id: 'mainagent',
+    label: '主控指挥',
+    badge: chatMessages.value.length,
+  },
   { id: 'broadcast', label: '播报板', badge: broadcasts.value.length },
-  { id: 'goals', label: '目标与约束', badge: goals.value.length + constraints.value.length },
+  { id: 'goals', label: '目标约束', badge: goals.value.length + constraints.value.length },
   {
     id: 'approvals',
     label: '拦截审批',
@@ -173,14 +184,16 @@ const tabs = computed<TabItem[]>(() => [
     badge: todoProgress.value.total ? `${todoProgress.value.done}/${todoProgress.value.total}` : 0,
   },
   { id: 'graph', label: '探索链路', badge: graphData.value.nodes.length },
-  { id: 'findings', label: '发现与复测', badge: findings.value.length },
+  { id: 'findings', label: '发现复测', badge: findings.value.length },
   { id: 'traffic', label: '流量录制', badge: trafficRecords.value.length },
-  {
-    id: 'mainagent',
-    label: '主控指挥（MainAgent）',
-    badge: chatMessages.value.length,
-  },
 ])
+
+const primaryObjectiveText = computed(() => {
+  const primaryGoal = goals.value.find((g) => g.is_primary)
+  return primaryGoal?.text || task.value?.primary_objective || '围绕目标系统注册入口开展木桶短板串联突破评估'
+})
+
+const recentBroadcasts = computed(() => broadcasts.value.slice(0, 5))
 
 const shortTargetUrl = computed(() => {
   const raw = task.value?.target_url || ''
@@ -458,15 +471,23 @@ async function handleControl(action: 'start' | 'pause' | 'resume' | 'stop') {
 }
 
 async function handleExport(format: 'markdown' | 'json') {
+  exportMenuOpen.value = false
   errorMsg.value = ''
   try {
     const content = await getTaskReport(props.taskId, format)
     const ext = format === 'markdown' ? 'md' : 'json'
     const mime = format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8'
     downloadTextFile(`gatepilot-report-${props.taskId}.${ext}`, content, mime)
-    feedbackMsg.value = `已导出 ${format.toUpperCase()} 评估报告`
+    feedbackMsg.value = `已导出 ${format === 'markdown' ? 'Markdown' : 'JSON'} 评估报告`
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '导出报告失败'
+  }
+}
+
+function handleDocumentClick(e: MouseEvent) {
+  if (!exportMenuOpen.value) return
+  if (exportMenuRef.value && !exportMenuRef.value.contains(e.target as Node)) {
+    exportMenuOpen.value = false
   }
 }
 
@@ -502,6 +523,7 @@ function openTrafficById(trafficId: string) {
 onMounted(() => {
   loadAll()
   connectSSE()
+  document.addEventListener('click', handleDocumentClick)
   clockTimer = setInterval(() => {
     nowTs.value = Date.now()
   }, 1000)
@@ -529,32 +551,33 @@ watch(
 
 onBeforeUnmount(() => {
   unsubscribeSSE?.()
+  document.removeEventListener('click', handleDocumentClick)
   if (clockTimer) clearInterval(clockTimer)
 })
 </script>
 
 <template>
   <div class="space-y-4">
-    <!-- 严格单行紧凑顶栏 -->
+    <!-- 严格单行紧凑顶栏（1280px+ 无需横向滚动） -->
     <div
-      class="flex items-center justify-between gap-2 overflow-x-auto rounded-xl border border-[#1E293B] bg-[#0F172A]/90 px-3 py-2"
+      class="flex items-center justify-between gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/90 px-3 py-2"
     >
       <!-- 左侧：返回 + 任务名 + 目标 URL 简写 + 状态徽章 + 终止原因 -->
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <Button variant="ghost" size="sm" class="shrink-0 px-2" title="返回任务列表" @click="emit('back')">
           <ArrowLeft class="h-4 w-4" />
-          <span class="hidden sm:inline">返回</span>
+          <span class="hidden md:inline">返回</span>
         </Button>
 
         <span class="h-4 w-px shrink-0 bg-[#1E293B]" />
 
-        <h1 class="max-w-[200px] shrink-0 truncate text-sm font-semibold text-slate-100 xl:max-w-[260px]" :title="task?.name">
+        <h1 class="max-w-[160px] shrink-0 truncate text-sm font-semibold text-slate-100 xl:max-w-[210px] 2xl:max-w-[260px]" :title="task?.name">
           {{ task?.name || '加载中...' }}
         </h1>
 
         <span
           v-if="shortTargetUrl"
-          class="hidden max-w-[200px] truncate rounded bg-[#020617] px-2 py-0.5 font-mono-code text-[11px] text-cyan-400 lg:inline-block"
+          class="hidden max-w-[160px] truncate rounded bg-[#020617] px-2 py-0.5 font-mono-code text-[11px] text-cyan-400 xl:inline-block 2xl:max-w-[220px]"
           :title="task?.target_url"
         >
           {{ shortTargetUrl }}
@@ -579,7 +602,7 @@ onBeforeUnmount(() => {
         <Badge
           v-if="task?.terminal_reason"
           :variant="TERMINAL_REASON_META[task.terminal_reason]?.badge ?? 'slate'"
-          class="hidden shrink-0 whitespace-nowrap text-[10px] xl:inline-flex"
+          class="hidden shrink-0 whitespace-nowrap text-[10px] 2xl:inline-flex"
         >
           {{ TERMINAL_REASON_META[task.terminal_reason]?.label ?? task.terminal_reason }}
         </Badge>
@@ -591,13 +614,13 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <!-- 右侧：紧凑状态胶囊 + 待审批提醒 + 拦截模式快切 + 控制与导出按钮 -->
+      <!-- 右侧：紧凑状态胶囊 + 待审批提醒 + 拦截模式快切 + 控制与合并导出菜单 -->
       <div class="flex shrink-0 items-center gap-1.5">
         <!-- 待审批脉冲提醒徽章 -->
         <button
           v-if="pendingApprovalsCount > 0"
           type="button"
-          class="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-red-500/60 bg-red-500/20 px-2.5 py-1 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-500/30 cursor-pointer"
+          class="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-red-500/60 bg-red-500/20 px-2 py-1 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-500/30 cursor-pointer"
           title="存在待人工审批的高危动作，点击立即前往「拦截审批」"
           @click="activeTab = 'approvals'"
         >
@@ -615,20 +638,20 @@ onBeforeUnmount(() => {
           @change="handleChangeInterceptMode(($event.target as HTMLSelectElement).value as InterceptMode)"
         >
           <option value="off">拦截：关闭</option>
-          <option value="manual">拦截：人工审批</option>
-          <option value="custody">拦截：Agent托管</option>
+          <option value="manual">拦截：人工</option>
+          <option value="custody">拦截：托管</option>
         </select>
 
         <div
           v-if="task"
-          class="hidden items-center gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2.5 py-1 font-mono-code text-[11px] text-slate-300 xl:inline-flex"
+          class="hidden items-center gap-1.5 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2 py-1 font-mono-code text-[11px] text-slate-300 xl:inline-flex"
         >
           <span class="text-cyan-300" title="Worker 并发数">{{ task.worker_concurrency ?? 3 }}W</span>
           <span class="text-slate-600">·</span>
           <span class="text-amber-300" title="已耗时 / 超时上限">{{ elapsedLabel }}</span>
           <span class="text-slate-600">·</span>
           <span title="已用请求 / 请求预算">
-            请求 <strong class="text-slate-100">{{ task.requests_used ?? 0 }}</strong>/{{ task.max_requests ?? 80 }}
+            <strong class="text-slate-100">{{ task.requests_used ?? 0 }}</strong>/{{ task.max_requests ?? 80 }}
           </span>
         </div>
 
@@ -676,6 +699,7 @@ onBeforeUnmount(() => {
           <Square class="h-3.5 w-3.5" />
           <span>停止</span>
         </Button>
+
         <Button
           variant="cyan"
           size="sm"
@@ -684,16 +708,43 @@ onBeforeUnmount(() => {
           @click="sideQuestionOpen = true"
         >
           <MessageCircleQuestion class="h-3.5 w-3.5" />
-          <span>旁路提问</span>
+          <span class="hidden sm:inline">旁路提问</span>
         </Button>
-        <Button variant="cyan" size="sm" title="导出 Markdown 报告" @click="handleExport('markdown')">
-          <Download class="h-3.5 w-3.5" />
-          <span class="hidden sm:inline">MD</span>
-        </Button>
-        <Button variant="outline" size="sm" title="导出 JSON 报告" @click="handleExport('json')">
-          <Download class="h-3.5 w-3.5" />
-          <span class="hidden sm:inline">JSON</span>
-        </Button>
+
+        <!-- 合并导出下拉菜单 -->
+        <div ref="exportMenuRef" class="relative">
+          <Button
+            variant="outline"
+            size="sm"
+            title="导出评估报告或结构化数据"
+            @click.stop="exportMenuOpen = !exportMenuOpen"
+          >
+            <Download class="h-3.5 w-3.5" />
+            <span>导出</span>
+            <ChevronDown class="h-3 w-3 text-slate-400 transition-transform" :class="exportMenuOpen && 'rotate-180'" />
+          </Button>
+          <div
+            v-if="exportMenuOpen"
+            class="absolute right-0 z-30 mt-1.5 w-44 overflow-hidden rounded-xl border border-[#1E293B] bg-[#0F172A] py-1 shadow-[0_16px_48px_rgba(2,6,23,0.9)]"
+          >
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-200 transition-colors hover:bg-cyan-500/12 hover:text-cyan-300 cursor-pointer"
+              @click="handleExport('markdown')"
+            >
+              <FileText class="h-3.5 w-3.5 text-cyan-400" />
+              <span>导出 Markdown 报告</span>
+            </button>
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-200 transition-colors hover:bg-cyan-500/12 hover:text-cyan-300 cursor-pointer"
+              @click="handleExport('json')"
+            >
+              <FileJson class="h-3.5 w-3.5 text-emerald-400" />
+              <span>导出 JSON 数据</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1249,15 +1300,126 @@ onBeforeUnmount(() => {
       </Table>
     </div>
 
-    <!-- 页签 9：主控指挥（MainAgent 人在环路实时指挥台） -->
-    <div v-if="activeTab === 'mainagent'">
+    <!-- 页签 1：主控指挥（默认首 Tab：左侧指挥台 + 右侧 320px 实时态势栏） -->
+    <div v-if="activeTab === 'mainagent'" class="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_320px]">
       <TaskMainAgentChat
         :task-id="props.taskId"
         :messages="chatMessages"
         @updated="handleMainAgentUpdated"
+        @open-side-question="sideQuestionOpen = true"
         @feedback="(msg) => { errorMsg = ''; feedbackMsg = msg }"
         @error="(msg) => { feedbackMsg = ''; errorMsg = msg }"
       />
+
+      <!-- 右侧 320px 紧凑实时态势栏 -->
+      <div class="space-y-3">
+        <!-- 红队主目标 -->
+        <Card class="space-y-2.5 p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+              <Target class="h-3.5 w-3.5 text-cyan-400" />
+              <span>红队主目标</span>
+            </span>
+            <button
+              type="button"
+              class="text-[11px] text-cyan-400 transition-colors hover:text-cyan-300 hover:underline cursor-pointer"
+              @click="activeTab = 'goals'"
+            >
+              目标约束 →
+            </button>
+          </div>
+          <p class="rounded-lg border border-cyan-500/20 bg-cyan-500/[0.06] px-2.5 py-2 text-[11px] leading-relaxed text-slate-200">
+            {{ primaryObjectiveText }}
+          </p>
+
+          <!-- 核心实时指标 -->
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <div class="rounded-lg border border-[#1E293B] bg-[#020617]/80 px-2.5 py-2">
+              <div class="flex items-center gap-1 text-[10px] text-slate-400">
+                <Cpu class="h-3 w-3 text-cyan-400" />
+                <span>活跃 Worker</span>
+              </div>
+              <div class="mt-1 font-mono-code text-base font-bold text-cyan-300 tabular-nums">
+                {{ activeWorkers.length }}
+                <span class="text-[11px] font-normal text-slate-500">/ {{ task?.worker_concurrency ?? 3 }}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="rounded-lg border border-[#1E293B] bg-[#020617]/80 px-2.5 py-2 text-left transition-colors hover:border-red-500/40 cursor-pointer"
+              @click="activeTab = 'findings'"
+            >
+              <div class="flex items-center gap-1 text-[10px] text-slate-400">
+                <ShieldAlert class="h-3 w-3 text-red-400" />
+                <span>已确认短板</span>
+              </div>
+              <div class="mt-1 font-mono-code text-base font-bold text-red-300 tabular-nums">
+                {{ findings.length || task?.findings_count || 0 }}
+              </div>
+            </button>
+          </div>
+
+          <div v-if="activeWorkers.length" class="flex flex-wrap gap-1 pt-0.5">
+            <Badge v-for="w in activeWorkers" :key="w" variant="cyan" class="font-mono-code text-[10px]">
+              <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
+              <span>{{ w }}</span>
+            </Badge>
+          </div>
+        </Card>
+
+        <!-- 最近 5 条战况播报 -->
+        <Card class="space-y-2.5 p-3.5">
+          <div class="flex items-center justify-between gap-2 border-b border-[#1E293B] pb-2">
+            <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+              <Radio class="h-3.5 w-3.5 text-cyan-400" />
+              <span>最近播报</span>
+              <Badge variant="slate" class="font-mono-code text-[10px]">{{ broadcasts.length }}</Badge>
+            </span>
+            <button
+              type="button"
+              class="text-[11px] text-cyan-400 transition-colors hover:text-cyan-300 hover:underline cursor-pointer"
+              @click="activeTab = 'broadcast'"
+            >
+              查看全部 →
+            </button>
+          </div>
+
+          <div v-if="!recentBroadcasts.length" class="py-6 text-center text-[11px] text-slate-500">
+            任务运行后，最新战况播报将实时推送至此。
+          </div>
+
+          <div v-else class="space-y-2">
+            <div
+              v-for="item in recentBroadcasts"
+              :key="item.id"
+              class="rounded-lg border px-2.5 py-2 transition-colors"
+              :class="[
+                BROADCAST_LEVEL_META[item.level]?.border ?? 'border-[#1E293B]',
+                BROADCAST_LEVEL_META[item.level]?.bg ?? 'bg-[#020617]/75',
+              ]"
+            >
+              <div class="flex items-center justify-between gap-1.5">
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <span
+                    class="h-1.5 w-1.5 shrink-0 rounded-full"
+                    :class="BROADCAST_LEVEL_META[item.level]?.dot ?? 'bg-cyan-400'"
+                  />
+                  <span class="truncate text-[10px] font-medium text-slate-400">
+                    {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
+                  </span>
+                </div>
+                <span class="shrink-0 font-mono-code text-[10px] text-slate-500">{{ formatTime(item.created_at) }}</span>
+              </div>
+              <div class="mt-1 line-clamp-2 text-[11px] font-medium leading-snug text-slate-100">
+                {{ item.title }}
+              </div>
+              <p v-if="item.detail" class="mt-0.5 line-clamp-2 text-[10px] leading-relaxed text-slate-400">
+                {{ item.detail }}
+              </p>
+            </div>
+          </div>
+        </Card>
+      </div>
     </div>
 
     <TrafficReplayDrawer

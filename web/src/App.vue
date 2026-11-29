@@ -34,7 +34,7 @@ import LLMConfigView from '@/views/LLMConfigView.vue'
 import SettingsView from '@/views/SettingsView.vue'
 import { getHealth, getLLMConfig, getTemplates, listGlobalApprovals, listLLMProfiles } from '@/api/client'
 import { FALLBACK_TEMPLATES } from '@/api/fallbackData'
-import type { HealthStatus, Task, TestTemplate } from '@/api/types'
+import type { CreateTaskDraft, HealthStatus, Task, TestTemplate } from '@/api/types'
 
 type NavView =
   | 'dashboard'
@@ -52,8 +52,9 @@ type NavView =
 
 const activeView = ref<NavView>('dashboard')
 const activeTaskId = ref<string | null>(null)
-const activeTaskInitialTab = ref<'broadcast' | 'approvals'>('broadcast')
+const activeTaskInitialTab = ref<'mainagent' | 'broadcast' | 'approvals'>('mainagent')
 const createModalOpen = ref(false)
+const createModalDraft = ref<CreateTaskDraft | null>(null)
 
 const health = ref<HealthStatus | null>(null)
 const backendOnline = ref(false)
@@ -96,19 +97,62 @@ const navGroups: Array<{
 function navigateTo(view: NavView) {
   activeView.value = view
   activeTaskId.value = null
-  activeTaskInitialTab.value = 'broadcast'
+  activeTaskInitialTab.value = 'mainagent'
 }
 
-function openTask(taskId: string, initialTab: 'broadcast' | 'approvals' = 'broadcast') {
+function openTask(taskId: string, initialTab: 'mainagent' | 'broadcast' | 'approvals' = 'mainagent') {
   activeTaskInitialTab.value = initialTab
   activeView.value = 'tasks'
   activeTaskId.value = taskId
 }
 
+function openCreateTaskModal(draft: CreateTaskDraft | null = null) {
+  createModalDraft.value = draft
+  createModalOpen.value = true
+}
+
+function closeCreateTaskModal() {
+  createModalOpen.value = false
+  createModalDraft.value = null
+}
+
+function openCloneTask(task: Task) {
+  openCreateTaskModal({
+    name: task.name ? `${task.name}（副本）` : undefined,
+    company: task.company,
+    target_url: task.target_url,
+    primary_objective: task.primary_objective,
+    intercept_mode: task.intercept_mode,
+    template_ids: task.template_ids?.length ? [...task.template_ids] : undefined,
+    note: task.note,
+    allowed_hosts: task.allowed_hosts?.length ? [...task.allowed_hosts] : undefined,
+    max_qps: task.max_qps,
+    max_requests: task.max_requests,
+    dye_header: task.dye_header,
+    dye_value: task.dye_value,
+    worker_concurrency: task.worker_concurrency,
+    timeout_minutes: task.timeout_minutes,
+    worker_timeout_seconds: task.worker_timeout_seconds,
+    wrapup_grace_seconds: task.wrapup_grace_seconds,
+    llm_chain: task.llm_chain?.length ? [...task.llm_chain] : undefined,
+    planner_profile_id: task.planner_profile_id,
+    worker_profile_id: task.worker_profile_id,
+    retester_profile_id: task.retester_profile_id,
+  })
+}
+
+function openTaskFromUrl(payload: { url: string; company?: string }) {
+  openCreateTaskModal({
+    target_url: payload.url,
+    company: payload.company,
+  })
+}
+
 function onTaskCreated(task: Task) {
-  activeTaskInitialTab.value = 'broadcast'
+  activeTaskInitialTab.value = 'mainagent'
   activeView.value = 'tasks'
   activeTaskId.value = task.id
+  createModalDraft.value = null
   dashboardRef.value?.refresh()
   tasksRef.value?.refresh()
 }
@@ -188,7 +232,7 @@ onBeforeUnmount(() => {
 
       <!-- 快捷新建按钮 -->
       <div class="px-3 pt-3.5 pb-2">
-        <Button variant="primary" size="sm" class="h-9 w-full justify-center text-xs" @click="createModalOpen = true">
+        <Button variant="primary" size="sm" class="h-9 w-full justify-center text-xs" @click="openCreateTaskModal(null)">
           <Plus class="h-4 w-4" />
           <span>新建评估任务</span>
         </Button>
@@ -286,7 +330,7 @@ onBeforeUnmount(() => {
           v-if="activeView === 'dashboard'"
           ref="dashboardRef"
           :templates="templates"
-          @open-create-task="createModalOpen = true"
+          @open-create-task="openCreateTaskModal(null)"
           @open-task="openTask"
           @navigate="navigateTo"
         />
@@ -299,7 +343,7 @@ onBeforeUnmount(() => {
           @back="
             () => {
               activeTaskId = null
-              activeTaskInitialTab = 'broadcast'
+              activeTaskInitialTab = 'mainagent'
             }
           "
         />
@@ -308,8 +352,9 @@ onBeforeUnmount(() => {
           v-else-if="activeView === 'tasks'"
           ref="tasksRef"
           :templates="templates"
-          @open-create-task="createModalOpen = true"
+          @open-create-task="openCreateTaskModal(null)"
           @open-task="openTask"
+          @clone-task="openCloneTask"
         />
 
         <ApprovalsView
@@ -318,7 +363,10 @@ onBeforeUnmount(() => {
           @pending-count-change="(count) => (pendingApprovalsCount = count)"
         />
 
-        <AssetsView v-else-if="activeView === 'assets'" />
+        <AssetsView
+          v-else-if="activeView === 'assets'"
+          @launch-task-from-url="openTaskFromUrl"
+        />
 
         <TrafficView v-else-if="activeView === 'traffic'" />
 
@@ -341,10 +389,11 @@ onBeforeUnmount(() => {
       </main>
     </div>
 
-    <!-- 全局 3 步新建评估任务弹窗 -->
+    <!-- 全局单屏极速新建评估任务弹窗 -->
     <CreateTaskModal
       :open="createModalOpen"
-      @close="createModalOpen = false"
+      :initial-draft="createModalDraft"
+      @close="closeCreateTaskModal"
       @created="onTaskCreated"
     />
   </div>
