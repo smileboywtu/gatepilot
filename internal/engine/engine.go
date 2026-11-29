@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	defaultWorkerCount           = 2
+	defaultWorkerCount           = 5
 	defaultMaxRequests           = 80
 	defaultMaxQPS                = 8.0
 	defaultWorkerTimeoutSeconds  = 300

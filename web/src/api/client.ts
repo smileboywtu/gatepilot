@@ -397,7 +397,7 @@ export async function testLLMConfig(config?: Partial<LLMConfig>): Promise<LLMTes
 export async function getSystemSettings(): Promise<SystemSettings> {
   const data = await requestJson<Partial<SystemSettings>>('/api/v1/settings')
   return {
-    default_worker_concurrency: data.default_worker_concurrency ?? 3,
+    default_worker_concurrency: data.default_worker_concurrency ?? 5,
     default_timeout_minutes: data.default_timeout_minutes ?? 30,
     wrapup_grace_seconds: data.wrapup_grace_seconds ?? 15,
     request_proxy_url: data.request_proxy_url ?? '',

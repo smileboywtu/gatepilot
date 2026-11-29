@@ -646,7 +646,7 @@ onBeforeUnmount(() => {
           v-if="task"
           class="hidden items-center gap-1.5 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2 py-1 font-mono-code text-[11px] text-slate-300 xl:inline-flex"
         >
-          <span class="text-cyan-300" title="Worker 并发数">{{ task.worker_concurrency ?? 3 }}W</span>
+          <span class="text-cyan-300" title="Worker 并发数">{{ task.worker_concurrency ?? 5 }}W</span>
           <span class="text-slate-600">·</span>
           <span class="text-amber-300" title="已耗时 / 超时上限">{{ elapsedLabel }}</span>
           <span class="text-slate-600">·</span>
@@ -887,7 +887,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="mt-1.5 font-mono-code text-lg font-bold text-cyan-300">
                   {{ activeWorkers.length }}
-                  <span class="text-xs font-normal text-slate-500">/ {{ task?.worker_concurrency ?? 3 }}</span>
+                  <span class="text-xs font-normal text-slate-500">/ {{ task?.worker_concurrency ?? 5 }}</span>
                 </div>
               </div>
 
@@ -1341,7 +1341,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="mt-1 font-mono-code text-base font-bold text-cyan-300 tabular-nums">
                 {{ activeWorkers.length }}
-                <span class="text-[11px] font-normal text-slate-500">/ {{ task?.worker_concurrency ?? 3 }}</span>
+                <span class="text-[11px] font-normal text-slate-500">/ {{ task?.worker_concurrency ?? 5 }}</span>
               </div>
             </div>
             <button

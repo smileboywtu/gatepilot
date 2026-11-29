@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Building2, Upload } from 'lucide-vue-next'
+import { Upload } from 'lucide-vue-next'
 import Dialog from '@/components/ui/Dialog.vue'
 import Button from '@/components/ui/Button.vue'
-import Input from '@/components/ui/Input.vue'
 import { importAssets } from '@/api/client'
 import type { ImportAssetResult } from '@/api/types'
 
@@ -16,7 +15,6 @@ const emit = defineEmits<{
   imported: [result: ImportAssetResult]
 }>()
 
-const company = ref('')
 const format = ref<'auto' | 'curl' | 'har'>('auto')
 const content = ref('')
 const submitting = ref(false)
@@ -24,9 +22,6 @@ const errorMsg = ref('')
 
 function fillSampleCurl() {
   format.value = 'curl'
-  if (!company.value.trim()) {
-    company.value = '示例出海社交 App'
-  }
   content.value = `curl -X POST 'https://app.example.com/api/v1/auth/register' \\
   -H 'Content-Type: application/json' \\
   -H 'X-Device-Id: demo-device-001' \\
@@ -42,7 +37,6 @@ async function handleImport() {
   submitting.value = true
   try {
     const res = await importAssets({
-      company: company.value.trim() || undefined,
       format: format.value,
       content: content.value.trim(),
     })
@@ -71,17 +65,6 @@ async function handleImport() {
         class="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300"
       >
         {{ errorMsg }}
-      </div>
-
-      <div>
-        <label class="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-200">
-          <Building2 class="h-3.5 w-3.5 text-purple-400" />
-          <span>所属公司 / 业务主体（可选）</span>
-        </label>
-        <Input
-          v-model="company"
-          placeholder="例如：某出海社交 App（留空则默认按根域名自动归类）"
-        />
       </div>
 
       <div class="flex items-center justify-between">

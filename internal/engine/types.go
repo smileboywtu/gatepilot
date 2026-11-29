@@ -127,7 +127,7 @@ type ActiveWorkInfo struct {
 
 // SystemSettings holds runtime-configurable engine defaults, traffic proxy routing, and web search settings.
 type SystemSettings struct {
-	DefaultWorkerConcurrency int                   `json:"default_worker_concurrency"` // default 3, clamped 1..8
+	DefaultWorkerConcurrency int                   `json:"default_worker_concurrency"` // default 5, clamped 1..8
 	DefaultTimeoutMinutes    int                   `json:"default_timeout_minutes"`    // default 30, clamped 1..240
 	WrapupGraceSeconds       int                   `json:"wrapup_grace_seconds"`       // default 15, clamped 3..120
 	RequestProxyURL          string                `json:"request_proxy_url"`
@@ -141,7 +141,7 @@ type SystemSettings struct {
 // DefaultSystemSettings returns recommended engine defaults.
 func DefaultSystemSettings() SystemSettings {
 	return SystemSettings{
-		DefaultWorkerConcurrency: 3,
+		DefaultWorkerConcurrency: 5,
 		DefaultTimeoutMinutes:    30,
 		WrapupGraceSeconds:       15,
 		NoProxy:                  "127.0.0.1,localhost",
@@ -159,7 +159,7 @@ func DefaultSystemSettings() SystemSettings {
 func (s SystemSettings) Normalize() SystemSettings {
 	out := s
 	if out.DefaultWorkerConcurrency <= 0 {
-		out.DefaultWorkerConcurrency = 3
+		out.DefaultWorkerConcurrency = 5
 	}
 	if out.DefaultWorkerConcurrency < 1 {
 		out.DefaultWorkerConcurrency = 1
