@@ -25,15 +25,16 @@ const (
 	DefaultAnthropicBaseURL = "https://api.anthropic.com"
 	DefaultAnthropicModel   = "claude-3-5-sonnet-latest"
 	DefaultAnthropicVersion = "2023-06-01"
-	DefaultMaxTokens        = 16384
+	DefaultMaxTokens        = 32768
 	DefaultContextWindow    = 128000
 	DefaultLLMTimeout       = 5 * time.Minute
 
-	ReasoningEffortOff    = "off"
-	ReasoningEffortLow    = "low"
-	ReasoningEffortMedium = "medium"
-	ReasoningEffortHigh   = "high"
-	ReasoningEffortMax    = "max"
+	ReasoningEffortDefault = "default"
+	ReasoningEffortOff     = "off"
+	ReasoningEffortLow     = "low"
+	ReasoningEffortMedium  = "medium"
+	ReasoningEffortHigh    = "high"
+	ReasoningEffortMax     = "max"
 )
 
 // ErrLLMNotConfigured is returned when no API key is configured for the LLM client.
@@ -50,7 +51,7 @@ type LLMConfig struct {
 	MaxTokens       int    `json:"max_tokens"`
 	ContextWindow   int    `json:"context_window,omitempty"`
 	ThinkingEnabled bool   `json:"thinking_enabled"`
-	ReasoningEffort string `json:"reasoning_effort,omitempty"` // "off" | "low" | "medium" | "high" | "max"
+	ReasoningEffort string `json:"reasoning_effort,omitempty"` // "default" | "off" | "low" | "medium" | "high" | "max"
 	Configured      bool   `json:"configured"`
 }
 
@@ -72,16 +73,17 @@ func (c LLMConfig) MaskedKey() string {
 }
 
 // NormalizeReasoningEffort canonicalizes a reasoning effort string.
+// "default" (or empty when thinking is disabled) omits thinking/reasoning parameters from API payloads.
 func NormalizeReasoningEffort(effort string, thinkingEnabled bool) string {
 	e := strings.ToLower(strings.TrimSpace(effort))
 	switch e {
-	case ReasoningEffortOff, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh, ReasoningEffortMax:
+	case ReasoningEffortDefault, ReasoningEffortOff, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh, ReasoningEffortMax:
 		return e
 	default:
 		if thinkingEnabled {
 			return ReasoningEffortMedium
 		}
-		return ReasoningEffortOff
+		return ReasoningEffortDefault
 	}
 }
 
@@ -121,6 +123,9 @@ func (c LLMConfig) Normalize() LLMConfig {
 		out.ContextWindow = DefaultContextWindow
 	}
 	out.ReasoningEffort = NormalizeReasoningEffort(out.ReasoningEffort, out.ThinkingEnabled)
+	if out.ReasoningEffort == ReasoningEffortDefault || out.ReasoningEffort == ReasoningEffortOff {
+		out.ThinkingEnabled = false
+	}
 	out.Configured = out.APIKey != ""
 	return out
 }

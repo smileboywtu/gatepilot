@@ -32,7 +32,7 @@ func TestOpenAIReasoningEffortAndDefaultMaxTokens(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 1. Default max_tokens = 16384, thinking enabled with effort="max" -> mapped to "high"
+	// 1. Default max_tokens = 32768, thinking enabled with effort="max" -> mapped to "high"
 	c1, err := NewLLMClient(LLMConfig{
 		Provider:        ProviderOpenAI,
 		BaseURL:         srv.URL,
@@ -50,14 +50,14 @@ func TestOpenAIReasoningEffortAndDefaultMaxTokens(t *testing.T) {
 		t.Fatalf("c1 ChatWithTools: %v", err)
 	}
 
-	// 2. Thinking disabled -> reasoning_effort omitted
+	// 2. Default mode (do not send) -> reasoning_effort omitted
 	c2, err := NewLLMClient(LLMConfig{
 		Provider:        ProviderOpenAI,
 		BaseURL:         srv.URL,
 		APIKey:          "sk-test-1234567890",
 		Model:           "gpt-4o",
 		ThinkingEnabled: false,
-		ReasoningEffort: ReasoningEffortHigh,
+		ReasoningEffort: ReasoningEffortDefault,
 	}, srv.Client())
 	if err != nil {
 		t.Fatalf("NewLLMClient c2: %v", err)
@@ -68,19 +68,40 @@ func TestOpenAIReasoningEffortAndDefaultMaxTokens(t *testing.T) {
 		t.Fatalf("c2 ChatWithTools: %v", err)
 	}
 
+	// 3. Thinking disabled -> reasoning_effort omitted
+	c3, err := NewLLMClient(LLMConfig{
+		Provider:        ProviderOpenAI,
+		BaseURL:         srv.URL,
+		APIKey:          "sk-test-1234567890",
+		Model:           "gpt-4o",
+		ThinkingEnabled: false,
+		ReasoningEffort: ReasoningEffortOff,
+	}, srv.Client())
+	if err != nil {
+		t.Fatalf("NewLLMClient c3: %v", err)
+	}
+	if _, err := c3.ChatWithTools(context.Background(), ChatRequest{
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("c3 ChatWithTools: %v", err)
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
-	if len(payloads) != 2 {
-		t.Fatalf("expected 2 payloads, got %d", len(payloads))
+	if len(payloads) != 3 {
+		t.Fatalf("expected 3 payloads, got %d", len(payloads))
 	}
-	if got := int(payloads[0]["max_tokens"].(float64)); got != 16384 {
-		t.Fatalf("expected default max_tokens=16384, got %d", got)
+	if got := int(payloads[0]["max_tokens"].(float64)); got != 32768 {
+		t.Fatalf("expected default max_tokens=32768, got %d", got)
 	}
 	if got := payloads[0]["reasoning_effort"]; got != "high" {
 		t.Fatalf("expected reasoning_effort=high for max effort, got %v", got)
 	}
 	if _, exists := payloads[1]["reasoning_effort"]; exists {
-		t.Fatalf("expected reasoning_effort omitted when ThinkingEnabled=false, got %v", payloads[1]["reasoning_effort"])
+		t.Fatalf("expected reasoning_effort omitted for default mode, got %v", payloads[1]["reasoning_effort"])
+	}
+	if _, exists := payloads[2]["reasoning_effort"]; exists {
+		t.Fatalf("expected reasoning_effort omitted for off mode, got %v", payloads[2]["reasoning_effort"])
 	}
 }
 
@@ -109,7 +130,7 @@ func TestAnthropicThinkingBudgetClampingAndDefaultMaxTokens(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 1. Default max_tokens=16384, effort=high -> budget_tokens=12288
+	// 1. Default max_tokens=32768, effort=high -> budget_tokens=12288
 	c1, err := NewLLMClient(LLMConfig{
 		Provider:        ProviderAnthropic,
 		BaseURL:         srv.URL,
@@ -131,12 +152,13 @@ func TestAnthropicThinkingBudgetClampingAndDefaultMaxTokens(t *testing.T) {
 		t.Fatalf("expected only text content, got %q", resp.Content)
 	}
 
-	// 2. effort=max (24576) with max_tokens=16384 -> clamped to 16384 - 1024 = 15360
+	// 2. effort=max (24576) with explicit max_tokens=16384 -> clamped to 16384 - 1024 = 15360
 	c2, err := NewLLMClient(LLMConfig{
 		Provider:        ProviderAnthropic,
 		BaseURL:         srv.URL,
 		APIKey:          "sk-ant-1234567890",
 		Model:           "claude-3-7-sonnet-latest",
+		MaxTokens:       16384,
 		ThinkingEnabled: true,
 		ReasoningEffort: ReasoningEffortMax,
 	}, srv.Client())
@@ -149,13 +171,47 @@ func TestAnthropicThinkingBudgetClampingAndDefaultMaxTokens(t *testing.T) {
 		t.Fatalf("c2 ChatWithTools: %v", err)
 	}
 
+	// 3. effort=default -> thinking field completely omitted from payload
+	c3, err := NewLLMClient(LLMConfig{
+		Provider:        ProviderAnthropic,
+		BaseURL:         srv.URL,
+		APIKey:          "sk-ant-1234567890",
+		Model:           "claude-3-7-sonnet-latest",
+		ReasoningEffort: ReasoningEffortDefault,
+	}, srv.Client())
+	if err != nil {
+		t.Fatalf("NewLLMClient c3: %v", err)
+	}
+	if _, err := c3.ChatWithTools(context.Background(), ChatRequest{
+		Messages: []Message{{Role: "user", Content: "default mode"}},
+	}); err != nil {
+		t.Fatalf("c3 ChatWithTools: %v", err)
+	}
+
+	// 4. effort=off -> explicitly sends thinking: {type: "disabled"}
+	c4, err := NewLLMClient(LLMConfig{
+		Provider:        ProviderAnthropic,
+		BaseURL:         srv.URL,
+		APIKey:          "sk-ant-1234567890",
+		Model:           "claude-3-7-sonnet-latest",
+		ReasoningEffort: ReasoningEffortOff,
+	}, srv.Client())
+	if err != nil {
+		t.Fatalf("NewLLMClient c4: %v", err)
+	}
+	if _, err := c4.ChatWithTools(context.Background(), ChatRequest{
+		Messages: []Message{{Role: "user", Content: "off mode"}},
+	}); err != nil {
+		t.Fatalf("c4 ChatWithTools: %v", err)
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
-	if len(payloads) != 2 {
-		t.Fatalf("expected 2 payloads, got %d", len(payloads))
+	if len(payloads) != 4 {
+		t.Fatalf("expected 4 payloads, got %d", len(payloads))
 	}
-	if got := int(payloads[0]["max_tokens"].(float64)); got != 16384 {
-		t.Fatalf("expected default max_tokens=16384, got %d", got)
+	if got := int(payloads[0]["max_tokens"].(float64)); got != 32768 {
+		t.Fatalf("expected default max_tokens=32768, got %d", got)
 	}
 	t0 := payloads[0]["thinking"].(map[string]any)
 	if t0["type"] != "enabled" || int(t0["budget_tokens"].(float64)) != 12288 {
@@ -164,6 +220,13 @@ func TestAnthropicThinkingBudgetClampingAndDefaultMaxTokens(t *testing.T) {
 	t1 := payloads[1]["thinking"].(map[string]any)
 	if int(t1["budget_tokens"].(float64)) != 15360 {
 		t.Fatalf("expected clamped budget_tokens=15360 for max with max_tokens=16384, got %+v", t1)
+	}
+	if _, exists := payloads[2]["thinking"]; exists {
+		t.Fatalf("expected thinking field omitted for default mode, got %+v", payloads[2]["thinking"])
+	}
+	t3, ok := payloads[3]["thinking"].(map[string]any)
+	if !ok || t3["type"] != "disabled" {
+		t.Fatalf("expected thinking={type:disabled} for off mode, got %+v", payloads[3]["thinking"])
 	}
 }
 

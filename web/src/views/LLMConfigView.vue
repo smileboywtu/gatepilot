@@ -95,10 +95,9 @@ const formApiKey = ref('')
 const formMaskedKey = ref('')
 const formProxyUrl = ref('')
 const formModel = ref('gpt-4o')
-const formMaxTokens = ref(16384)
+const formMaxTokens = ref(32768)
 const formContextWindow = ref(128000)
-const formThinkingEnabled = ref(false)
-const formReasoningEffort = ref<ReasoningEffort>('off')
+const formReasoningEffort = ref<ReasoningEffort>('default')
 const formEnabled = ref(true)
 
 // 模型列表拉取与可搜索下拉
@@ -109,15 +108,25 @@ const modelSearchQuery = ref('')
 const fetchModelsHint = ref('')
 const fetchModelsError = ref('')
 
-const MAX_TOKEN_QUICK = [8192, 16384, 32768, 65536]
-const CONTEXT_WINDOW_QUICK = [64000, 128000, 200000]
+const MAX_TOKEN_QUICK: Array<{ label: string; value: number }> = [
+  { label: '16K', value: 16384 },
+  { label: '32K（默认）', value: 32768 },
+  { label: '64K', value: 65536 },
+]
+const CONTEXT_WINDOW_QUICK: Array<{ label: string; value: number }> = [
+  { label: '128K（默认）', value: 128000 },
+  { label: '256K', value: 256000 },
+  { label: '512K', value: 512000 },
+  { label: '1M', value: 1000000 },
+]
 
 const EFFORT_OPTIONS: Array<{ value: ReasoningEffort; label: string; desc: string }> = [
-  { value: 'off', label: '关闭 (off)', desc: '标准快速响应' },
-  { value: 'low', label: '低 (low)', desc: '轻量推理' },
-  { value: 'medium', label: '中 (medium)', desc: '均衡深度与耗时' },
-  { value: 'high', label: '高 (high)', desc: '复杂链路深思' },
-  { value: 'max', label: '极高 (max)', desc: '最大思考预算' },
+  { value: 'default', label: '默认（不发送）', desc: '不传思考参数，遵循模型默认' },
+  { value: 'off', label: '关闭 (off)', desc: '显式关闭扩展思考' },
+  { value: 'low', label: '低 (low)', desc: '开启·轻量推理' },
+  { value: 'medium', label: '中 (medium)', desc: '开启·均衡深度与耗时' },
+  { value: 'high', label: '高 (high)', desc: '开启·复杂链路深思' },
+  { value: 'max', label: '极高 (max)', desc: '开启·最大思考预算' },
 ]
 
 const PRESETS: Array<{
@@ -126,7 +135,6 @@ const PRESETS: Array<{
   provider: LLMProvider
   baseUrl: string
   model: string
-  thinking: boolean
   effort: ReasoningEffort
 }> = [
   {
@@ -135,8 +143,7 @@ const PRESETS: Array<{
     provider: 'openai',
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o',
-    thinking: false,
-    effort: 'off',
+    effort: 'default',
   },
   {
     label: 'OpenAI o3 / 推理',
@@ -144,7 +151,6 @@ const PRESETS: Array<{
     provider: 'openai',
     baseUrl: 'https://api.openai.com/v1',
     model: 'o3-mini',
-    thinking: true,
     effort: 'medium',
   },
   {
@@ -153,8 +159,7 @@ const PRESETS: Array<{
     provider: 'openai',
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-chat',
-    thinking: false,
-    effort: 'off',
+    effort: 'default',
   },
   {
     label: 'DeepSeek 思考',
@@ -162,8 +167,7 @@ const PRESETS: Array<{
     provider: 'openai',
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-reasoner',
-    thinking: true,
-    effort: 'medium',
+    effort: 'default',
   },
   {
     label: 'Anthropic Claude',
@@ -171,7 +175,6 @@ const PRESETS: Array<{
     provider: 'anthropic',
     baseUrl: 'https://api.anthropic.com',
     model: 'claude-3-7-sonnet-latest',
-    thinking: true,
     effort: 'medium',
   },
   {
@@ -180,8 +183,7 @@ const PRESETS: Array<{
     provider: 'openai',
     baseUrl: 'http://127.0.0.1:11434/v1',
     model: 'qwen2.5:14b',
-    thinking: false,
-    effort: 'off',
+    effort: 'default',
   },
 ]
 
@@ -223,7 +225,6 @@ function applyPreset(p: (typeof PRESETS)[number]) {
   formProvider.value = p.provider
   formBaseUrl.value = p.baseUrl
   formModel.value = p.model
-  formThinkingEnabled.value = p.thinking
   formReasoningEffort.value = p.effort
   resetModelPickerState()
 }
@@ -241,18 +242,8 @@ function switchProvider(next: LLMProvider) {
   resetModelPickerState()
 }
 
-function onToggleThinking(checked: boolean) {
-  formThinkingEnabled.value = checked
-  if (checked && formReasoningEffort.value === 'off') {
-    formReasoningEffort.value = 'medium'
-  } else if (!checked) {
-    formReasoningEffort.value = 'off'
-  }
-}
-
-function onSelectEffort(effort: ReasoningEffort) {
-  formReasoningEffort.value = effort
-  formThinkingEnabled.value = effort !== 'off'
+function isThinkingActiveEffort(effort: ReasoningEffort): boolean {
+  return effort !== 'default' && effort !== 'off'
 }
 
 function openCreateModal() {
@@ -265,10 +256,9 @@ function openCreateModal() {
   formMaskedKey.value = ''
   formProxyUrl.value = ''
   formModel.value = 'gpt-4o'
-  formMaxTokens.value = 16384
+  formMaxTokens.value = 32768
   formContextWindow.value = 128000
-  formThinkingEnabled.value = false
-  formReasoningEffort.value = 'off'
+  formReasoningEffort.value = 'default'
   formEnabled.value = true
   resetModelPickerState()
   modalOpen.value = true
@@ -284,10 +274,9 @@ function openEditModal(profile: LLMProfile) {
   formMaskedKey.value = profile.masked_key || ''
   formProxyUrl.value = profile.proxy_url || ''
   formModel.value = profile.model
-  formMaxTokens.value = profile.max_tokens || 16384
+  formMaxTokens.value = profile.max_tokens || 32768
   formContextWindow.value = profile.context_window || 128000
-  formThinkingEnabled.value = Boolean(profile.thinking_enabled)
-  formReasoningEffort.value = profile.reasoning_effort || (profile.thinking_enabled ? 'medium' : 'off')
+  formReasoningEffort.value = profile.reasoning_effort || (profile.thinking_enabled ? 'medium' : 'default')
   formEnabled.value = profile.enabled
   resetModelPickerState()
   modalOpen.value = true
@@ -371,10 +360,10 @@ async function handleSaveProfile() {
       base_url: formBaseUrl.value.trim(),
       proxy_url: formProxyUrl.value.trim(),
       model: formModel.value.trim(),
-      max_tokens: Math.max(512, Number(formMaxTokens.value) || 16384),
+      max_tokens: Math.max(512, Number(formMaxTokens.value) || 32768),
       context_window: Math.max(4096, Number(formContextWindow.value) || 128000),
-      thinking_enabled: formThinkingEnabled.value && formReasoningEffort.value !== 'off',
-      reasoning_effort: formThinkingEnabled.value ? formReasoningEffort.value : 'off',
+      thinking_enabled: isThinkingActiveEffort(formReasoningEffort.value),
+      reasoning_effort: formReasoningEffort.value,
       enabled: formEnabled.value,
     }
     if (formApiKey.value.trim()) {
@@ -693,18 +682,16 @@ onMounted(() => {
                   </Badge>
                   <Badge
                     :variant="
-                      profile.thinking_enabled && profile.reasoning_effort !== 'off'
-                        ? REASONING_EFFORT_META[profile.reasoning_effort]?.badge ?? 'purple'
-                        : 'slate'
+                      REASONING_EFFORT_META[profile.reasoning_effort || (profile.thinking_enabled ? 'medium' : 'default')]?.badge ??
+                      'slate'
                     "
                     class="text-[10px]"
                   >
                     <Brain class="h-3 w-3" />
                     <span>
                       {{
-                        profile.thinking_enabled && profile.reasoning_effort !== 'off'
-                          ? REASONING_EFFORT_META[profile.reasoning_effort]?.shortLabel ?? profile.reasoning_effort
-                          : '标准模式'
+                        REASONING_EFFORT_META[profile.reasoning_effort || (profile.thinking_enabled ? 'medium' : 'default')]
+                          ?.shortLabel ?? '思考默认'
                       }}
                     </span>
                   </Badge>
@@ -754,7 +741,7 @@ onMounted(() => {
               </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-slate-500">Max Tokens</span>
-                <span class="font-mono-code text-cyan-300">{{ profile.max_tokens || 16384 }}</span>
+                <span class="font-mono-code text-cyan-300">{{ (profile.max_tokens || 32768).toLocaleString() }}</span>
               </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-slate-500">上下文窗口</span>
@@ -1066,28 +1053,32 @@ onMounted(() => {
 
           <!-- 最大输出 Token -->
           <div class="sm:col-span-2">
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">最大输出 Token（默认 16384）</label>
+            <div class="mb-1.5 flex flex-wrap items-center justify-between gap-1">
+              <label class="block text-xs font-medium text-slate-200">最大输出 Token（默认 32K / 32768）</label>
+              <span class="text-[11px] text-slate-500">支持手动输入任意数值或点选常用档位</span>
+            </div>
             <div class="flex flex-wrap items-center gap-2">
               <Input
                 :model-value="String(formMaxTokens)"
                 type="number"
                 class="w-36 font-mono-code"
-                @update:model-value="(v) => (formMaxTokens = Math.max(512, Number(v) || 16384))"
+                @update:model-value="(v) => (formMaxTokens = Math.max(512, Number(v) || 32768))"
               />
               <div class="flex flex-wrap gap-1.5">
                 <button
                   v-for="tk in MAX_TOKEN_QUICK"
-                  :key="tk"
+                  :key="tk.value"
                   type="button"
                   class="rounded-md border px-2.5 py-1 font-mono-code text-xs transition-colors cursor-pointer"
                   :class="
-                    formMaxTokens === tk
+                    formMaxTokens === tk.value
                       ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
                       : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:text-slate-200'
                   "
-                  @click="formMaxTokens = tk"
+                  :title="`${tk.value.toLocaleString()} tokens`"
+                  @click="formMaxTokens = tk.value"
                 >
-                  {{ tk }}
+                  {{ tk.label }}
                 </button>
               </div>
             </div>
@@ -1096,8 +1087,8 @@ onMounted(() => {
           <!-- 上下文窗口 Context Window -->
           <div class="sm:col-span-2">
             <div class="mb-1.5 flex flex-wrap items-center justify-between gap-1">
-              <label class="block text-xs font-medium text-slate-200">上下文窗口（Context Window，默认 128000）</label>
-              <span class="text-[11px] text-slate-500">用于自动上下文压缩（Compaction）阈值计算</span>
+              <label class="block text-xs font-medium text-slate-200">上下文窗口（Context Window，默认 128K / 128000）</label>
+              <span class="text-[11px] text-slate-500">可自由修改；用于自动上下文压缩（Compaction）阈值计算</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <Input
@@ -1109,54 +1100,43 @@ onMounted(() => {
               <div class="flex flex-wrap gap-1.5">
                 <button
                   v-for="cw in CONTEXT_WINDOW_QUICK"
-                  :key="cw"
+                  :key="cw.value"
                   type="button"
                   class="rounded-md border px-2.5 py-1 font-mono-code text-xs transition-colors cursor-pointer"
                   :class="
-                    formContextWindow === cw
+                    formContextWindow === cw.value
                       ? 'border-purple-500/60 bg-purple-500/15 text-purple-300'
                       : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:text-slate-200'
                   "
-                  @click="formContextWindow = cw"
+                  :title="`${cw.value.toLocaleString()} tokens`"
+                  @click="formContextWindow = cw.value"
                 >
-                  {{ cw }}
+                  {{ cw.label }}
                 </button>
               </div>
             </div>
           </div>
 
-          <!-- 深度思考开关与思考强度 -->
+          <!-- 深度思考与思考强度 -->
           <div class="sm:col-span-2 rounded-xl border border-[#1E293B] bg-[#020617]/70 p-3.5 space-y-3">
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex items-start justify-between gap-2">
               <div class="flex items-center gap-2">
                 <Brain class="h-4 w-4 text-purple-400" />
                 <div>
-                  <div class="text-xs font-semibold text-slate-100">深度思考（Thinking / Reasoning）</div>
+                  <div class="text-xs font-semibold text-slate-100">深度思考与推理强度（Thinking / Reasoning）</div>
                   <div class="text-[11px] text-slate-400">
-                    OpenAI 自动映射 <code class="font-mono-code text-cyan-300">reasoning_effort</code>，Anthropic 自动映射 <code class="font-mono-code text-purple-300">thinking.budget_tokens</code>
+                    选「默认（不发送）」时请求体不附带任何思考参数（兼容 DeepSeek / GPT-4o / 中转站）；选「低~极高」时自动映射 OpenAI
+                    <code class="font-mono-code text-cyan-300">reasoning_effort</code> 或 Anthropic
+                    <code class="font-mono-code text-purple-300">thinking.budget_tokens</code>
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                :aria-checked="formThinkingEnabled"
-                class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer"
-                :class="
-                  formThinkingEnabled
-                    ? 'border-purple-500/60 bg-purple-500/30'
-                    : 'border-[#334155] bg-[#020617]'
-                "
-                @click="onToggleThinking(!formThinkingEnabled)"
-              >
-                <span
-                  class="inline-block h-3.5 w-3.5 rounded-full transition-transform"
-                  :class="formThinkingEnabled ? 'translate-x-4 bg-purple-300' : 'translate-x-0.5 bg-slate-500'"
-                />
-              </button>
+              <Badge :variant="REASONING_EFFORT_META[formReasoningEffort]?.badge ?? 'slate'" class="shrink-0 text-[10px]">
+                {{ REASONING_EFFORT_META[formReasoningEffort]?.shortLabel ?? formReasoningEffort }}
+              </Badge>
             </div>
 
-            <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
               <button
                 v-for="opt in EFFORT_OPTIONS"
                 :key="opt.value"
@@ -1164,10 +1144,12 @@ onMounted(() => {
                 class="rounded-lg border px-2.5 py-2 text-left transition-all cursor-pointer"
                 :class="
                   formReasoningEffort === opt.value
-                    ? 'border-purple-500/60 bg-purple-500/15 text-purple-200'
+                    ? opt.value === 'default' || opt.value === 'off'
+                      ? 'border-cyan-500/60 bg-cyan-500/12 text-cyan-200'
+                      : 'border-purple-500/60 bg-purple-500/15 text-purple-200'
                     : 'border-[#1E293B] bg-[#0F172A]/60 text-slate-400 hover:border-slate-600'
                 "
-                @click="onSelectEffort(opt.value)"
+                @click="formReasoningEffort = opt.value"
               >
                 <div class="text-[11px] font-semibold">{{ opt.label }}</div>
                 <div class="mt-0.5 text-[10px] opacity-75">{{ opt.desc }}</div>

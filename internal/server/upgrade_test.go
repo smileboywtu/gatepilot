@@ -31,7 +31,7 @@ func TestUpgradeRESTEndpointsProfilesSettingsCatalogAndAssets(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. POST /api/v1/llm/profiles creates a profile with masked_key & default 16384 max_tokens
+	// 1. POST /api/v1/llm/profiles creates a profile with masked_key & default 32768 max_tokens
 	createProfBody, _ := json.Marshal(map[string]any{
 		"name":             "OpenAI Reasoning",
 		"provider":         "openai",
@@ -53,7 +53,7 @@ func TestUpgradeRESTEndpointsProfilesSettingsCatalogAndAssets(t *testing.T) {
 	}
 	var prof agent.LLMProfile
 	_ = json.Unmarshal(rawProf, &prof)
-	if prof.ID == "" || prof.MaxTokens != 16384 || prof.MaskedKey != "sk-p...4321" || !prof.ThinkingEnabled || prof.ReasoningEffort != "high" {
+	if prof.ID == "" || prof.MaxTokens != 32768 || prof.MaskedKey != "sk-p...4321" || !prof.ThinkingEnabled || prof.ReasoningEffort != "high" {
 		t.Fatalf("unexpected created profile: %+v", prof)
 	}
 

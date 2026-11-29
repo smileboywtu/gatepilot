@@ -378,7 +378,7 @@ export interface MailTestResult {
 }
 
 export type LLMProvider = 'openai' | 'anthropic'
-export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high' | 'max'
+export type ReasoningEffort = 'default' | 'off' | 'low' | 'medium' | 'high' | 'max'
 
 export interface LLMConfig {
   provider: LLMProvider

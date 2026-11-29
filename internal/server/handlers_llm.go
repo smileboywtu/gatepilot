@@ -245,6 +245,11 @@ func (s *Server) handleCreateLLMProfile(w http.ResponseWriter, r *http.Request) 
 	thinking := false
 	if in.ThinkingEnabled != nil {
 		thinking = *in.ThinkingEnabled
+	} else {
+		eff := strings.ToLower(strings.TrimSpace(in.ReasoningEffort))
+		if eff == agent.ReasoningEffortLow || eff == agent.ReasoningEffortMedium || eff == agent.ReasoningEffortHigh || eff == agent.ReasoningEffortMax {
+			thinking = true
+		}
 	}
 
 	proxyURL := ""
@@ -293,13 +298,16 @@ func (s *Server) handleUpdateLLMProfile(w http.ResponseWriter, r *http.Request) 
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
-	thinking := existing.ThinkingEnabled
-	if in.ThinkingEnabled != nil {
-		thinking = *in.ThinkingEnabled
-	}
 	effort := existing.ReasoningEffort
 	if strings.TrimSpace(in.ReasoningEffort) != "" {
 		effort = in.ReasoningEffort
+	}
+	thinking := existing.ThinkingEnabled
+	if in.ThinkingEnabled != nil {
+		thinking = *in.ThinkingEnabled
+	} else if strings.TrimSpace(in.ReasoningEffort) != "" {
+		eff := strings.ToLower(strings.TrimSpace(in.ReasoningEffort))
+		thinking = eff == agent.ReasoningEffortLow || eff == agent.ReasoningEffortMedium || eff == agent.ReasoningEffortHigh || eff == agent.ReasoningEffortMax
 	}
 
 	proxyURL := existing.ProxyURL

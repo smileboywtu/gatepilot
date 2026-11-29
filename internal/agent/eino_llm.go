@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/cloudwego/eino-ext/components/model/claude"
 	"github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/callbacks"
@@ -335,9 +336,20 @@ func newEinoClaudeModel(cfg LLMConfig, hc *http.Client) (model.ToolCallingChatMo
 		MaxTokens:  maxTokens,
 		HTTPClient: hc,
 	}
-	if cfg.ThinkingEnabled && maxTokens >= 2048 {
-		eff := NormalizeReasoningEffort(cfg.ReasoningEffort, true)
-		if eff != "" && eff != ReasoningEffortOff {
+	eff := NormalizeReasoningEffort(cfg.ReasoningEffort, cfg.ThinkingEnabled)
+	switch eff {
+	case ReasoningEffortDefault:
+		// Leave Thinking/ThinkingConfig nil so the thinking field is completely omitted (provider default).
+	case ReasoningEffortOff:
+		// Explicitly disable extended thinking for Anthropic.
+		disabled := anthropic.ThinkingConfigParamUnion{
+			OfDisabled: &anthropic.ThinkingConfigDisabledParam{
+				Type: "disabled",
+			},
+		}
+		ccfg.ThinkingConfig = &disabled
+	default:
+		if cfg.ThinkingEnabled && maxTokens >= 2048 {
 			budget := anthropicThinkingBudget(eff, maxTokens)
 			ccfg.Thinking = &claude.Thinking{
 				Enable:       true,
@@ -475,7 +487,7 @@ func (c *EinoChatClient) buildModelOptions(req ChatRequest) []model.Option {
 	thinkingActive := false
 	if c.cfg.Provider == ProviderAnthropic && c.cfg.ThinkingEnabled {
 		eff := NormalizeReasoningEffort(c.cfg.ReasoningEffort, true)
-		if eff != "" && eff != ReasoningEffortOff && maxTokens >= 2048 {
+		if eff != "" && eff != ReasoningEffortDefault && eff != ReasoningEffortOff && maxTokens >= 2048 {
 			thinkingActive = true
 			if req.MaxTokens > 0 && req.MaxTokens != c.cfg.MaxTokens {
 				budget := anthropicThinkingBudget(eff, maxTokens)
@@ -484,7 +496,7 @@ func (c *EinoChatClient) buildModelOptions(req ChatRequest) []model.Option {
 					BudgetTokens: budget,
 				}))
 			}
-		} else {
+		} else if eff != ReasoningEffortDefault {
 			// Disable thinking when per-request max_tokens is too small (e.g. TestConnection with 16).
 			opts = append(opts, claude.WithThinking(&claude.Thinking{Enable: false}))
 		}

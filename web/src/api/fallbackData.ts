@@ -126,7 +126,8 @@ export const REASONING_EFFORT_META: Record<
   ReasoningEffort,
   { label: string; shortLabel: string; badge: 'slate' | 'cyan' | 'emerald' | 'amber' | 'purple' }
 > = {
-  off: { label: '关闭 (off)', shortLabel: '关闭', badge: 'slate' },
+  default: { label: '默认（不发送）', shortLabel: '思考默认', badge: 'slate' },
+  off: { label: '关闭 (off)', shortLabel: '关闭思考', badge: 'slate' },
   low: { label: '低 (low)', shortLabel: '低思考', badge: 'cyan' },
   medium: { label: '中 (medium)', shortLabel: '中思考', badge: 'emerald' },
   high: { label: '高 (high)', shortLabel: '高思考', badge: 'amber' },

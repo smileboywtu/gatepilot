@@ -173,7 +173,7 @@ type LLMProfile struct {
 	MaxTokens       int        `json:"max_tokens"`
 	ContextWindow   int        `json:"context_window,omitempty"`
 	ThinkingEnabled bool       `json:"thinking_enabled"`
-	ReasoningEffort string     `json:"reasoning_effort"` // "off" | "low" | "medium" | "high" | "max"
+	ReasoningEffort string     `json:"reasoning_effort"` // "default" | "off" | "low" | "medium" | "high" | "max"
 	Enabled         bool       `json:"enabled"`
 	Priority        int        `json:"priority"`
 	Healthy         bool       `json:"healthy"`
