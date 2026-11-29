@@ -40,6 +40,7 @@ import { formatTime } from '@/lib/utils'
 import type {
   ApprovalDecision,
   ApprovalRecord,
+  BuiltinInterceptRule,
   CustodyFallback,
   CustomInterceptRule,
   InterceptConfig,
@@ -82,16 +83,54 @@ const configSuccess = ref('')
 const llmProfiles = ref<LLMProfile[]>([])
 const activeProfileId = ref('')
 
+const DEFAULT_BUILTIN_RULES: BuiltinInterceptRule[] = [
+  {
+    id: 'builtin_destructive_http',
+    name: '敏感写操作（破坏性 HTTP）',
+    category: '敏感写操作',
+    severity: 'high',
+    description: '拦截 http_probe 发起的 DELETE 破坏性 HTTP 请求，防止误删目标业务数据或状态',
+    enabled: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin_dangerous_shell',
+    name: '危险命令 / Bash 防护',
+    category: '危险命令 / Bash 防护',
+    severity: 'critical',
+    description:
+      '跨所有工具（含内置与 MCP 工具）检测高危 Shell / SQL 命令模式：rm -rf、mkfs、dd if=、shutdown、reboot、curl/wget ... | sh、chmod 777、DROP TABLE、TRUNCATE TABLE',
+    enabled: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin_sensitive_files',
+    name: '敏感凭据与本地文件',
+    category: '敏感凭据与本地文件',
+    severity: 'critical',
+    description:
+      '跨所有工具（含内置与 MCP 工具）拦截访问本地敏感凭据与系统文件路径：/etc/passwd、/etc/shadow、~/.ssh、.ssh/id_、id_rsa、id_ed25519、.env',
+    enabled: true,
+    builtin: true,
+  },
+]
+
+const CUSTODY_TIMEOUT_PRESETS = [15, 30, 60]
+const MANUAL_TIMEOUT_PRESETS = [60, 180, 300, 600]
+
 const interceptConfig = ref<InterceptConfig>({
   default_mode: 'off',
   burst_repeat_enabled: true,
   burst_repeat_threshold: 5,
   sensitive_url_enabled: true,
   sensitive_keywords: ['pay', 'order', 'delete', 'admin', 'sms', 'send-sms', 'send_sms'],
-  mcp_intercept_enabled: true,
+  mcp_intercept_enabled: false,
+  builtin_rules: DEFAULT_BUILTIN_RULES.map((r) => ({ ...r })),
   custom_rules: [],
   custody_profile_id: '',
   custody_fallback: 'escalate_manual',
+  custody_timeout_seconds: 30,
+  manual_timeout_seconds: 300,
   custody_system_prompt: DEFAULT_CUSTODY_PROMPT,
 })
 
@@ -149,6 +188,8 @@ const CUSTODY_FALLBACK_OPTIONS: Array<{
 ]
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let countdownTimer: ReturnType<typeof setInterval> | null = null
+const nowMs = ref(Date.now())
 
 const enabledProfiles = computed(() => llmProfiles.value.filter((p) => p.enabled))
 
@@ -166,6 +207,53 @@ function isCustodyDecision(rec: ApprovalRecord): boolean {
   )
 }
 
+function isTimeoutDecision(rec: ApprovalRecord): boolean {
+  return rec.status === 'timeout_rejected' || rec.decision_by === 'timeout'
+}
+
+function getRemainingSeconds(expiresAt?: string): number | null {
+  if (!expiresAt) return null
+  const expMs = new Date(expiresAt).getTime()
+  if (Number.isNaN(expMs)) return null
+  return Math.max(0, Math.ceil((expMs - nowMs.value) / 1000))
+}
+
+function formatCountdown(expiresAt?: string): string {
+  const rem = getRemainingSeconds(expiresAt)
+  if (rem === null) return ''
+  if (rem <= 0) return '即将超时自动拒绝'
+  if (rem < 60) return `剩余 ${rem}s`
+  const mins = Math.floor(rem / 60)
+  const secs = rem % 60
+  return `剩余 ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
+function builtinSeverityBadge(severity: string): 'coral' | 'amber' | 'cyan' | 'slate' {
+  switch (severity) {
+    case 'critical':
+      return 'coral'
+    case 'high':
+      return 'amber'
+    case 'medium':
+      return 'cyan'
+    default:
+      return 'slate'
+  }
+}
+
+function builtinSeverityLabel(severity: string): string {
+  switch (severity) {
+    case 'critical':
+      return '极高危'
+    case 'high':
+      return '高危'
+    case 'medium':
+      return '中危'
+    default:
+      return severity
+  }
+}
+
 // 顶部 KPI 汇总（基于全局记录）
 const kpiStats = computed(() => {
   let pending = 0
@@ -173,6 +261,7 @@ const kpiStats = computed(() => {
   let custodyApproved = 0
   let humanRejected = 0
   let custodyRejected = 0
+  let timeoutRejected = 0
 
   for (const item of approvals.value) {
     if (item.status === 'pending') pending++
@@ -180,6 +269,7 @@ const kpiStats = computed(() => {
     else if (item.status === 'auto_approved') custodyApproved++
     else if (item.status === 'rejected') humanRejected++
     else if (item.status === 'auto_rejected') custodyRejected++
+    else if (item.status === 'timeout_rejected') timeoutRejected++
   }
 
   return {
@@ -187,9 +277,10 @@ const kpiStats = computed(() => {
     pending,
     humanApproved,
     custodyApproved,
-    rejectedTotal: humanRejected + custodyRejected,
+    rejectedTotal: humanRejected + custodyRejected + timeoutRejected,
     humanRejected,
     custodyRejected,
+    timeoutRejected,
     approvedTotal: humanApproved + custodyApproved,
     custodyTotal: custodyApproved + custodyRejected,
   }
@@ -230,7 +321,11 @@ function matchesStatus(rec: ApprovalRecord): boolean {
     case 'approved':
       return rec.status === 'approved' || rec.status === 'auto_approved'
     case 'rejected':
-      return rec.status === 'rejected' || rec.status === 'auto_rejected'
+      return (
+        rec.status === 'rejected' ||
+        rec.status === 'auto_rejected' ||
+        rec.status === 'timeout_rejected'
+      )
     case 'custody':
       return isCustodyDecision(rec)
     default:
@@ -340,10 +435,17 @@ async function loadConfigData() {
       listLLMProfiles(),
     ])
     if (cfgRes.status === 'fulfilled') {
+      const builtins = cfgRes.value.builtin_rules?.length
+        ? cfgRes.value.builtin_rules.map((r) => ({ ...r }))
+        : DEFAULT_BUILTIN_RULES.map((r) => ({ ...r }))
       interceptConfig.value = {
         ...cfgRes.value,
+        mcp_intercept_enabled: false,
+        builtin_rules: builtins,
         sensitive_keywords: [...(cfgRes.value.sensitive_keywords ?? [])],
         custom_rules: (cfgRes.value.custom_rules ?? []).map((r) => ({ ...r })),
+        custody_timeout_seconds: cfgRes.value.custody_timeout_seconds ?? 30,
+        manual_timeout_seconds: cfgRes.value.manual_timeout_seconds ?? 300,
       }
     } else {
       configError.value =
@@ -365,15 +467,33 @@ async function handleSaveConfig() {
   try {
     const payload: InterceptConfig = {
       ...interceptConfig.value,
-      burst_repeat_threshold: Math.max(2, Math.min(1000, Number(interceptConfig.value.burst_repeat_threshold) || 5)),
+      mcp_intercept_enabled: false,
+      burst_repeat_threshold: Math.max(
+        2,
+        Math.min(1000, Number(interceptConfig.value.burst_repeat_threshold) || 5),
+      ),
+      custody_timeout_seconds: Math.max(
+        5,
+        Math.min(300, Number(interceptConfig.value.custody_timeout_seconds) || 30),
+      ),
+      manual_timeout_seconds: Math.max(
+        10,
+        Math.min(3600, Number(interceptConfig.value.manual_timeout_seconds) || 300),
+      ),
     }
     const saved = await updateInterceptConfig(payload)
     interceptConfig.value = {
       ...saved,
+      mcp_intercept_enabled: false,
+      builtin_rules: saved.builtin_rules?.length
+        ? saved.builtin_rules.map((r) => ({ ...r }))
+        : DEFAULT_BUILTIN_RULES.map((r) => ({ ...r })),
       sensitive_keywords: [...(saved.sensitive_keywords ?? [])],
       custom_rules: (saved.custom_rules ?? []).map((r) => ({ ...r })),
+      custody_timeout_seconds: saved.custody_timeout_seconds ?? 30,
+      manual_timeout_seconds: saved.manual_timeout_seconds ?? 300,
     }
-    configSuccess.value = '高危拦截规则与 LLM 托管配置已保存并立即生效'
+    configSuccess.value = '高危拦截规则与 LLM 托管超时配置已保存并立即生效'
   } catch (err) {
     configError.value = err instanceof Error ? err.message : '保存配置失败'
   } finally {
@@ -479,12 +599,21 @@ onMounted(() => {
   pollTimer = setInterval(() => {
     loadAll(true)
   }, 8000)
+  countdownTimer = setInterval(() => {
+    if (kpiStats.value.pending > 0) {
+      nowMs.value = Date.now()
+    }
+  }, 1000)
 })
 
 onBeforeUnmount(() => {
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
+  }
+  if (countdownTimer) {
+    clearInterval(countdownTimer)
+    countdownTimer = null
   }
 })
 
@@ -667,7 +796,7 @@ defineExpose({ refresh: loadAll })
             {{ kpiStats.rejectedTotal }}
           </div>
           <div class="mt-1 text-[11px] text-slate-500">
-            人工拒绝 {{ kpiStats.humanRejected }} · 托管拦截 {{ kpiStats.custodyRejected }}
+            人工拒绝 {{ kpiStats.humanRejected }} · 托管拦截 {{ kpiStats.custodyRejected }} · 超时拒绝 {{ kpiStats.timeoutRejected }}
           </div>
         </Card>
       </div>
@@ -764,7 +893,7 @@ defineExpose({ refresh: loadAll })
             {{ searchQuery ? '当前搜索条件下无待审批记录' : '当前全局无挂起待审批的高危工具调用' }}
           </div>
           <p class="mt-1 text-[11px] text-slate-500">
-            当任务开启「人工审批」或「Agent 托管」模式并命中高频压测、敏感路径或外部 MCP 调用时，待审卡片将自动置顶展示。
+            当任务开启「人工审批」或「Agent 托管」模式并命中内置风险规则库（破坏性写操作、危险命令、敏感凭据、高频压测、敏感路径）或自定义规则时，待审卡片将自动置顶展示。
           </p>
         </div>
 
@@ -777,6 +906,18 @@ defineExpose({ refresh: loadAll })
             <div class="flex flex-wrap items-start justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
                 <Badge variant="coral" class="animate-pulse text-[10px]">待人工审批</Badge>
+                <Badge
+                  v-if="item.expires_at"
+                  :variant="(getRemainingSeconds(item.expires_at) ?? 999) <= 30 ? 'coral' : 'amber'"
+                  :class="
+                    (getRemainingSeconds(item.expires_at) ?? 999) <= 30
+                      ? 'font-mono-code text-[10px] animate-pulse'
+                      : 'font-mono-code text-[10px]'
+                  "
+                >
+                  <Clock class="h-3 w-3" />
+                  <span>{{ formatCountdown(item.expires_at) }}</span>
+                </Badge>
                 <span
                   class="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono-code text-xs font-semibold text-amber-200"
                 >
@@ -916,10 +1057,24 @@ defineExpose({ refresh: loadAll })
                 <Badge :variant="APPROVAL_STATUS_META[item.status]?.badge ?? 'slate'" class="text-[10px]">
                   {{ APPROVAL_STATUS_META[item.status]?.label ?? item.status }}
                 </Badge>
-                <Badge :variant="isCustodyDecision(item) ? 'purple' : 'amber'" class="text-[10px]">
-                  <Bot v-if="isCustodyDecision(item)" class="h-3 w-3" />
+                <Badge
+                  :variant="
+                    isTimeoutDecision(item) ? 'coral' : isCustodyDecision(item) ? 'purple' : 'amber'
+                  "
+                  class="text-[10px]"
+                >
+                  <Clock v-if="isTimeoutDecision(item)" class="h-3 w-3" />
+                  <Bot v-else-if="isCustodyDecision(item)" class="h-3 w-3" />
                   <UserCheck v-else class="h-3 w-3" />
-                  <span>{{ isCustodyDecision(item) ? 'Agent 高危托管' : '人工审批' }}</span>
+                  <span>
+                    {{
+                      isTimeoutDecision(item)
+                        ? '超时自动拒绝'
+                        : isCustodyDecision(item)
+                          ? 'Agent 高危托管'
+                          : '人工审批'
+                    }}
+                  </span>
                 </Badge>
                 <span
                   class="rounded border border-[#334155] bg-[#0F172A] px-2 py-0.5 font-mono-code text-[11px] text-cyan-300"
@@ -947,7 +1102,7 @@ defineExpose({ refresh: loadAll })
                 </Badge>
               </div>
               <div class="flex items-center gap-2 font-mono-code text-[11px] text-slate-500">
-                <span v-if="item.decision_by && !isCustodyDecision(item)" class="text-slate-400">
+                <span v-if="item.decision_by && !isCustodyDecision(item) && !isTimeoutDecision(item)" class="text-slate-400">
                   决策人：{{ item.decision_by }}
                 </span>
                 <span>
@@ -965,16 +1120,30 @@ defineExpose({ refresh: loadAll })
               v-if="item.decision_note"
               class="rounded-lg border px-3 py-2 text-xs"
               :class="
-                isCustodyDecision(item)
-                  ? 'border-purple-500/25 bg-purple-500/[0.07] text-purple-100'
-                  : 'border-[#1E293B] bg-[#0F172A]/70 text-slate-200'
+                isTimeoutDecision(item)
+                  ? 'border-red-500/25 bg-red-500/[0.06] text-red-100'
+                  : isCustodyDecision(item)
+                    ? 'border-purple-500/25 bg-purple-500/[0.07] text-purple-100'
+                    : 'border-[#1E293B] bg-[#0F172A]/70 text-slate-200'
               "
             >
               <span
                 class="font-medium"
-                :class="isCustodyDecision(item) ? 'text-purple-300' : 'text-slate-400'"
+                :class="
+                  isTimeoutDecision(item)
+                    ? 'text-red-300'
+                    : isCustodyDecision(item)
+                      ? 'text-purple-300'
+                      : 'text-slate-400'
+                "
               >
-                {{ isCustodyDecision(item) ? 'Agent 托管研判理由：' : '人工审批备注：' }}
+                {{
+                  isTimeoutDecision(item)
+                    ? '超时自动拒绝说明：'
+                    : isCustodyDecision(item)
+                      ? 'Agent 托管研判理由：'
+                      : '人工审批备注：'
+                }}
               </span>
               <span>{{ item.decision_note }}</span>
             </div>
@@ -1061,75 +1230,102 @@ defineExpose({ refresh: loadAll })
         </div>
       </Card>
 
-      <!-- 2. 高危拦截规则 -->
+      <!-- 2. 内置风险规则库与自定义拦截规则 -->
       <Card class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
           <div class="flex items-center gap-2">
             <Sliders class="h-4 w-4 text-cyan-400" />
-            <h2 class="text-sm font-semibold text-slate-100">2. 高危拦截规则</h2>
+            <h2 class="text-sm font-semibold text-slate-100">2. 内置风险规则库</h2>
           </div>
           <span class="text-[11px] text-slate-400">
-            实时对所有开启「人工审批」或「Agent 高危托管」的任务生效（任务级 deny 约束始终强制生效）
+            内置工具与外部 MCP 工具统一走本规则库与任务 deny 红线评估（不再盲目拦截全部 MCP 调用）
           </span>
         </div>
 
-        <!-- 2a. 内置规则开关与参数 -->
-        <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          <!-- 高频并发压测 -->
-          <div class="space-y-2.5 rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3.5">
-            <div class="flex items-center justify-between gap-2">
-              <div>
-                <div class="text-xs font-semibold text-slate-100">高频并发压测拦截</div>
-                <p class="mt-0.5 text-[11px] text-slate-400">
-                  当 <code class="font-mono-code text-cyan-300">http_probe</code> 的并发/重复次数达到阈值时触发拦截
+        <!-- 2a. 可逐条开关的内置安全规则卡片 -->
+        <div class="space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-slate-200">内置安全规则（跨内置工具与 MCP 工具统一生效）</span>
+            <Badge variant="cyan" class="font-mono-code text-[10px]">
+              {{ interceptConfig.builtin_rules.filter((r) => r.enabled).length }} /
+              {{ interceptConfig.builtin_rules.length }} 项启用
+            </Badge>
+          </div>
+          <div class="grid grid-cols-1 gap-3 lg:grid-cols-3">
+            <div
+              v-for="rule in interceptConfig.builtin_rules"
+              :key="rule.id"
+              class="flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition-colors"
+              :class="
+                rule.enabled
+                  ? 'border-[#1E293B] bg-[#020617]/80'
+                  : 'border-[#1E293B]/60 bg-[#020617]/45 opacity-65'
+              "
+            >
+              <div class="space-y-1.5">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="space-y-1">
+                    <div class="text-xs font-semibold text-slate-100">{{ rule.name }}</div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <Badge :variant="builtinSeverityBadge(rule.severity)" class="text-[10px]">
+                        {{ builtinSeverityLabel(rule.severity) }}
+                      </Badge>
+                      <Badge variant="slate" class="text-[10px]">
+                        {{ rule.category }}
+                      </Badge>
+                    </div>
+                  </div>
+                  <label class="inline-flex shrink-0 items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      v-model="rule.enabled"
+                      type="checkbox"
+                      class="h-4 w-4 accent-cyan-500 cursor-pointer"
+                    />
+                    <span>{{ rule.enabled ? '已开启' : '已关闭' }}</span>
+                  </label>
+                </div>
+                <p class="text-[11px] leading-relaxed text-slate-400">
+                  {{ rule.description }}
                 </p>
               </div>
-              <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                <input
-                  v-model="interceptConfig.burst_repeat_enabled"
-                  type="checkbox"
-                  class="h-4 w-4 accent-cyan-500 cursor-pointer"
-                />
-                <span>{{ interceptConfig.burst_repeat_enabled ? '已开启' : '已关闭' }}</span>
-              </label>
-            </div>
-            <div class="flex items-center gap-2 pt-1">
-              <span class="text-[11px] text-slate-400">触发阈值：</span>
-              <span class="font-mono-code text-xs text-slate-300">repeat &gt;=</span>
-              <Input
-                :model-value="String(interceptConfig.burst_repeat_threshold)"
-                type="number"
-                class="h-8 w-20 text-center font-mono-code text-xs"
-                :disabled="!interceptConfig.burst_repeat_enabled"
-                @update:model-value="
-                  (v) => (interceptConfig.burst_repeat_threshold = Math.max(2, Number(v) || 2))
-                "
-              />
-              <span class="text-[11px] text-slate-500">（最小 2 次，默认 5 次）</span>
+              <div class="font-mono-code text-[10px] text-slate-500">
+                ID: {{ rule.id }}
+              </div>
             </div>
           </div>
+        </div>
 
-          <!-- 外部 MCP 工具调用 -->
-          <div class="space-y-2.5 rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3.5">
-            <div class="flex items-center justify-between gap-2">
-              <div>
-                <div class="text-xs font-semibold text-slate-100">外部 MCP 工具调用拦截</div>
-                <p class="mt-0.5 text-[11px] text-slate-400">
-                  当 Worker 调用任何 <code class="font-mono-code text-cyan-300">mcp_*</code> 远程扩展工具时触发审批/托管审查
-                </p>
-              </div>
-              <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                <input
-                  v-model="interceptConfig.mcp_intercept_enabled"
-                  type="checkbox"
-                  class="h-4 w-4 accent-cyan-500 cursor-pointer"
-                />
-                <span>{{ interceptConfig.mcp_intercept_enabled ? '已开启' : '已关闭' }}</span>
-              </label>
+        <!-- 2b. 高频并发压测阈值 -->
+        <div class="space-y-2.5 rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-semibold text-slate-100">高频并发压测拦截</div>
+              <p class="mt-0.5 text-[11px] text-slate-400">
+                当 <code class="font-mono-code text-cyan-300">http_probe</code> 的并发/重复次数达到阈值时触发拦截
+              </p>
             </div>
-            <p class="pt-1 text-[11px] text-slate-500">
-              推荐保持开启，防止未受控的外部 MCP 插件产生副作用或越权请求。
-            </p>
+            <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+              <input
+                v-model="interceptConfig.burst_repeat_enabled"
+                type="checkbox"
+                class="h-4 w-4 accent-cyan-500 cursor-pointer"
+              />
+              <span>{{ interceptConfig.burst_repeat_enabled ? '已开启' : '已关闭' }}</span>
+            </label>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <span class="text-[11px] text-slate-400">触发阈值：</span>
+            <span class="font-mono-code text-xs text-slate-300">repeat &gt;=</span>
+            <Input
+              :model-value="String(interceptConfig.burst_repeat_threshold)"
+              type="number"
+              class="h-8 w-20 text-center font-mono-code text-xs"
+              :disabled="!interceptConfig.burst_repeat_enabled"
+              @update:model-value="
+                (v) => (interceptConfig.burst_repeat_threshold = Math.max(2, Number(v) || 2))
+              "
+            />
+            <span class="text-[11px] text-slate-500">（最小 2 次，默认 5 次）</span>
           </div>
         </div>
 
@@ -1341,15 +1537,15 @@ defineExpose({ refresh: loadAll })
         </div>
       </Card>
 
-      <!-- 3. LLM 高危托管审批配置 -->
+      <!-- 3. LLM 托管审批与超时配置 -->
       <Card class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
           <div class="flex items-center gap-2">
             <Bot class="h-4 w-4 text-purple-400" />
-            <h2 class="text-sm font-semibold text-slate-100">3. LLM 高危托管审批配置</h2>
+            <h2 class="text-sm font-semibold text-slate-100">3. LLM 托管审批与超时配置</h2>
           </div>
           <span class="text-[11px] text-slate-400">
-            当任务处于「Agent 高危托管」模式时，使用以下模型、兜底策略与审查系统提示词自动研判
+            双层 Fail-Closed 超时兜底：LLM 托管超时自动转人工，人工审批超时自动拒绝并立即释放 Worker
           </span>
         </div>
 
@@ -1371,9 +1567,9 @@ defineExpose({ refresh: loadAll })
             </p>
           </div>
 
-          <!-- 不确定 / 调用失败兜底策略 -->
+          <!-- 超时 / 不确定兜底策略 -->
           <div class="space-y-2 rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3.5">
-            <label class="block text-xs font-semibold text-slate-100">不确定 / 调用失败兜底策略</label>
+            <label class="block text-xs font-semibold text-slate-100">超时 / 不确定兜底策略</label>
             <div class="space-y-2">
               <button
                 v-for="opt in CUSTODY_FALLBACK_OPTIONS"
@@ -1406,6 +1602,92 @@ defineExpose({ refresh: loadAll })
                 <p class="mt-0.5 text-[11px] leading-relaxed text-slate-400">{{ opt.desc }}</p>
               </button>
             </div>
+          </div>
+
+          <!-- LLM 托管审批超时（秒） -->
+          <div class="space-y-2.5 rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3.5">
+            <div class="flex items-center justify-between gap-2">
+              <label class="block text-xs font-semibold text-slate-100">LLM 托管审批超时（秒）</label>
+              <Badge variant="purple" class="font-mono-code text-[10px]">
+                当前 {{ interceptConfig.custody_timeout_seconds }}s
+              </Badge>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <Input
+                :model-value="String(interceptConfig.custody_timeout_seconds)"
+                type="number"
+                class="h-8 w-24 text-center font-mono-code text-xs"
+                @update:model-value="
+                  (v) =>
+                    (interceptConfig.custody_timeout_seconds = Math.max(
+                      5,
+                      Math.min(300, Number(v) || 30),
+                    ))
+                "
+              />
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-for="sec in CUSTODY_TIMEOUT_PRESETS"
+                  :key="sec"
+                  type="button"
+                  class="rounded-md border px-2 py-1 font-mono-code text-[11px] transition-colors cursor-pointer"
+                  :class="
+                    interceptConfig.custody_timeout_seconds === sec
+                      ? 'border-purple-500/65 bg-purple-500/15 text-purple-200'
+                      : 'border-[#1E293B] bg-[#0F172A] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                  "
+                  @click="interceptConfig.custody_timeout_seconds = sec"
+                >
+                  {{ sec }}s
+                </button>
+              </div>
+            </div>
+            <p class="text-[11px] leading-relaxed text-slate-400">
+              默认 30 秒（范围 5–300 秒）。若托管 LLM 在此时间内未返回明确裁决，将立即按上方兜底策略自动转人工审批或直接拒绝。
+            </p>
+          </div>
+
+          <!-- 人工审批超时（秒） -->
+          <div class="space-y-2.5 rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3.5">
+            <div class="flex items-center justify-between gap-2">
+              <label class="block text-xs font-semibold text-slate-100">人工审批超时（秒）</label>
+              <Badge variant="amber" class="font-mono-code text-[10px]">
+                当前 {{ interceptConfig.manual_timeout_seconds }}s
+              </Badge>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <Input
+                :model-value="String(interceptConfig.manual_timeout_seconds)"
+                type="number"
+                class="h-8 w-24 text-center font-mono-code text-xs"
+                @update:model-value="
+                  (v) =>
+                    (interceptConfig.manual_timeout_seconds = Math.max(
+                      10,
+                      Math.min(3600, Number(v) || 300),
+                    ))
+                "
+              />
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-for="sec in MANUAL_TIMEOUT_PRESETS"
+                  :key="sec"
+                  type="button"
+                  class="rounded-md border px-2 py-1 font-mono-code text-[11px] transition-colors cursor-pointer"
+                  :class="
+                    interceptConfig.manual_timeout_seconds === sec
+                      ? 'border-amber-500/65 bg-amber-500/15 text-amber-200'
+                      : 'border-[#1E293B] bg-[#0F172A] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                  "
+                  @click="interceptConfig.manual_timeout_seconds = sec"
+                >
+                  {{ sec }}s
+                </button>
+              </div>
+            </div>
+            <p class="text-[11px] leading-relaxed text-slate-400">
+              默认 300 秒（范围 10–3600 秒）。超时无人处理将按安全默认自动拒绝并立即释放挂起的 Worker，防止任务永久卡死。
+            </p>
           </div>
         </div>
 

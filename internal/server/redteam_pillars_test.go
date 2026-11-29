@@ -256,6 +256,9 @@ func TestInterceptConfigRESTEndpoints(t *testing.T) {
 	if defCfg.DefaultMode != engine.InterceptModeOff || defCfg.BurstRepeatThreshold != 5 || defCfg.CustodyFallback != engine.CustodyFallbackEscalateManual {
 		t.Fatalf("unexpected default InterceptConfig: %+v", defCfg)
 	}
+	if defCfg.MCPInterceptEnabled || defCfg.CustodyTimeoutSeconds != engine.DefaultCustodyTimeoutSeconds || defCfg.ManualTimeoutSeconds != engine.DefaultManualTimeoutSeconds || len(defCfg.BuiltinRules) != 3 {
+		t.Fatalf("unexpected default built-in rules / timeouts: %+v", defCfg)
+	}
 
 	// 2. PUT /api/v1/intercept/config updates & normalizes config.
 	putBody := `{
@@ -264,7 +267,11 @@ func TestInterceptConfigRESTEndpoints(t *testing.T) {
 		"burst_repeat_threshold": 3,
 		"sensitive_url_enabled": true,
 		"sensitive_keywords": ["pay", "withdraw"],
-		"mcp_intercept_enabled": true,
+		"builtin_rules": [
+			{"id": "builtin_destructive_http", "enabled": false},
+			{"id": "builtin_dangerous_shell", "enabled": true},
+			{"id": "builtin_sensitive_files", "enabled": true}
+		],
 		"custom_rules": [
 			{
 				"name": "提现接口拦截",
@@ -276,6 +283,8 @@ func TestInterceptConfigRESTEndpoints(t *testing.T) {
 		],
 		"custody_profile_id": "llm_1",
 		"custody_fallback": "auto_reject",
+		"custody_timeout_seconds": 45,
+		"manual_timeout_seconds": 180,
 		"custody_system_prompt": ""
 	}`
 	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/intercept/config", strings.NewReader(putBody))
@@ -291,6 +300,12 @@ func TestInterceptConfigRESTEndpoints(t *testing.T) {
 	putResp.Body.Close()
 	if updatedCfg.DefaultMode != engine.InterceptModeManual || updatedCfg.BurstRepeatThreshold != 3 || updatedCfg.CustodyFallback != engine.CustodyFallbackAutoReject {
 		t.Fatalf("unexpected updated InterceptConfig: %+v", updatedCfg)
+	}
+	if updatedCfg.CustodyTimeoutSeconds != 45 || updatedCfg.ManualTimeoutSeconds != 180 {
+		t.Fatalf("expected updated timeouts 45/180, got %d/%d", updatedCfg.CustodyTimeoutSeconds, updatedCfg.ManualTimeoutSeconds)
+	}
+	if len(updatedCfg.BuiltinRules) != 3 || updatedCfg.BuiltinRules[0].Enabled {
+		t.Fatalf("expected builtin_destructive_http disabled after PUT, got %+v", updatedCfg.BuiltinRules)
 	}
 	if updatedCfg.CustodySystemPrompt != engine.DefaultCustodySystemPrompt {
 		t.Fatalf("expected empty prompt to restore default, got %q", updatedCfg.CustodySystemPrompt)

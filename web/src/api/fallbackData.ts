@@ -212,6 +212,7 @@ export const APPROVAL_STATUS_META: Record<
   rejected: { label: '人工拒绝', badge: 'amber' },
   auto_approved: { label: '托管放行', badge: 'purple' },
   auto_rejected: { label: '托管拦截', badge: 'coral' },
+  timeout_rejected: { label: '超时自动拒绝', badge: 'coral' },
 }
 
 export const SEVERITY_META: Record<

@@ -45,8 +45,61 @@ const (
 	CustodyFallbackEscalateManual = "escalate_manual"
 	CustodyFallbackAutoReject     = "auto_reject"
 
+	BuiltinRuleDestructiveHTTP = "builtin_destructive_http"
+	BuiltinRuleDangerousShell  = "builtin_dangerous_shell"
+	BuiltinRuleSensitiveFiles  = "builtin_sensitive_files"
+
+	DefaultCustodyTimeoutSeconds = 30
+	DefaultManualTimeoutSeconds  = 300
+
+	ApprovalStatusTimeoutRejected = "timeout_rejected"
+
 	DefaultCustodySystemPrompt = "你是 GatePilot 高危操作自动托管审查官（Custody Reviewer）。你的职责是审查触发高危规则的 Worker 工具调用：在满足授权范围与非破坏性原则的前提下可放行；若违反任何 deny 约束、可能触发真实资金/短信轰炸/破坏性删除，或信息不足无法确认安全，必须拒绝或交由人工审查。严格仅返回 JSON：{\"decision\":\"approve\"或\"reject\"或\"uncertain\",\"reason\":\"简短中文审计理由\"}。"
 )
+
+// BuiltinInterceptRule defines a toggleable built-in high-risk security rule.
+type BuiltinInterceptRule struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Category    string `json:"category"`
+	Severity    string `json:"severity"` // "critical" | "high" | "medium"
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+	Builtin     bool   `json:"builtin"`
+}
+
+// DefaultBuiltinInterceptRules returns the default structured built-in risk rule library.
+func DefaultBuiltinInterceptRules() []BuiltinInterceptRule {
+	return []BuiltinInterceptRule{
+		{
+			ID:          BuiltinRuleDestructiveHTTP,
+			Name:        "敏感写操作（破坏性 HTTP）",
+			Category:    "敏感写操作",
+			Severity:    "high",
+			Description: "拦截 http_probe 发起的 DELETE 破坏性 HTTP 请求，防止误删目标业务数据或状态",
+			Enabled:     true,
+			Builtin:     true,
+		},
+		{
+			ID:          BuiltinRuleDangerousShell,
+			Name:        "危险命令 / Bash 防护",
+			Category:    "危险命令 / Bash 防护",
+			Severity:    "critical",
+			Description: "跨所有工具（含内置与 MCP 工具）检测高危 Shell / SQL 命令模式：rm -rf、mkfs、dd if=、shutdown、reboot、curl/wget ... | sh、chmod 777、DROP TABLE、TRUNCATE TABLE",
+			Enabled:     true,
+			Builtin:     true,
+		},
+		{
+			ID:          BuiltinRuleSensitiveFiles,
+			Name:        "敏感凭据与本地文件",
+			Category:    "敏感凭据与本地文件",
+			Severity:    "critical",
+			Description: "跨所有工具（含内置与 MCP 工具）拦截访问本地敏感凭据与系统文件路径：/etc/passwd、/etc/shadow、~/.ssh、.ssh/id_、id_rsa、id_ed25519、.env",
+			Enabled:     true,
+			Builtin:     true,
+		},
+	}
+}
 
 // CustomInterceptRule defines a user-configured high-risk tool interception rule.
 type CustomInterceptRule struct {
@@ -60,31 +113,37 @@ type CustomInterceptRule struct {
 
 // InterceptConfig controls global high-risk interception rules and LLM Custody reviewer behavior.
 type InterceptConfig struct {
-	DefaultMode          InterceptMode         `json:"default_mode"`
-	BurstRepeatEnabled   bool                  `json:"burst_repeat_enabled"`
-	BurstRepeatThreshold int                   `json:"burst_repeat_threshold"`
-	SensitiveURLEnabled  bool                  `json:"sensitive_url_enabled"`
-	SensitiveKeywords    []string              `json:"sensitive_keywords"`
-	MCPInterceptEnabled  bool                  `json:"mcp_intercept_enabled"`
-	CustomRules          []CustomInterceptRule `json:"custom_rules"`
-	CustodyProfileID     string                `json:"custody_profile_id"`
-	CustodyFallback      string                `json:"custody_fallback"`
-	CustodySystemPrompt  string                `json:"custody_system_prompt"`
+	DefaultMode           InterceptMode          `json:"default_mode"`
+	BurstRepeatEnabled    bool                   `json:"burst_repeat_enabled"`
+	BurstRepeatThreshold  int                    `json:"burst_repeat_threshold"`
+	SensitiveURLEnabled   bool                   `json:"sensitive_url_enabled"`
+	SensitiveKeywords     []string               `json:"sensitive_keywords"`
+	MCPInterceptEnabled   bool                   `json:"mcp_intercept_enabled"`
+	BuiltinRules          []BuiltinInterceptRule `json:"builtin_rules"`
+	CustomRules           []CustomInterceptRule  `json:"custom_rules"`
+	CustodyProfileID      string                 `json:"custody_profile_id"`
+	CustodyFallback       string                 `json:"custody_fallback"`
+	CustodyTimeoutSeconds int                    `json:"custody_timeout_seconds"`
+	ManualTimeoutSeconds  int                    `json:"manual_timeout_seconds"`
+	CustodySystemPrompt   string                 `json:"custody_system_prompt"`
 }
 
 // DefaultInterceptConfig returns the default high-risk interception and LLM custody configuration.
 func DefaultInterceptConfig() InterceptConfig {
 	return InterceptConfig{
-		DefaultMode:          InterceptModeOff,
-		BurstRepeatEnabled:   true,
-		BurstRepeatThreshold: 5,
-		SensitiveURLEnabled:  true,
-		SensitiveKeywords:    slices.Clone(builtinSensitiveKeywords),
-		MCPInterceptEnabled:  true,
-		CustomRules:          []CustomInterceptRule{},
-		CustodyProfileID:     "",
-		CustodyFallback:      CustodyFallbackEscalateManual,
-		CustodySystemPrompt:  DefaultCustodySystemPrompt,
+		DefaultMode:           InterceptModeOff,
+		BurstRepeatEnabled:    true,
+		BurstRepeatThreshold:  5,
+		SensitiveURLEnabled:   true,
+		SensitiveKeywords:     slices.Clone(builtinSensitiveKeywords),
+		MCPInterceptEnabled:   false,
+		BuiltinRules:          DefaultBuiltinInterceptRules(),
+		CustomRules:           []CustomInterceptRule{},
+		CustodyProfileID:      "",
+		CustodyFallback:       CustodyFallbackEscalateManual,
+		CustodyTimeoutSeconds: DefaultCustodyTimeoutSeconds,
+		ManualTimeoutSeconds:  DefaultManualTimeoutSeconds,
+		CustodySystemPrompt:   DefaultCustodySystemPrompt,
 	}
 }
 
@@ -109,6 +168,25 @@ func (c InterceptConfig) Normalize() InterceptConfig {
 		keywords = append(keywords, norm)
 	}
 	out.SensitiveKeywords = keywords
+
+	// Normalize built-in rules, preserving operator toggle states for known IDs.
+	builtinEnabled := make(map[string]bool, len(c.BuiltinRules))
+	for _, r := range c.BuiltinRules {
+		id := strings.TrimSpace(r.ID)
+		if id != "" {
+			builtinEnabled[id] = r.Enabled
+		}
+	}
+	defaults := DefaultBuiltinInterceptRules()
+	builtins := make([]BuiltinInterceptRule, 0, len(defaults))
+	for _, def := range defaults {
+		if enabled, ok := builtinEnabled[def.ID]; ok {
+			def.Enabled = enabled
+		}
+		def.Builtin = true
+		builtins = append(builtins, def)
+	}
+	out.BuiltinRules = builtins
 
 	rules := make([]CustomInterceptRule, 0, len(c.CustomRules))
 	for _, rule := range c.CustomRules {
@@ -144,6 +222,22 @@ func (c InterceptConfig) Normalize() InterceptConfig {
 		out.CustodyFallback = CustodyFallbackEscalateManual
 	}
 
+	if out.CustodyTimeoutSeconds <= 0 {
+		out.CustodyTimeoutSeconds = DefaultCustodyTimeoutSeconds
+	} else if out.CustodyTimeoutSeconds < 5 {
+		out.CustodyTimeoutSeconds = 5
+	} else if out.CustodyTimeoutSeconds > 300 {
+		out.CustodyTimeoutSeconds = 300
+	}
+
+	if out.ManualTimeoutSeconds <= 0 {
+		out.ManualTimeoutSeconds = DefaultManualTimeoutSeconds
+	} else if out.ManualTimeoutSeconds < 10 {
+		out.ManualTimeoutSeconds = 10
+	} else if out.ManualTimeoutSeconds > 3600 {
+		out.ManualTimeoutSeconds = 3600
+	}
+
 	out.CustodySystemPrompt = strings.TrimSpace(c.CustodySystemPrompt)
 	if out.CustodySystemPrompt == "" {
 		out.CustodySystemPrompt = DefaultCustodySystemPrompt
@@ -157,11 +251,27 @@ func (c InterceptConfig) clone() InterceptConfig {
 	if out.SensitiveKeywords == nil {
 		out.SensitiveKeywords = []string{}
 	}
+	out.BuiltinRules = slices.Clone(c.BuiltinRules)
+	if out.BuiltinRules == nil {
+		out.BuiltinRules = DefaultBuiltinInterceptRules()
+	}
 	out.CustomRules = slices.Clone(c.CustomRules)
 	if out.CustomRules == nil {
 		out.CustomRules = []CustomInterceptRule{}
 	}
 	return out
+}
+
+func (c InterceptConfig) isBuiltinRuleEnabled(id string) bool {
+	if len(c.BuiltinRules) == 0 {
+		return true
+	}
+	for _, r := range c.BuiltinRules {
+		if r.ID == id {
+			return r.Enabled
+		}
+	}
+	return true
 }
 
 // GetInterceptConfig returns a thread-safe copy of the live InterceptConfig.
@@ -180,6 +290,11 @@ func (m *Manager) SetInterceptConfig(cfg InterceptConfig) InterceptConfig {
 	return norm.clone()
 }
 
+type patternCheck struct {
+	label string
+	re    *regexp.Regexp
+}
+
 var (
 	builtinSensitiveKeywords = []string{
 		"pay",
@@ -192,7 +307,42 @@ var (
 	}
 	rePathToken = regexp.MustCompile(`/[a-zA-Z0-9._/-]+`)
 	reWordToken = regexp.MustCompile(`[a-zA-Z0-9_-]{3,}`)
+
+	dangerousShellPatterns = []patternCheck{
+		{label: "rm -rf", re: regexp.MustCompile(`(?i)\brm\s+-[a-z]*r[a-z]*f\b|\brm\s+-[a-z]*f[a-z]*r\b`)},
+		{label: "mkfs", re: regexp.MustCompile(`(?i)\bmkfs(\.[a-z0-9_]+)?\b`)},
+		{label: "dd if=", re: regexp.MustCompile(`(?i)\bdd\s+if=`)},
+		{label: "shutdown", re: regexp.MustCompile(`(?i)\bshutdown\b`)},
+		{label: "reboot", re: regexp.MustCompile(`(?i)\breboot\b`)},
+		{label: "curl ... | sh", re: regexp.MustCompile(`(?i)\bcurl\b[^|;\n]*\|\s*(ba)?sh\b`)},
+		{label: "wget ... | sh", re: regexp.MustCompile(`(?i)\bwget\b[^|;\n]*\|\s*(ba)?sh\b`)},
+		{label: "chmod 777", re: regexp.MustCompile(`(?i)\bchmod\s+(-[a-z]+\s+)*0?777\b`)},
+		{label: "DROP TABLE", re: regexp.MustCompile(`(?i)\bdrop\s+table\b`)},
+		{label: "TRUNCATE TABLE", re: regexp.MustCompile(`(?i)\btruncate\s+table\b`)},
+	}
+
+	sensitiveFilePatterns = []patternCheck{
+		{label: "/etc/passwd", re: regexp.MustCompile(`(?i)/etc/passwd\b`)},
+		{label: "/etc/shadow", re: regexp.MustCompile(`(?i)/etc/shadow\b`)},
+		{label: "~/.ssh", re: regexp.MustCompile(`(?i)~/\.ssh\b`)},
+		{label: ".ssh/id_", re: regexp.MustCompile(`(?i)\.ssh/id_`)},
+		{label: "id_rsa", re: regexp.MustCompile(`(?i)\bid_rsa\b`)},
+		{label: "id_ed25519", re: regexp.MustCompile(`(?i)\bid_ed25519\b`)},
+		{label: ".env", re: regexp.MustCompile(`(?i)(^|[\s"'/\\=:,\[({])\.env($|[\s"'/\\.,;:\])}]|\.[a-z0-9_-]+)`)},
+	}
 )
+
+func matchPatternList(patterns []patternCheck, text string) (string, bool) {
+	if strings.TrimSpace(text) == "" {
+		return "", false
+	}
+	for _, p := range patterns {
+		if p.re.MatchString(text) {
+			return p.label, true
+		}
+	}
+	return "", false
+}
 
 // EvaluateHighRisk inspects a Worker tool call against default high-risk rules and task deny constraints.
 // Returns (true, ruleKey, riskReason) when the call must be gated by manual approval or Agent Custody.
@@ -215,8 +365,9 @@ func EvaluateHighRiskWithConfig(toolName, rawArgs string, constraints []agent.Co
 	lowerURL := strings.ToLower(targetURL)
 	lowerArgs := strings.ToLower(rawArgs)
 
-	// 1. Check task-level `deny` constraints first so constraint violations are always clearly attributed.
-	if tool == "http_probe" || tool == "fetch_page_and_js" || strings.HasPrefix(tool, "mcp_") {
+	// 1. Check task-level `deny` constraints first so constraint violations are always clearly attributed
+	// across all action tools (built-in and MCP).
+	if tool != "record_finding" && tool != "submit_finding" {
 		for _, c := range constraints {
 			if !strings.EqualFold(strings.TrimSpace(c.Type), "deny") {
 				continue
@@ -230,7 +381,32 @@ func EvaluateHighRiskWithConfig(toolName, rawArgs string, constraints []agent.Co
 		}
 	}
 
-	// 2. User-configured custom intercept rules.
+	// 2. Built-in Risk Rule Library (evaluated uniformly across built-in and MCP tools).
+	// 2a. Destructive HTTP method (DELETE on http_probe).
+	if cfg.isBuiltinRuleEnabled(BuiltinRuleDestructiveHTTP) &&
+		tool == "http_probe" &&
+		strings.EqualFold(strings.TrimSpace(parsed.Method), "DELETE") {
+		if targetURL != "" {
+			return true, "builtin:" + BuiltinRuleDestructiveHTTP, fmt.Sprintf("命中内置规则「敏感写操作」：拦截 DELETE 破坏性 HTTP 请求（%s）", targetURL)
+		}
+		return true, "builtin:" + BuiltinRuleDestructiveHTTP, "命中内置规则「敏感写操作」：拦截 DELETE 破坏性 HTTP 请求"
+	}
+
+	// 2b. Dangerous shell / SQL / destructive commands in ANY tool arguments (including MCP tools).
+	if cfg.isBuiltinRuleEnabled(BuiltinRuleDangerousShell) {
+		if matched, ok := matchPatternList(dangerousShellPatterns, rawArgs); ok {
+			return true, "builtin:" + BuiltinRuleDangerousShell, fmt.Sprintf("命中内置规则「危险命令 / Bash 防护」：检测到高危命令模式 %q（工具：%s）", matched, toolName)
+		}
+	}
+
+	// 2c. Sensitive local credential / secret file paths in ANY tool arguments (including MCP tools).
+	if cfg.isBuiltinRuleEnabled(BuiltinRuleSensitiveFiles) {
+		if matched, ok := matchPatternList(sensitiveFilePatterns, rawArgs); ok {
+			return true, "builtin:" + BuiltinRuleSensitiveFiles, fmt.Sprintf("命中内置规则「敏感凭据与本地文件」：检测到敏感文件路径 %q（工具：%s）", matched, toolName)
+		}
+	}
+
+	// 3. User-configured custom intercept rules (uniformly across built-in and MCP tools).
 	for _, rule := range cfg.CustomRules {
 		if !rule.Enabled {
 			continue
@@ -252,12 +428,12 @@ func EvaluateHighRiskWithConfig(toolName, rawArgs string, constraints []agent.Co
 		return true, ruleKey, reason
 	}
 
-	// 3. Remote MCP tool call.
+	// 4. Legacy opt-in blanket MCP interception (disabled by default; MCP tools are evaluated uniformly above).
 	if cfg.MCPInterceptEnabled && strings.HasPrefix(tool, "mcp_") {
 		return true, "mcp:" + tool, fmt.Sprintf("外部 MCP 工具调用：%s", toolName)
 	}
 
-	// 4. High-frequency http_probe (repeat >= threshold).
+	// 5. High-frequency http_probe (repeat >= threshold).
 	threshold := cfg.BurstRepeatThreshold
 	if threshold < 2 {
 		threshold = 2
@@ -266,8 +442,8 @@ func EvaluateHighRiskWithConfig(toolName, rawArgs string, constraints []agent.Co
 		return true, "http_probe:high_repeat", fmt.Sprintf("高频并发压测请求（repeat=%d，阈值=%d，目标=%s）", parsed.Repeat, threshold, targetURL)
 	}
 
-	// 5. Sensitive URL keywords on http_probe / fetch_page_and_js.
-	if cfg.SensitiveURLEnabled && (tool == "http_probe" || tool == "fetch_page_and_js") && lowerURL != "" {
+	// 6. Sensitive URL keywords on http_probe / fetch_page_and_js / MCP tools carrying a URL.
+	if cfg.SensitiveURLEnabled && (tool == "http_probe" || tool == "fetch_page_and_js" || strings.HasPrefix(tool, "mcp_")) && lowerURL != "" {
 		for _, kw := range cfg.SensitiveKeywords {
 			normKW := strings.ToLower(strings.TrimSpace(kw))
 			if normKW == "" {
@@ -488,6 +664,51 @@ func (m *Manager) DecideApproval(approvalID, decision, note string) (ApprovalRec
 	return rec, nil
 }
 
+func (r *TaskRunner) setInterceptTimeoutsForTest(custody, manual time.Duration) {
+	r.approvalMu.Lock()
+	r.custodyTimeoutOverride = custody
+	r.manualTimeoutOverride = manual
+	r.approvalMu.Unlock()
+}
+
+func (r *TaskRunner) effectiveCustodyTimeout(cfg InterceptConfig) time.Duration {
+	r.approvalMu.RLock()
+	override := r.custodyTimeoutOverride
+	r.approvalMu.RUnlock()
+	if override > 0 {
+		return override
+	}
+	sec := cfg.CustodyTimeoutSeconds
+	if sec <= 0 {
+		sec = DefaultCustodyTimeoutSeconds
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (r *TaskRunner) effectiveManualTimeout(cfg InterceptConfig) time.Duration {
+	r.approvalMu.RLock()
+	override := r.manualTimeoutOverride
+	r.approvalMu.RUnlock()
+	if override > 0 {
+		return override
+	}
+	sec := cfg.ManualTimeoutSeconds
+	if sec <= 0 {
+		sec = DefaultManualTimeoutSeconds
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func formatTimeoutDuration(d time.Duration) string {
+	if d >= time.Second && d%time.Second == 0 {
+		return fmt.Sprintf("%ds", int(d/time.Second))
+	}
+	if d >= time.Second {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return fmt.Sprintf("%dms", d.Milliseconds())
+}
+
 // interceptToolCall is the ToolBox PreExecuteHook enforcing Manual Approval and Agent Custody.
 func (r *TaskRunner) interceptToolCall(ctx context.Context, intentID, toolName, rawArgs string) error {
 	r.mu.RLock()
@@ -515,7 +736,7 @@ func (r *TaskRunner) interceptToolCall(ctx context.Context, intentID, toolName, 
 	workerName := workerIDFromContext(ctx)
 	now := time.Now().UTC()
 
-	// Manual mode: check approve_similar cache first, otherwise block until operator decides.
+	// Manual mode: check approve_similar cache first, otherwise block until operator decides or manual timeout expires.
 	if mode == InterceptModeManual {
 		if r.isRuleApprovedSimilar(ruleKey) {
 			rec := ApprovalRecord{
@@ -551,10 +772,10 @@ func (r *TaskRunner) interceptToolCall(ctx context.Context, intentID, toolName, 
 			Status:     "pending",
 			CreatedAt:  now,
 		}
-		return r.waitForManualApproval(ctx, rec)
+		return r.waitForManualApproval(ctx, rec, cfg)
 	}
 
-	// Custody mode (Agent 高危托管): autonomous reviewer with configurable fallback.
+	// Custody mode (Agent 高危托管): autonomous reviewer with configurable timeout & fallback cascade.
 	rec := ApprovalRecord{
 		ID:         newID("apr"),
 		TaskID:     taskID,
@@ -581,10 +802,20 @@ func (r *TaskRunner) interceptToolCall(ctx context.Context, intentID, toolName, 
 		return fmt.Errorf("高危托管已拒绝该操作：%s", rec.DecisionNote)
 	}
 
-	approved, uncertainOrFailed, reason := r.reviewHighRiskWithCustodyAgent(ctx, rec, targetURL, allowedHosts, constraints, cfg)
+	custodyTimeout := r.effectiveCustodyTimeout(cfg)
+	approved, uncertainOrFailed, timedOut, reason := r.reviewHighRiskWithCustodyAgent(ctx, rec, targetURL, allowedHosts, constraints, cfg, custodyTimeout)
+	if ctx.Err() != nil {
+		return fmt.Errorf("高危托管审批已取消：%w", ctx.Err())
+	}
 	if uncertainOrFailed && cfg.CustodyFallback == CustodyFallbackEscalateManual {
-		rec.RiskReason = fmt.Sprintf("%s（托管审查未能确认，已转人工审批：%s）", riskReason, reason)
-		return r.waitForManualApproval(ctx, rec)
+		if timedOut {
+			escalateNote := fmt.Sprintf("LLM 托管审批超时（%s），已自动转人工审批", formatTimeoutDuration(custodyTimeout))
+			rec.RiskReason = fmt.Sprintf("%s（%s）", riskReason, escalateNote)
+			rec.DecisionNote = escalateNote
+		} else {
+			rec.RiskReason = fmt.Sprintf("%s（托管审查未能确认，已转人工审批：%s）", riskReason, reason)
+		}
+		return r.waitForManualApproval(ctx, rec, cfg)
 	}
 
 	fin := time.Now().UTC()
@@ -604,7 +835,11 @@ func (r *TaskRunner) interceptToolCall(ctx context.Context, intentID, toolName, 
 	return fmt.Errorf("高危托管已拒绝该操作（%s）：%s", riskReason, reason)
 }
 
-func (r *TaskRunner) waitForManualApproval(ctx context.Context, rec ApprovalRecord) error {
+func (r *TaskRunner) waitForManualApproval(ctx context.Context, rec ApprovalRecord, cfg InterceptConfig) error {
+	manualTimeout := r.effectiveManualTimeout(cfg)
+	expiresAt := time.Now().UTC().Add(manualTimeout)
+	rec.ExpiresAt = &expiresAt
+
 	waitCh := r.registerPendingApproval(rec)
 
 	r.manager.publish(ActivityEvent{
@@ -620,10 +855,14 @@ func (r *TaskRunner) waitForManualApproval(ctx context.Context, rec ApprovalReco
 			"risk_reason": rec.RiskReason,
 			"rule_key":    rec.RuleKey,
 			"mode":        rec.Mode,
+			"expires_at":  expiresAt,
 		},
 		Timestamp: rec.CreatedAt,
 	})
-	r.emitBroadcast("warn", "approval", fmt.Sprintf("高危操作拦截待审批：%s", rec.ToolName), fmt.Sprintf("[%s] %s（审批 ID: %s）", rec.Worker, rec.RiskReason, rec.ID), rec.Worker)
+	r.emitBroadcast("warn", "approval", fmt.Sprintf("高危操作拦截待审批：%s", rec.ToolName), fmt.Sprintf("[%s] %s（审批 ID: %s，超时 %s）", rec.Worker, rec.RiskReason, rec.ID, formatTimeoutDuration(manualTimeout)), rec.Worker)
+
+	timer := time.NewTimer(manualTimeout)
+	defer timer.Stop()
 
 	select {
 	case dec := <-waitCh:
@@ -631,6 +870,21 @@ func (r *TaskRunner) waitForManualApproval(ctx context.Context, rec ApprovalReco
 			return fmt.Errorf("高危操作已被操作员拒绝（%s）：%s", rec.RiskReason, dec.Note)
 		}
 		return nil
+	case <-timer.C:
+		timedOutRec, applied := r.timeoutPendingApproval(rec.ID, manualTimeout)
+		if !applied {
+			// Operator decided concurrently right as the timer fired; honor operator's decision.
+			select {
+			case dec := <-waitCh:
+				if dec.Decision == "reject" {
+					return fmt.Errorf("高危操作已被操作员拒绝（%s）：%s", rec.RiskReason, dec.Note)
+				}
+				return nil
+			default:
+				return fmt.Errorf("高危操作审批已结束（%s）", rec.RiskReason)
+			}
+		}
+		return fmt.Errorf("高危操作人工审批超时自动拒绝（%s）：%s", rec.RiskReason, timedOutRec.DecisionNote)
 	case <-ctx.Done():
 		r.cancelPendingApproval(rec.ID, "任务已取消或超时，审批自动中止")
 		return fmt.Errorf("高危操作审批已取消：%w", ctx.Err())
@@ -669,9 +923,10 @@ func (r *TaskRunner) reviewHighRiskWithCustodyAgent(
 	allowedHosts []string,
 	constraints []agent.Constraint,
 	cfg InterceptConfig,
-) (approved bool, uncertainOrFailed bool, reason string) {
+	custodyTimeout time.Duration,
+) (approved bool, uncertainOrFailed bool, timedOut bool, reason string) {
 	if r.llmClient == nil && (r.manager == nil || !r.manager.llmPool.HasConfiguredProfile()) {
-		return false, true, "托管审查模型未配置"
+		return false, true, false, "托管审查模型未配置"
 	}
 
 	var prompt strings.Builder
@@ -689,7 +944,10 @@ func (r *TaskRunner) reviewHighRiskWithCustodyAgent(
 		systemPrompt = DefaultCustodySystemPrompt
 	}
 
-	reviewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	if custodyTimeout <= 0 {
+		custodyTimeout = DefaultCustodyTimeoutSeconds * time.Second
+	}
+	reviewCtx, cancel := context.WithTimeout(ctx, custodyTimeout)
 	defer cancel()
 
 	resp, err := r.chatForCustody(reviewCtx, cfg.CustodyProfileID, agent.ChatRequest{
@@ -699,21 +957,24 @@ func (r *TaskRunner) reviewHighRiskWithCustodyAgent(
 		MaxTokens:    256,
 	})
 	if err != nil {
-		return false, true, fmt.Sprintf("托管审查调用模型失败（%v）", err)
+		if ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(reviewCtx.Err(), context.DeadlineExceeded)) {
+			return false, true, true, fmt.Sprintf("LLM 托管审批超时（%s）", formatTimeoutDuration(custodyTimeout))
+		}
+		return false, true, false, fmt.Sprintf("托管审查调用模型失败（%v）", err)
 	}
 
 	content := strings.TrimSpace(resp.Content)
 	start := strings.Index(content, "{")
 	end := strings.LastIndex(content, "}")
 	if start < 0 || end <= start {
-		return false, true, "托管审查响应格式不明确"
+		return false, true, false, "托管审查响应格式不明确"
 	}
 	var verdict struct {
 		Decision string `json:"decision"`
 		Reason   string `json:"reason"`
 	}
 	if err := json.Unmarshal([]byte(content[start:end+1]), &verdict); err != nil {
-		return false, true, "托管审查 JSON 解析失败"
+		return false, true, false, "托管审查 JSON 解析失败"
 	}
 	reason = strings.TrimSpace(verdict.Reason)
 	switch strings.ToLower(strings.TrimSpace(verdict.Decision)) {
@@ -721,18 +982,57 @@ func (r *TaskRunner) reviewHighRiskWithCustodyAgent(
 		if reason == "" {
 			reason = "托管审查判定该探测在授权与非破坏性范围内，允许放行"
 		}
-		return true, false, reason
+		return true, false, false, reason
 	case "reject":
 		if reason == "" {
 			reason = "托管审查判定存在高危风险，自动拒绝"
 		}
-		return false, false, reason
+		return false, false, false, reason
 	default:
 		if reason == "" {
 			reason = "托管审查无法确定操作安全性"
 		}
-		return false, true, reason
+		return false, true, false, reason
 	}
+}
+
+func (r *TaskRunner) timeoutPendingApproval(approvalID string, manualTimeout time.Duration) (ApprovalRecord, bool) {
+	now := time.Now().UTC()
+	note := fmt.Sprintf("人工审批超时（%s），系统按安全默认自动拒绝", formatTimeoutDuration(manualTimeout))
+
+	r.manager.approvalMu.Lock()
+	pa, ok := r.manager.pendingApprovals[approvalID]
+	if !ok {
+		r.manager.approvalMu.Unlock()
+		return ApprovalRecord{}, false
+	}
+	delete(r.manager.pendingApprovals, approvalID)
+	rec := pa.record
+	rec.Status = ApprovalStatusTimeoutRejected
+	rec.DecisionBy = "timeout"
+	rec.DecisionNote = note
+	rec.DecidedAt = &now
+	r.manager.approvalRecords[approvalID] = rec
+	r.manager.approvalMu.Unlock()
+
+	r.upsertApprovalRecord(rec)
+	r.manager.publish(ActivityEvent{
+		ID:       newID("evt"),
+		TaskID:   rec.TaskID,
+		Type:     EventApprovalDecided,
+		Actor:    "timeout",
+		IntentID: rec.IntentID,
+		Message:  fmt.Sprintf("高危审批超时自动拒绝 [%s] %s：%s", rec.Status, rec.ToolName, rec.DecisionNote),
+		Data: map[string]any{
+			"approval_id": rec.ID,
+			"status":      rec.Status,
+			"rule_key":    rec.RuleKey,
+			"decision_by": rec.DecisionBy,
+		},
+		Timestamp: now,
+	})
+	r.emitBroadcast("warn", "approval", fmt.Sprintf("人工审批超时自动拒绝：%s", rec.ToolName), rec.DecisionNote, "timeout")
+	return rec, true
 }
 
 func (r *TaskRunner) publishCustodyDecision(rec ApprovalRecord) {

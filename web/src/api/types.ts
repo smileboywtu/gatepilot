@@ -642,6 +642,7 @@ export type ApprovalStatus =
   | 'rejected'
   | 'auto_approved'
   | 'auto_rejected'
+  | 'timeout_rejected'
 
 export type ApprovalDecision = 'approve' | 'reject' | 'approve_similar'
 
@@ -659,6 +660,7 @@ export interface ApprovalRecord {
   decision_by?: string
   decision_note?: string
   created_at: string
+  expires_at?: string
   decided_at?: string
 }
 
@@ -668,6 +670,16 @@ export interface TaskApprovalsResponse {
 }
 
 export type CustodyFallback = 'escalate_manual' | 'auto_reject'
+
+export interface BuiltinInterceptRule {
+  id: string
+  name: string
+  category: string
+  severity: 'critical' | 'high' | 'medium' | string
+  description: string
+  enabled: boolean
+  builtin: boolean
+}
 
 export interface CustomInterceptRule {
   id: string
@@ -684,9 +696,12 @@ export interface InterceptConfig {
   burst_repeat_threshold: number
   sensitive_url_enabled: boolean
   sensitive_keywords: string[]
-  mcp_intercept_enabled: boolean
+  mcp_intercept_enabled?: boolean
+  builtin_rules: BuiltinInterceptRule[]
   custom_rules: CustomInterceptRule[]
   custody_profile_id: string
   custody_fallback: CustodyFallback
+  custody_timeout_seconds: number
+  manual_timeout_seconds: number
   custody_system_prompt: string
 }

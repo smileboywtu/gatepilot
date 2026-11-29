@@ -741,10 +741,13 @@ export async function getInterceptConfig(): Promise<InterceptConfig> {
     burst_repeat_threshold: data.burst_repeat_threshold ?? 5,
     sensitive_url_enabled: data.sensitive_url_enabled ?? true,
     sensitive_keywords: data.sensitive_keywords ?? ['pay', 'order', 'delete', 'admin', 'sms', 'send-sms', 'send_sms'],
-    mcp_intercept_enabled: data.mcp_intercept_enabled ?? true,
+    mcp_intercept_enabled: data.mcp_intercept_enabled ?? false,
+    builtin_rules: data.builtin_rules ?? [],
     custom_rules: data.custom_rules ?? [],
     custody_profile_id: data.custody_profile_id ?? '',
     custody_fallback: data.custody_fallback === 'auto_reject' ? 'auto_reject' : 'escalate_manual',
+    custody_timeout_seconds: data.custody_timeout_seconds ?? 30,
+    manual_timeout_seconds: data.manual_timeout_seconds ?? 300,
     custody_system_prompt: data.custody_system_prompt ?? '',
   }
 }

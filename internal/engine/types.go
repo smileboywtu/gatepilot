@@ -399,10 +399,11 @@ type ApprovalRecord struct {
 	RiskReason   string     `json:"risk_reason"`
 	RuleKey      string     `json:"rule_key"`
 	Mode         string     `json:"mode"`   // "manual" | "custody"
-	Status       string     `json:"status"` // "pending" | "approved" | "rejected" | "auto_approved" | "auto_rejected"
+	Status       string     `json:"status"` // "pending" | "approved" | "rejected" | "auto_approved" | "auto_rejected" | "timeout_rejected"
 	DecisionBy   string     `json:"decision_by,omitempty"`
 	DecisionNote string     `json:"decision_note,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 	DecidedAt    *time.Time `json:"decided_at,omitempty"`
 }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   Bot,
   Check,
@@ -36,6 +36,8 @@ const emit = defineEmits<{
 const expandedIds = ref<Record<string, boolean>>({})
 const decisionNotes = ref<Record<string, string>>({})
 const decidingId = ref<string | null>(null)
+const nowMs = ref(Date.now())
+let countdownTimer: ReturnType<typeof setInterval> | null = null
 
 const pendingApprovals = computed(() =>
   props.approvals
@@ -52,6 +54,42 @@ const historyApprovals = computed(() =>
         new Date(a.decided_at || a.created_at).getTime(),
     ),
 )
+
+function getRemainingSeconds(expiresAt?: string): number | null {
+  if (!expiresAt) return null
+  const expMs = new Date(expiresAt).getTime()
+  if (Number.isNaN(expMs)) return null
+  return Math.max(0, Math.ceil((expMs - nowMs.value) / 1000))
+}
+
+function formatCountdown(expiresAt?: string): string {
+  const rem = getRemainingSeconds(expiresAt)
+  if (rem === null) return ''
+  if (rem <= 0) return '即将超时自动拒绝'
+  if (rem < 60) return `剩余 ${rem}s`
+  const mins = Math.floor(rem / 60)
+  const secs = rem % 60
+  return `剩余 ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
+function isTimeoutDecision(rec: ApprovalRecord): boolean {
+  return rec.status === 'timeout_rejected' || rec.decision_by === 'timeout'
+}
+
+onMounted(() => {
+  countdownTimer = setInterval(() => {
+    if (pendingApprovals.value.length > 0) {
+      nowMs.value = Date.now()
+    }
+  }, 1000)
+})
+
+onBeforeUnmount(() => {
+  if (countdownTimer) {
+    clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+})
 
 function toggleExpand(id: string) {
   expandedIds.value = {
@@ -162,7 +200,7 @@ async function handleDecide(rec: ApprovalRecord, decision: ApprovalDecision) {
         <ShieldCheck class="mx-auto mb-2.5 h-8 w-8 text-emerald-500/60" />
         <div class="text-xs font-medium text-slate-300">当前无挂起待审批的高危工具调用</div>
         <p class="mt-1 text-[11px] text-slate-500">
-          切换为「人工审批」或「Agent托管」模式后，命中高频压测、敏感路径或外部 MCP 调用时将实时推送至此。
+          切换为「人工审批」或「Agent托管」模式后，命中内置风险规则库或自定义规则的高危调用将实时推送至此。
         </p>
       </div>
 
@@ -175,6 +213,18 @@ async function handleDecide(rec: ApprovalRecord, decision: ApprovalDecision) {
           <div class="flex flex-wrap items-start justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
               <Badge variant="coral" class="animate-pulse text-[10px]">待人工审批</Badge>
+              <Badge
+                v-if="item.expires_at"
+                :variant="(getRemainingSeconds(item.expires_at) ?? 999) <= 30 ? 'coral' : 'amber'"
+                :class="
+                  (getRemainingSeconds(item.expires_at) ?? 999) <= 30
+                    ? 'font-mono-code text-[10px] animate-pulse'
+                    : 'font-mono-code text-[10px]'
+                "
+              >
+                <Clock class="h-3 w-3" />
+                <span>{{ formatCountdown(item.expires_at) }}</span>
+              </Badge>
               <span class="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono-code text-xs font-semibold text-amber-200">
                 {{ item.tool_name }}
               </span>
@@ -277,10 +327,22 @@ async function handleDecide(rec: ApprovalRecord, decision: ApprovalDecision) {
               <Badge :variant="APPROVAL_STATUS_META[item.status]?.badge ?? 'slate'" class="text-[10px]">
                 {{ APPROVAL_STATUS_META[item.status]?.label ?? item.status }}
               </Badge>
-              <Badge :variant="isCustodyDecision(item) ? 'purple' : 'amber'" class="text-[10px]">
-                <Bot v-if="isCustodyDecision(item)" class="h-3 w-3" />
+              <Badge
+                :variant="isTimeoutDecision(item) ? 'coral' : isCustodyDecision(item) ? 'purple' : 'amber'"
+                class="text-[10px]"
+              >
+                <Clock v-if="isTimeoutDecision(item)" class="h-3 w-3" />
+                <Bot v-else-if="isCustodyDecision(item)" class="h-3 w-3" />
                 <UserCheck v-else class="h-3 w-3" />
-                <span>{{ isCustodyDecision(item) ? 'Agent 高危托管' : '人工审批' }}</span>
+                <span>
+                  {{
+                    isTimeoutDecision(item)
+                      ? '超时自动拒绝'
+                      : isCustodyDecision(item)
+                        ? 'Agent 高危托管'
+                        : '人工审批'
+                  }}
+                </span>
               </Badge>
               <span class="rounded border border-[#334155] bg-[#0F172A] px-2 py-0.5 font-mono-code text-[11px] text-cyan-300">
                 {{ item.tool_name }}

@@ -1298,9 +1298,11 @@ type TaskRunner struct {
 	chatMu      sync.RWMutex
 	chatHistory []ChatMessage
 
-	approvalMu           sync.RWMutex
-	approvals            []ApprovalRecord
-	approvedSimilarRules map[string]bool
+	approvalMu             sync.RWMutex
+	approvals              []ApprovalRecord
+	approvedSimilarRules   map[string]bool
+	custodyTimeoutOverride time.Duration
+	manualTimeoutOverride  time.Duration
 
 	activeWorkers       int
 	paused              bool
