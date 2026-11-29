@@ -45,6 +45,8 @@ func (r *TaskRunner) ExecuteDomainTool(ctx context.Context, toolName, rawArgs st
 		return r.toolGetTrafficDetail(ctx, rawArgs), nil
 	case "bind_finding_traffic":
 		return r.toolBindFindingTraffic(ctx, rawArgs), nil
+	case "expand_digest":
+		return r.toolExpandDigest(ctx, rawArgs), nil
 	default:
 		return "", fmt.Errorf("unknown domain tool: %s", toolName)
 	}
@@ -63,7 +65,8 @@ func isReadOnlyDomainTool(name string) bool {
 		"list_worker_traces",
 		"get_worker_trace",
 		"query_traffic",
-		"get_traffic_detail":
+		"get_traffic_detail",
+		"expand_digest":
 		return true
 	default:
 		return false
@@ -1239,4 +1242,113 @@ func formatConstraintLine(c agent.Constraint) string {
 		return fmt.Sprintf("[%s] %s", t, c.Rule)
 	}
 	return c.Rule
+}
+
+func (r *TaskRunner) toolExpandDigest(ctx context.Context, rawArgs string) string {
+	var args struct {
+		DigestID string `json:"digest_id"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	digestID := strings.TrimSpace(args.DigestID)
+	if digestID == "" {
+		return `{"ok":false,"error":"digest_id is required"}`
+	}
+
+	r.mu.RLock()
+	var digestNode *ExplorationNode
+	nodesByID := make(map[string]ExplorationNode, len(r.nodes))
+	for i := range r.nodes {
+		cp := r.nodes[i]
+		cp.Metadata = maps.Clone(r.nodes[i].Metadata)
+		nodesByID[cp.ID] = cp
+		if cp.ID == digestID {
+			nCopy := cp
+			digestNode = &nCopy
+		}
+	}
+	if digestNode == nil {
+		r.mu.RUnlock()
+		return mustJSONString(map[string]any{
+			"ok":        false,
+			"error":     "digest not found",
+			"digest_id": digestID,
+		})
+	}
+	if digestNode.NodeType != NodeTypeDigest {
+		r.mu.RUnlock()
+		return mustJSONString(map[string]any{
+			"ok":        false,
+			"error":     fmt.Sprintf("node %s is type %q, expected %q", digestID, digestNode.NodeType, NodeTypeDigest),
+			"digest_id": digestID,
+		})
+	}
+
+	memberIDs := make([]string, 0)
+	addMember := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !slices.Contains(memberIDs, id) {
+			memberIDs = append(memberIDs, id)
+		}
+	}
+	for _, mid := range metaStringSlice(digestNode.Metadata, "member_ids") {
+		addMember(mid)
+	}
+	for _, e := range r.edges {
+		if e.Source == digestID && strings.EqualFold(strings.TrimSpace(e.Relation), EdgeCovers) {
+			addMember(e.Target)
+		}
+	}
+
+	memberSet := make(map[string]bool, len(memberIDs))
+	members := make([]ExplorationNode, 0, len(memberIDs))
+	for _, mid := range memberIDs {
+		memberSet[mid] = true
+		if n, ok := nodesByID[mid]; ok {
+			members = append(members, n)
+		}
+	}
+
+	internalEdges := make([]ExplorationEdge, 0)
+	for _, e := range r.edges {
+		if strings.EqualFold(strings.TrimSpace(e.Relation), EdgeCovers) {
+			continue
+		}
+		if memberSet[e.Source] || memberSet[e.Target] {
+			internalEdges = append(internalEdges, e)
+		}
+	}
+	r.mu.RUnlock()
+
+	// Optionally enrich intent members with frontier intent summaries if available.
+	memberDetails := make([]map[string]any, 0, len(members))
+	for _, m := range members {
+		item := map[string]any{
+			"id":         m.ID,
+			"node_type":  m.NodeType,
+			"label":      m.Label,
+			"summary":    m.Summary,
+			"status":     m.Status,
+			"metadata":   m.Metadata,
+			"created_at": m.CreatedAt,
+		}
+		if m.NodeType == NodeTypeIntent && r.frontier != nil {
+			if it, ok := r.frontier.GetIntent(ctx, m.ID); ok {
+				item["intent"] = it
+			}
+		}
+		memberDetails = append(memberDetails, item)
+	}
+
+	return mustJSONString(map[string]any{
+		"ok":           true,
+		"digest_id":    digestNode.ID,
+		"digest":       digestNode,
+		"summary":      digestNode.Summary,
+		"member_count": len(memberDetails),
+		"member_ids":   memberIDs,
+		"members":      memberDetails,
+		"edges":        internalEdges,
+	})
 }

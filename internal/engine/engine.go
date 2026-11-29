@@ -563,6 +563,7 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		triggerIn:            make(chan TriggerEvent, 64),
 		plannerTriggers:      make(chan []TriggerEvent, 1),
 		frontierWake:         make(chan struct{}, 16),
+		compactor:            NewGraphCompactor(DefaultColdParams()),
 	}
 
 	// Seed 3-tier Asset Graph hierarchy (company -> domain -> url) for the target URL.
@@ -1314,6 +1315,7 @@ type TaskRunner struct {
 	triggerIn       chan TriggerEvent
 	plannerTriggers chan []TriggerEvent
 	frontierWake    chan struct{}
+	compactor       *GraphCompactor
 	workersWG       sync.WaitGroup
 	wg              sync.WaitGroup
 }
@@ -1678,11 +1680,23 @@ func (r *TaskRunner) emitBroadcast(level, category, title, detail, worker string
 	})
 }
 
-func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.ChatRequest) (agent.ChatResponse, error) {
-	if compacted, didCompact := agent.CompactMessages(req.Messages, agent.DefaultMaxContextTokens); didCompact {
-		req.Messages = compacted
+func (r *TaskRunner) maxContextTokensForChain(taskChain []string, overrides ...string) int {
+	if r == nil || r.manager == nil || r.manager.llmPool == nil {
+		return agent.DefaultMaxContextTokens
 	}
+	minWin := r.manager.llmPool.MinContextWindow(taskChain, overrides...)
+	if minWin <= 0 {
+		return agent.DefaultMaxContextTokens
+	}
+	// Reserve 25% headroom for system prompt, tool definitions, and completion tokens (e.g. 128000 -> 96000).
+	budget := (minWin * 3) / 4
+	if budget < 1024 {
+		budget = minWin
+	}
+	return budget
+}
 
+func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.ChatRequest) (agent.ChatResponse, error) {
 	r.mu.RLock()
 	override := r.llmClient
 	taskChain := slices.Clone(r.task.LLMChain)
@@ -1696,6 +1710,11 @@ func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.Cha
 		roleOverride = r.task.RetesterProfileID
 	}
 	r.mu.RUnlock()
+
+	maxContextTokens := r.maxContextTokensForChain(taskChain, roleOverride)
+	if compacted, didCompact := agent.CompactMessages(req.Messages, maxContextTokens); didCompact {
+		req.Messages = compacted
+	}
 
 	if override != nil {
 		return override.ChatWithTools(ctx, req)
@@ -2464,6 +2483,10 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 		}
 		sysPrompt += r.manager.skills.BuildPromptAppendix()
 
+		if r.compactor != nil {
+			r.compactor.OnPlannerRound(ctx, r)
+		}
+
 		digest := r.buildDualGraphDigest(triggers)
 		messages := []agent.Message{
 			{Role: "user", Content: digest},
@@ -2559,7 +2582,8 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 					"get_worker_trace",
 					"query_traffic",
 					"get_traffic_detail",
-					"bind_finding_traffic":
+					"bind_finding_traffic",
+					"expand_digest":
 					r.manager.tools.IncrementCallCount(tc.Name)
 					out, domErr := r.ExecuteDomainTool(ctx, tc.Name, tc.Arguments)
 					if domErr != nil {
@@ -3844,16 +3868,33 @@ func (r *TaskRunner) buildDualGraphDigest(triggers []TriggerEvent) string {
 		}
 	}
 
+	activeDigests, coveredByDigest := ComputeDigestCoverage(r.nodes, r.edges)
+	hotSet := ComputeHotSet(r.nodes, r.edges)
+
 	b.WriteString("\n## 近期事实与发现 (Facts & Findings)\n")
 	factCount := 0
 	for _, n := range r.nodes {
 		if n.NodeType == NodeTypeFact || n.NodeType == NodeTypeFinding {
+			// Omit raw cold nodes already covered by an active digest; always show hot nodes.
+			if !hotSet[n.ID] {
+				if _, covered := coveredByDigest[n.ID]; covered {
+					continue
+				}
+			}
 			fmt.Fprintf(&b, "- [%s] (%s) %s: %s\n", n.ID, n.NodeType, n.Label, truncateSnippet(n.Summary, 200))
 			factCount++
 		}
 	}
 	if factCount == 0 {
 		b.WriteString("- 暂无\n")
+	}
+
+	if len(activeDigests) > 0 {
+		b.WriteString("\n## 已折叠历史摘要 (Folded Graph Digests，可按需调用 expand_digest 展开)\n")
+		for _, d := range activeDigests {
+			memberCount := len(metaStringSlice(d.Metadata, "member_ids"))
+			fmt.Fprintf(&b, "- [%s] (%d 个冷节点) %s\n", d.ID, memberCount, truncateSnippet(d.Summary, 260))
+		}
 	}
 
 	if len(r.task.Constraints) > 0 {

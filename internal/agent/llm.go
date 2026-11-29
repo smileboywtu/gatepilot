@@ -26,6 +26,7 @@ const (
 	DefaultAnthropicModel   = "claude-3-5-sonnet-latest"
 	DefaultAnthropicVersion = "2023-06-01"
 	DefaultMaxTokens        = 16384
+	DefaultContextWindow    = 128000
 	DefaultLLMTimeout       = 5 * time.Minute
 
 	ReasoningEffortOff    = "off"
@@ -47,6 +48,7 @@ type LLMConfig struct {
 	ProxyURL        string `json:"proxy_url,omitempty"`
 	Model           string `json:"model"`
 	MaxTokens       int    `json:"max_tokens"`
+	ContextWindow   int    `json:"context_window,omitempty"`
 	ThinkingEnabled bool   `json:"thinking_enabled"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"` // "off" | "low" | "medium" | "high" | "max"
 	Configured      bool   `json:"configured"`
@@ -115,6 +117,9 @@ func (c LLMConfig) Normalize() LLMConfig {
 	if out.MaxTokens <= 0 {
 		out.MaxTokens = DefaultMaxTokens
 	}
+	if out.ContextWindow <= 0 {
+		out.ContextWindow = DefaultContextWindow
+	}
 	out.ReasoningEffort = NormalizeReasoningEffort(out.ReasoningEffort, out.ThinkingEnabled)
 	out.Configured = out.APIKey != ""
 	return out
@@ -128,12 +133,19 @@ func LoadLLMConfigFromEnv() LLMConfig {
 			maxTokens = v
 		}
 	}
+	contextWindow := DefaultContextWindow
+	if raw := strings.TrimSpace(os.Getenv("GATEPILOT_LLM_CONTEXT_WINDOW")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			contextWindow = v
+		}
+	}
 	cfg := LLMConfig{
-		Provider:  os.Getenv("GATEPILOT_LLM_PROVIDER"),
-		BaseURL:   os.Getenv("GATEPILOT_LLM_BASE_URL"),
-		APIKey:    os.Getenv("GATEPILOT_LLM_API_KEY"),
-		Model:     os.Getenv("GATEPILOT_LLM_MODEL"),
-		MaxTokens: maxTokens,
+		Provider:      os.Getenv("GATEPILOT_LLM_PROVIDER"),
+		BaseURL:       os.Getenv("GATEPILOT_LLM_BASE_URL"),
+		APIKey:        os.Getenv("GATEPILOT_LLM_API_KEY"),
+		Model:         os.Getenv("GATEPILOT_LLM_MODEL"),
+		MaxTokens:     maxTokens,
+		ContextWindow: contextWindow,
 	}
 	return cfg.Normalize()
 }

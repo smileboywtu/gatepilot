@@ -18,6 +18,7 @@ type apiLLMConfig struct {
 	ProxyURL        string `json:"proxy_url,omitempty"`
 	Model           string `json:"model"`
 	MaxTokens       int    `json:"max_tokens"`
+	ContextWindow   int    `json:"context_window,omitempty"`
 	ThinkingEnabled bool   `json:"thinking_enabled"`
 	ReasoningEffort string `json:"reasoning_effort"`
 	Configured      bool   `json:"configured"`
@@ -30,6 +31,7 @@ type updateLLMConfigPayload struct {
 	ProxyURL        *string `json:"proxy_url,omitempty"`
 	Model           string  `json:"model"`
 	MaxTokens       int     `json:"max_tokens"`
+	ContextWindow   int     `json:"context_window,omitempty"`
 	ThinkingEnabled *bool   `json:"thinking_enabled,omitempty"`
 	ReasoningEffort string  `json:"reasoning_effort,omitempty"`
 }
@@ -43,6 +45,7 @@ type upsertLLMProfilePayload struct {
 	ProxyURL        *string `json:"proxy_url,omitempty"`
 	Model           string  `json:"model"`
 	MaxTokens       int     `json:"max_tokens"`
+	ContextWindow   int     `json:"context_window,omitempty"`
 	ThinkingEnabled *bool   `json:"thinking_enabled,omitempty"`
 	ReasoningEffort string  `json:"reasoning_effort,omitempty"`
 	Enabled         *bool   `json:"enabled,omitempty"`
@@ -65,6 +68,7 @@ func toAPILLMConfig(cfg agent.LLMConfig) apiLLMConfig {
 		ProxyURL:        norm.ProxyURL,
 		Model:           norm.Model,
 		MaxTokens:       norm.MaxTokens,
+		ContextWindow:   norm.ContextWindow,
 		ThinkingEnabled: norm.ThinkingEnabled,
 		ReasoningEffort: norm.ReasoningEffort,
 		Configured:      norm.Configured,
@@ -104,6 +108,10 @@ func (s *Server) handleUpdateLLMConfig(w http.ResponseWriter, r *http.Request) {
 	if maxTokens <= 0 {
 		maxTokens = existing.MaxTokens
 	}
+	contextWindow := in.ContextWindow
+	if contextWindow <= 0 {
+		contextWindow = existing.ContextWindow
+	}
 	thinkingEnabled := existing.ThinkingEnabled
 	if in.ThinkingEnabled != nil {
 		thinkingEnabled = *in.ThinkingEnabled
@@ -127,6 +135,7 @@ func (s *Server) handleUpdateLLMConfig(w http.ResponseWriter, r *http.Request) {
 		ProxyURL:        proxyURL,
 		Model:           model,
 		MaxTokens:       maxTokens,
+		ContextWindow:   contextWindow,
 		ThinkingEnabled: thinkingEnabled,
 		ReasoningEffort: effort,
 	}.Normalize()
@@ -252,6 +261,7 @@ func (s *Server) handleCreateLLMProfile(w http.ResponseWriter, r *http.Request) 
 		ProxyURL:        proxyURL,
 		Model:           in.Model,
 		MaxTokens:       in.MaxTokens,
+		ContextWindow:   in.ContextWindow,
 		ThinkingEnabled: thinking,
 		ReasoningEffort: in.ReasoningEffort,
 		Enabled:         enabled,
@@ -306,6 +316,7 @@ func (s *Server) handleUpdateLLMProfile(w http.ResponseWriter, r *http.Request) 
 		ProxyURL:        proxyURL,
 		Model:           in.Model,
 		MaxTokens:       in.MaxTokens,
+		ContextWindow:   in.ContextWindow,
 		ThinkingEnabled: thinking,
 		ReasoningEffort: effort,
 		Enabled:         enabled,

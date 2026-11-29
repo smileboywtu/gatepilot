@@ -171,6 +171,7 @@ type LLMProfile struct {
 	ProxyURL        string     `json:"proxy_url,omitempty"`
 	Model           string     `json:"model"`
 	MaxTokens       int        `json:"max_tokens"`
+	ContextWindow   int        `json:"context_window,omitempty"`
 	ThinkingEnabled bool       `json:"thinking_enabled"`
 	ReasoningEffort string     `json:"reasoning_effort"` // "off" | "low" | "medium" | "high" | "max"
 	Enabled         bool       `json:"enabled"`
@@ -189,6 +190,7 @@ func (p LLMProfile) ToLLMConfig() LLMConfig {
 		ProxyURL:        p.ProxyURL,
 		Model:           p.Model,
 		MaxTokens:       p.MaxTokens,
+		ContextWindow:   p.ContextWindow,
 		ThinkingEnabled: p.ThinkingEnabled,
 		ReasoningEffort: p.ReasoningEffort,
 	}.Normalize()
@@ -207,6 +209,7 @@ func (p LLMProfile) Normalize() LLMProfile {
 	out.ProxyURL = cfg.ProxyURL
 	out.Model = cfg.Model
 	out.MaxTokens = cfg.MaxTokens
+	out.ContextWindow = cfg.ContextWindow
 	out.ThinkingEnabled = cfg.ThinkingEnabled
 	out.ReasoningEffort = cfg.ReasoningEffort
 	if out.Name == "" {
@@ -343,6 +346,7 @@ func NewLLMPoolFromConfig(cfg LLMConfig) *LLMPool {
 			ProxyURL:        norm.ProxyURL,
 			Model:           norm.Model,
 			MaxTokens:       norm.MaxTokens,
+			ContextWindow:   norm.ContextWindow,
 			ThinkingEnabled: norm.ThinkingEnabled,
 			ReasoningEffort: norm.ReasoningEffort,
 			Enabled:         true,
@@ -459,6 +463,9 @@ func (p *LLMPool) UpsertProfile(in LLMProfile) (LLMProfile, error) {
 		}
 		if in.MaxTokens <= 0 {
 			in.MaxTokens = existing.MaxTokens
+		}
+		if in.ContextWindow <= 0 {
+			in.ContextWindow = existing.ContextWindow
 		}
 		if in.Priority == 0 {
 			in.Priority = existing.Priority
@@ -637,6 +644,66 @@ func (p *LLMPool) HasConfiguredProfile() bool {
 	return false
 }
 
+// MinContextWindow returns the smallest ContextWindow among the candidate LLM profiles for a task
+// (considering any explicit role overrides, taskChain, and falling back to routing defaults if none match).
+// Returns DefaultContextWindow (128000) when no candidate profiles exist or none specify a positive ContextWindow.
+func (p *LLMPool) MinContextWindow(taskChain []string, overrides ...string) int {
+	if p == nil {
+		return DefaultContextWindow
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	minWin := 0
+	seen := make(map[string]struct{})
+	consider := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		prof, ok := p.profiles[id]
+		if !ok || !prof.Enabled {
+			return
+		}
+		seen[id] = struct{}{}
+		cw := prof.ContextWindow
+		if cw <= 0 {
+			cw = DefaultContextWindow
+		}
+		if minWin == 0 || cw < minWin {
+			minWin = cw
+		}
+	}
+
+	for _, ov := range overrides {
+		consider(ov)
+	}
+	for _, id := range taskChain {
+		consider(id)
+	}
+
+	// If explicit task overrides/chain matched nothing, fall back to active/default routing profiles.
+	if minWin == 0 {
+		consider(p.routing.ActiveProfileID)
+		for _, id := range p.routing.DefaultChain {
+			consider(id)
+		}
+		if minWin == 0 {
+			for _, id := range p.order {
+				consider(id)
+			}
+		}
+	}
+
+	if minWin <= 0 {
+		return DefaultContextWindow
+	}
+	return minWin
+}
+
 // GetDefaultConfig returns the active or first enabled/default profile as a legacy LLMConfig.
 func (p *LLMPool) GetDefaultConfig() LLMConfig {
 	p.mu.RLock()
@@ -691,6 +758,7 @@ func (p *LLMPool) SetDefaultConfig(cfg LLMConfig) {
 		ProxyURL:        norm.ProxyURL,
 		Model:           norm.Model,
 		MaxTokens:       norm.MaxTokens,
+		ContextWindow:   norm.ContextWindow,
 		ThinkingEnabled: norm.ThinkingEnabled,
 		ReasoningEffort: norm.ReasoningEffort,
 		Enabled:         true,

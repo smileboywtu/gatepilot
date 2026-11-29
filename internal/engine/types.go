@@ -41,6 +41,7 @@ const (
 	NodeTypeFact    = "fact"
 	NodeTypeFinding = "finding"
 	NodeTypeHint    = "hint"
+	NodeTypeDigest  = "digest"
 )
 
 // Exploration edge relation types.
@@ -49,6 +50,7 @@ const (
 	EdgeYields      = "yields"
 	EdgeDerivedFrom = "derived_from"
 	EdgeProves      = "proves"
+	EdgeCovers      = "covers"
 )
 
 // ActivityEvent types emitted over the real-time SSE stream.

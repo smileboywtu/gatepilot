@@ -116,6 +116,7 @@ func NewAgentRegistry() *AgentRegistry {
 		"prove_goal",
 		"set_goals",
 		"set_constraints",
+		"expand_digest",
 	}, sharedDomainTools...)
 	retesterTools := []string{
 		"http_probe",
@@ -441,6 +442,17 @@ func plannerOnlyToolDefinitions() []ToolDefinition {
 				"required": []string{"constraints"},
 			},
 		},
+		{
+			Name:        "expand_digest",
+			Description: "展开探索图谱中已折叠的冷节点摘要（digest），返回该摘要内容及其覆盖的所有原始节点（member_ids）完整详情，便于按需回溯历史探索分支。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"digest_id": map[string]any{"type": "string", "description": "待展开的折叠摘要节点 ID（digest_id）"},
+				},
+				"required": []string{"digest_id"},
+			},
+		},
 	}
 }
 
@@ -718,6 +730,7 @@ func NewToolRegistry() *ToolRegistry {
 		"prove_goal":           {display: "确认目标达成", category: "planner"},
 		"set_goals":            {display: "动态追加测试目标", category: "planner"},
 		"set_constraints":      {display: "动态设置运行约束", category: "planner"},
+		"expand_digest":        {display: "展开折叠图谱摘要", category: "planner"},
 		"edit_goal":            {display: "编辑测试目标", category: "mainagent"},
 		"delete_goal":          {display: "删除测试目标", category: "mainagent"},
 		"delete_constraint":    {display: "删除运行约束", category: "mainagent"},
