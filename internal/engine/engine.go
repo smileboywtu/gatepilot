@@ -1679,6 +1679,10 @@ func (r *TaskRunner) emitBroadcast(level, category, title, detail, worker string
 }
 
 func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.ChatRequest) (agent.ChatResponse, error) {
+	if compacted, didCompact := agent.CompactMessages(req.Messages, agent.DefaultMaxContextTokens); didCompact {
+		req.Messages = compacted
+	}
+
 	r.mu.RLock()
 	override := r.llmClient
 	taskChain := slices.Clone(r.task.LLMChain)

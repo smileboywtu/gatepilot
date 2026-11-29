@@ -180,6 +180,10 @@ func (m *Manager) ListTaskChat(taskID string) []ChatMessage {
 }
 
 func (r *TaskRunner) chatForMainAgent(ctx context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {
+	if compacted, didCompact := agent.CompactMessages(req.Messages, agent.DefaultMaxContextTokens); didCompact {
+		req.Messages = compacted
+	}
+
 	r.mu.RLock()
 	override := r.llmClient
 	taskChain := slices.Clone(r.task.LLMChain)

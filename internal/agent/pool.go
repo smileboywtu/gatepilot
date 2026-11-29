@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"slices"
 	"sort"
@@ -23,8 +25,139 @@ const (
 	RoleWorker    = "worker"
 	RoleRetester  = "retester"
 
-	DefaultProfileCooldown = 60 * time.Second
+	DefaultProfileCooldown  = 60 * time.Second
+	DefaultTransientBackoff = 200 * time.Millisecond
 )
+
+// LLMErrorClass categorizes an LLM invocation error to guide LLMPool failover policy.
+type LLMErrorClass string
+
+const (
+	// ErrClassTransient indicates rate-limiting (429), upstream server errors (5xx/529),
+	// timeouts, or EOF/network resets that warrant brief backoff + cooldown + failover.
+	ErrClassTransient LLMErrorClass = "transient"
+	// ErrClassAuthOrQuota indicates authentication/authorization failures (401/403)
+	// or exhausted quota (insufficient_quota) that warrant immediate cooldown + failover.
+	ErrClassAuthOrQuota LLMErrorClass = "auth_or_quota"
+	// ErrClassBadRequest indicates a client-side 400 invalid schema/parameter error;
+	// LLMPool fast-fails instead of burning through identical-protocol fallback profiles
+	// unless a different provider is available in the fallback chain.
+	ErrClassBadRequest LLMErrorClass = "bad_request"
+)
+
+// ClassifyLLMError inspects an LLM error (from Eino OpenAI/Claude SDKs or HTTP transport)
+// and classifies it into ErrClassTransient, ErrClassAuthOrQuota, or ErrClassBadRequest.
+func ClassifyLLMError(err error) LLMErrorClass {
+	if err == nil {
+		return ErrClassTransient
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) {
+		return ErrClassTransient
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return ErrClassTransient
+	}
+
+	msg := strings.ToLower(err.Error())
+
+	// 1. Auth or quota errors (check before 429 because some providers return 429 with insufficient_quota).
+	if containsAny(msg,
+		"insufficient_quota",
+		"exceeded your current quota",
+		"quota exceeded",
+		"billing_hard_limit",
+		"credit balance is too low",
+		"invalid_api_key",
+		"incorrect api key",
+		"authentication_error",
+		"permission_error",
+		"unauthorized",
+		"forbidden",
+		"status 401",
+		"status code: 401",
+		"401 unauthorized",
+		"401 ",
+		"status 403",
+		"status code: 403",
+		"403 forbidden",
+		"403 ",
+	) {
+		return ErrClassAuthOrQuota
+	}
+
+	// 2. Transient errors: 429, 5xx, 529 overloaded, timeouts, EOF, connection resets.
+	if containsAny(msg,
+		"status 429",
+		"status code: 429",
+		"429 too many requests",
+		"429 ",
+		"rate_limit",
+		"rate limit",
+		"too many requests",
+		"status 500",
+		"status code: 500",
+		"500 internal",
+		"500 ",
+		"status 502",
+		"status code: 502",
+		"502 bad gateway",
+		"status 503",
+		"status code: 503",
+		"503 service",
+		"status 504",
+		"status code: 504",
+		"504 gateway",
+		"status 529",
+		"status code: 529",
+		"529 ",
+		"overloaded",
+		"server_error",
+		"service unavailable",
+		"bad gateway",
+		"gateway timeout",
+		"timeout",
+		"timed out",
+		"connection reset",
+		"connection refused",
+		"broken pipe",
+		"unexpected eof",
+		"eof",
+	) {
+		return ErrClassTransient
+	}
+
+	// 3. Bad request / invalid schema or parameter errors (400 / 422).
+	if containsAny(msg,
+		"status 400",
+		"status code: 400",
+		"400 bad request",
+		"400 ",
+		"status 422",
+		"status code: 422",
+		"422 unprocessable",
+		"invalid_request_error",
+		"bad request",
+		"invalid schema",
+		"invalid parameter",
+		"invalid_argument",
+		"malformed",
+		"unsupported parameter",
+	) {
+		return ErrClassBadRequest
+	}
+
+	return ErrClassTransient
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
 
 // LLMProfile describes a single named LLM provider entry in LLMPool.
 // APIKey is excluded from JSON serialization via `json:"-"` so secrets never leak.
@@ -156,6 +289,7 @@ type LLMPool struct {
 	order            []string
 	routing          LLMRouting
 	cooldownDuration time.Duration
+	transientBackoff time.Duration
 	httpClient       *http.Client
 	noProxy          string
 	clientFactory    func(LLMProfile) (LLMClient, error)
@@ -175,6 +309,7 @@ func NewLLMPool() *LLMPool {
 		order:            make([]string, 0),
 		routing:          LLMRouting{DefaultChain: make([]string, 0)},
 		cooldownDuration: DefaultProfileCooldown,
+		transientBackoff: DefaultTransientBackoff,
 		nowFn:            func() time.Time { return time.Now().UTC() },
 		modelUsage:       make(map[string]*usageCounter),
 		modelOrder:       make([]string, 0),
@@ -244,6 +379,15 @@ func (p *LLMPool) SetCooldownDuration(d time.Duration) {
 	p.mu.Lock()
 	if d > 0 {
 		p.cooldownDuration = d
+	}
+	p.mu.Unlock()
+}
+
+// SetTransientBackoff overrides the brief backoff applied before failing over after a transient error.
+func (p *LLMPool) SetTransientBackoff(d time.Duration) {
+	p.mu.Lock()
+	if d >= 0 {
+		p.transientBackoff = d
 	}
 	p.mu.Unlock()
 }
@@ -601,10 +745,16 @@ func (p *LLMPool) ChatForRole(
 
 	p.mu.RLock()
 	factory := p.clientFactory
+	transientBackoff := p.transientBackoff
 	p.mu.RUnlock()
 
 	var lastErr error
-	for i, cand := range candidates {
+	skippedProviders := make(map[string]struct{})
+	for i := 0; i < len(candidates); i++ {
+		cand := candidates[i]
+		if _, skip := skippedProviders[cand.Provider]; skip {
+			continue
+		}
 		if ctx.Err() != nil {
 			return ChatResponse{}, LLMProfile{}, ctx.Err()
 		}
@@ -612,8 +762,8 @@ func (p *LLMPool) ChatForRole(
 		if err != nil {
 			lastErr = err
 			p.markFailure(cand.ID, err)
-			if i+1 < len(candidates) && onFailover != nil {
-				onFailover(cand, candidates[i+1], err)
+			if next, ok := nextEligibleCandidate(candidates, i+1, skippedProviders); ok && onFailover != nil {
+				onFailover(cand, next, err)
 			}
 			continue
 		}
@@ -626,15 +776,47 @@ func (p *LLMPool) ChatForRole(
 			p.RecordUsage(cand, role, resp.Usage, latencyMs, false)
 			return resp, cand, nil
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			return ChatResponse{}, LLMProfile{}, err
 		}
 
 		lastErr = err
-		p.markFailure(cand.ID, err)
+		errClass := ClassifyLLMError(err)
 		p.RecordUsage(cand, role, TokenUsage{}, latencyMs, true)
-		if i+1 < len(candidates) && onFailover != nil {
-			onFailover(cand, candidates[i+1], err)
+
+		switch errClass {
+		case ErrClassBadRequest:
+			// Do NOT put profile in cooldown and do NOT blindly burn through identical-protocol fallbacks.
+			skippedProviders[cand.Provider] = struct{}{}
+			next, ok := nextEligibleCandidate(candidates, i+1, skippedProviders)
+			if !ok {
+				return ChatResponse{}, LLMProfile{}, fmt.Errorf("llm bad request (%s/%s): %w", cand.Provider, cand.Model, err)
+			}
+			if onFailover != nil {
+				onFailover(cand, next, err)
+			}
+		case ErrClassAuthOrQuota:
+			// Immediate cooldown + failover to next candidate without backoff wait.
+			p.markFailure(cand.ID, err)
+			if next, ok := nextEligibleCandidate(candidates, i+1, skippedProviders); ok && onFailover != nil {
+				onFailover(cand, next, err)
+			}
+		default: // ErrClassTransient
+			p.markFailure(cand.ID, err)
+			if next, ok := nextEligibleCandidate(candidates, i+1, skippedProviders); ok {
+				if onFailover != nil {
+					onFailover(cand, next, err)
+				}
+				if transientBackoff > 0 {
+					timer := time.NewTimer(transientBackoff)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return ChatResponse{}, LLMProfile{}, ctx.Err()
+					case <-timer.C:
+					}
+				}
+			}
 		}
 	}
 
@@ -642,6 +824,16 @@ func (p *LLMPool) ChatForRole(
 		lastErr = ErrLLMNotConfigured
 	}
 	return ChatResponse{}, LLMProfile{}, lastErr
+}
+
+func nextEligibleCandidate(candidates []LLMProfile, start int, skippedProviders map[string]struct{}) (LLMProfile, bool) {
+	for j := start; j < len(candidates); j++ {
+		if _, skip := skippedProviders[candidates[j].Provider]; skip {
+			continue
+		}
+		return candidates[j], true
+	}
+	return LLMProfile{}, false
 }
 
 func (p *LLMPool) resolveCandidates(role string, taskChain []string, taskRoleOverride string) []LLMProfile {

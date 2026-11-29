@@ -235,7 +235,13 @@ func TestAnthropicClientToolCalling(t *testing.T) {
 	if seenKey != "sk-ant-test-key" || seenVer != DefaultAnthropicVersion {
 		t.Fatalf("unexpected anthropic headers: key=%q ver=%q", seenKey, seenVer)
 	}
-	if seenPayload["system"] != "你是测试助手" {
+	sysOK := seenPayload["system"] == "你是测试助手"
+	if blocks, ok := seenPayload["system"].([]any); ok && len(blocks) > 0 {
+		if b0, ok := blocks[0].(map[string]any); ok && b0["text"] == "你是测试助手" {
+			sysOK = true
+		}
+	}
+	if !sysOK {
 		t.Fatalf("expected system prompt in anthropic payload, got %v", seenPayload["system"])
 	}
 	if resp.Content != "准备探测接口" {
