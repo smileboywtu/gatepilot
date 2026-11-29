@@ -1323,8 +1323,12 @@ type TaskRunner struct {
 	plannerTriggers chan []TriggerEvent
 	frontierWake    chan struct{}
 	compactor       *GraphCompactor
-	workersWG       sync.WaitGroup
-	wg              sync.WaitGroup
+
+	breakerMu          sync.Mutex
+	compactionBreakers map[string]*agent.CompactionBreaker
+
+	workersWG sync.WaitGroup
+	wg        sync.WaitGroup
 }
 
 func (r *TaskRunner) start(llmClient agent.LLMClient) error {
@@ -1703,6 +1707,41 @@ func (r *TaskRunner) maxContextTokensForChain(taskChain []string, overrides ...s
 	return budget
 }
 
+func (r *TaskRunner) compactionBreakerFor(role string) *agent.CompactionBreaker {
+	if r == nil {
+		return agent.NewCompactionBreaker(agent.DefaultMaxConsecutiveCompactions)
+	}
+	key := strings.TrimSpace(role)
+	if key == "" {
+		key = "default"
+	}
+	r.breakerMu.Lock()
+	defer r.breakerMu.Unlock()
+	if r.compactionBreakers == nil {
+		r.compactionBreakers = make(map[string]*agent.CompactionBreaker)
+	}
+	b, ok := r.compactionBreakers[key]
+	if !ok {
+		b = agent.NewCompactionBreaker(agent.DefaultMaxConsecutiveCompactions)
+		r.compactionBreakers[key] = b
+	}
+	return b
+}
+
+func (r *TaskRunner) standingSkillPrompt() string {
+	if r == nil || r.manager == nil || r.manager.skills == nil {
+		return ""
+	}
+	return r.manager.skills.BuildPromptAppendix()
+}
+
+func (r *TaskRunner) isToolReadOnly(tc agent.ToolCall) bool {
+	if r == nil || r.manager == nil || r.manager.tools == nil {
+		return false
+	}
+	return r.manager.tools.IsReadOnly(tc.Name)
+}
+
 func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.ChatRequest) (agent.ChatResponse, error) {
 	r.mu.RLock()
 	override := r.llmClient
@@ -1718,24 +1757,59 @@ func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.Cha
 	}
 	r.mu.RUnlock()
 
+	req.Messages = agent.EnsureToolCallPairing(req.Messages)
+
 	maxContextTokens := r.maxContextTokensForChain(taskChain, roleOverride)
-	if compacted, didCompact := agent.CompactMessages(req.Messages, maxContextTokens); didCompact {
-		req.Messages = compacted
+	breaker := r.compactionBreakerFor(role)
+	skillPrompt := r.standingSkillPrompt()
+	didCompact := false
+	if breaker.Allow() {
+		if compacted, ok := agent.CompactMessagesWithSkills(req.Messages, maxContextTokens, skillPrompt); ok {
+			req.Messages = agent.EnsureToolCallPairing(compacted)
+			didCompact = true
+			breaker.RecordCompaction()
+		}
 	}
 
-	if override != nil {
-		return override.ChatWithTools(ctx, req)
+	invoke := func(chatReq agent.ChatRequest) (agent.ChatResponse, error) {
+		chatReq.Messages = agent.EnsureToolCallPairing(chatReq.Messages)
+		if override != nil {
+			return override.ChatWithTools(ctx, chatReq)
+		}
+		resp, _, err := r.manager.llmPool.ChatForRole(ctx, role, taskChain, roleOverride, chatReq, func(from, to agent.LLMProfile, failErr error) {
+			r.emitBroadcast(
+				"warn",
+				"llm_failover",
+				fmt.Sprintf("模型自动切换：%s -> %s", from.Name, to.Name),
+				fmt.Sprintf("角色 %s 调用 %s 失败（%v），已自动降级切换至 %s", role, from.Model, failErr, to.Model),
+				role,
+			)
+		})
+		return resp, err
 	}
 
-	resp, _, err := r.manager.llmPool.ChatForRole(ctx, role, taskChain, roleOverride, req, func(from, to agent.LLMProfile, failErr error) {
-		r.emitBroadcast(
-			"warn",
-			"llm_failover",
-			fmt.Sprintf("模型自动切换：%s -> %s", from.Name, to.Name),
-			fmt.Sprintf("角色 %s 调用 %s 失败（%v），已自动降级切换至 %s", role, from.Model, failErr, to.Model),
-			role,
-		)
-	})
+	resp, err := invoke(req)
+	if err == nil {
+		if !didCompact {
+			breaker.RecordSuccess()
+		}
+		return resp, nil
+	}
+
+	if agent.IsContextLengthError(err) && breaker.Allow() {
+		emergencyBudget := maxContextTokens / 2
+		if est := agent.EstimateMessagesTokens(req.Messages) / 2; est > 0 && est < emergencyBudget {
+			emergencyBudget = est
+		}
+		if emergencyBudget < 256 {
+			emergencyBudget = 256
+		}
+		compacted, _ := agent.CompactMessagesWithSkills(req.Messages, emergencyBudget, skillPrompt)
+		req.Messages = agent.EnsureToolCallPairing(compacted)
+		breaker.RecordCompaction()
+		return invoke(req)
+	}
+
 	return resp, err
 }
 
@@ -2542,43 +2616,50 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 				ToolCalls: resp.ToolCalls,
 			})
 
-			needsFollowUp := false
-			for _, tc := range resp.ToolCalls {
-				var toolOut string
+			type plannerToolOutcome struct {
+				toolOut           string
+				dispatched        int
+				needsFollowUp     bool
+				finishedRequested bool
+				finishSummary     string
+			}
+
+			outcomes := agent.ExecuteToolCallsBatch(ctx, resp.ToolCalls, r.isToolReadOnly, func(callCtx context.Context, tc agent.ToolCall) plannerToolOutcome {
+				var out plannerToolOutcome
 				switch tc.Name {
 				case "update_todos", "update_todo_list":
 					r.manager.tools.IncrementCallCount("update_todos")
-					toolOut = r.applyTodoUpdates(tc.Arguments)
+					out.toolOut = r.applyTodoUpdates(tc.Arguments)
 				case "dispatch_intent":
 					r.manager.tools.IncrementCallCount("dispatch_intent")
 					if !r.isWrappingUp() {
-						ok, out := r.applyDispatchIntent(ctx, tc.Arguments)
-						toolOut = out
+						ok, res := r.applyDispatchIntent(callCtx, tc.Arguments)
+						out.toolOut = res
 						if ok {
-							dispatched++
+							out.dispatched = 1
 						}
 					} else {
-						toolOut = `{"ok":false,"error":"task is wrapping up"}`
+						out.toolOut = `{"ok":false,"error":"task is wrapping up"}`
 					}
 				case "list_active_works":
 					r.manager.tools.IncrementCallCount("list_active_works")
-					toolOut = r.applyListActiveWorks()
-					needsFollowUp = true
+					out.toolOut = r.applyListActiveWorks()
+					out.needsFollowUp = true
 				case "steer_work":
 					r.manager.tools.IncrementCallCount("steer_work")
-					toolOut = r.applySteerWork(tc.Arguments)
+					out.toolOut = r.applySteerWork(tc.Arguments)
 				case "kill_work":
 					r.manager.tools.IncrementCallCount("kill_work")
-					toolOut = r.applyKillWork(ctx, tc.Arguments)
+					out.toolOut = r.applyKillWork(callCtx, tc.Arguments)
 				case "prove_goal", "mark_goal_proven":
 					r.manager.tools.IncrementCallCount("prove_goal")
-					toolOut = r.applyProveGoal(tc.Arguments)
+					out.toolOut = r.applyProveGoal(tc.Arguments)
 				case "set_goals":
 					r.manager.tools.IncrementCallCount("set_goals")
-					toolOut = r.applySetGoals(tc.Arguments)
+					out.toolOut = r.applySetGoals(tc.Arguments)
 				case "set_constraints":
 					r.manager.tools.IncrementCallCount("set_constraints")
-					toolOut = r.applySetConstraints(tc.Arguments)
+					out.toolOut = r.applySetConstraints(tc.Arguments)
 				case "list_untested_assets",
 					"list_assets",
 					"list_companies",
@@ -2592,32 +2673,45 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 					"bind_finding_traffic",
 					"expand_digest":
 					r.manager.tools.IncrementCallCount(tc.Name)
-					out, domErr := r.ExecuteDomainTool(ctx, tc.Name, tc.Arguments)
+					res, domErr := r.ExecuteDomainTool(callCtx, tc.Name, tc.Arguments)
 					if domErr != nil {
-						toolOut = fmt.Sprintf(`{"ok":false,"error":%q}`, domErr.Error())
+						out.toolOut = fmt.Sprintf(`{"ok":false,"error":%q}`, domErr.Error())
 					} else {
-						toolOut = out
+						out.toolOut = res
 					}
 					if isReadOnlyDomainTool(tc.Name) {
-						needsFollowUp = true
+						out.needsFollowUp = true
 					}
 				case "finish_exploration":
 					var args struct {
 						Summary string `json:"summary"`
 					}
 					_ = json.Unmarshal([]byte(tc.Arguments), &args)
-					finishedRequested = true
-					finishSummary = args.Summary
-					toolOut = `{"ok":true}`
+					out.finishedRequested = true
+					out.finishSummary = args.Summary
+					out.toolOut = `{"ok":true}`
 				default:
-					toolOut = fmt.Sprintf(`{"ok":false,"error":"unknown planner tool %q"}`, tc.Name)
+					out.toolOut = fmt.Sprintf(`{"ok":false,"error":"unknown planner tool %q"}`, tc.Name)
 				}
+				return out
+			})
 
+			needsFollowUp := false
+			for i, tc := range resp.ToolCalls {
+				outcome := outcomes[i]
+				dispatched += outcome.dispatched
+				if outcome.needsFollowUp {
+					needsFollowUp = true
+				}
+				if outcome.finishedRequested {
+					finishedRequested = true
+					finishSummary = outcome.finishSummary
+				}
 				messages = append(messages, agent.Message{
 					Role:       "tool",
 					ToolCallID: tc.ID,
 					Name:       tc.Name,
-					Content:    toolOut,
+					Content:    outcome.toolOut,
 				})
 			}
 
@@ -3373,9 +3467,9 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 			ToolCalls: resp.ToolCalls,
 		})
 
-		for _, tc := range resp.ToolCalls {
-			if intentCtx.Err() != nil {
-				break
+		toolResults := agent.ExecuteToolCallsBatch(intentCtx, resp.ToolCalls, r.isToolReadOnly, func(callCtx context.Context, tc agent.ToolCall) string {
+			if callCtx.Err() != nil {
+				return `{"status":"aborted","error":"工具执行已中止或被拒绝"}`
 			}
 			handle.setLastToolCall(fmt.Sprintf("%s(%s)", tc.Name, truncateSnippet(tc.Arguments, 120)))
 
@@ -3390,7 +3484,7 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 				Timestamp: time.Now().UTC(),
 			})
 
-			toolResult, toolErr := r.toolbox.Execute(withWorkerID(intentCtx, workerID), intent.ID, tc.Name, tc.Arguments)
+			toolResult, toolErr := r.toolbox.Execute(withWorkerID(callCtx, workerID), intent.ID, tc.Name, tc.Arguments)
 			if toolErr != nil {
 				toolResult = fmt.Sprintf(`{"error":%q}`, toolErr.Error())
 			}
@@ -3415,11 +3509,15 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 				Timestamp: time.Now().UTC(),
 			})
 
+			return toolResult
+		})
+
+		for i, tc := range resp.ToolCalls {
 			messages = append(messages, agent.Message{
 				Role:       "tool",
 				ToolCallID: tc.ID,
 				Name:       tc.Name,
-				Content:    toolResult,
+				Content:    toolResults[i],
 			})
 		}
 

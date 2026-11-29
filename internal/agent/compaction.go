@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -13,10 +14,112 @@ type ChatMessage = Message
 // Leaves generous headroom below standard 128k context windows for system prompt, tools, and output tokens.
 const DefaultMaxContextTokens = 96000
 
+// DefaultMaxConsecutiveCompactions is the circuit-breaker ceiling for consecutive compactions without progress.
+const DefaultMaxConsecutiveCompactions = 3
+
 const (
-	compactionMinKeepGroups = 2
-	compactionMaxDigestItem = 220
+	compactionMinKeepGroups    = 2
+	compactionMaxDigestItem    = 220
+	preservedSkillPromptHeader = "[已启用攻防技能保留 / Active Skills Preserved]\n"
 )
+
+// IsContextLengthError reports whether err indicates the LLM provider rejected
+// the request because the prompt/context exceeded its token limit.
+func IsContextLengthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"context_length_exceeded",
+		"prompt is too long",
+		"prompt too long",
+		"maximum context length",
+		"too many tokens",
+		"input exceeds",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// CompactionBreaker prevents infinite compaction loops by capping the number of
+// consecutive compactions without a clean non-compacted turn.
+type CompactionBreaker struct {
+	mu               sync.Mutex
+	maxConsecutive   int
+	consecutiveCount int
+}
+
+// NewCompactionBreaker constructs a CompactionBreaker with maxConsecutive limit
+// (defaults to DefaultMaxConsecutiveCompactions when <= 0).
+func NewCompactionBreaker(maxConsecutive int) *CompactionBreaker {
+	if maxConsecutive <= 0 {
+		maxConsecutive = DefaultMaxConsecutiveCompactions
+	}
+	return &CompactionBreaker{
+		maxConsecutive: maxConsecutive,
+	}
+}
+
+// Allow reports whether another compaction is permitted before the breaker trips.
+func (b *CompactionBreaker) Allow() bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.consecutiveCount < b.maxConsecutive
+}
+
+// RecordCompaction increments the consecutive compaction counter and reports
+// whether the breaker has now reached or exceeded its limit (tripped).
+func (b *CompactionBreaker) RecordCompaction() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.consecutiveCount++
+	return b.consecutiveCount >= b.maxConsecutive
+}
+
+// RecordSuccess resets the consecutive compaction counter after a clean non-compacted turn.
+func (b *CompactionBreaker) RecordSuccess() {
+	b.Reset()
+}
+
+// Reset clears the consecutive compaction counter.
+func (b *CompactionBreaker) Reset() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.consecutiveCount = 0
+	b.mu.Unlock()
+}
+
+// Tripped reports whether the breaker has tripped and is blocking further compactions.
+func (b *CompactionBreaker) Tripped() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.consecutiveCount >= b.maxConsecutive
+}
+
+// Count returns the current consecutive compaction count.
+func (b *CompactionBreaker) Count() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.consecutiveCount
+}
 
 // EstimateTextTokens estimates token count for a string (conservative heuristic:
 // CJK/non-ASCII runes ~1.5 chars/token, ASCII ~4 chars/token).
@@ -67,6 +170,13 @@ func EstimateMessagesTokens(msgs []ChatMessage) int {
 // while always preserving leading system prompts, the initial user task/constraints message,
 // and the most recent complete turn groups (keeping assistant tool_calls paired with tool results).
 func CompactMessages(msgs []ChatMessage, maxContextTokens int) ([]ChatMessage, bool) {
+	return CompactMessagesWithSkills(msgs, maxContextTokens, "")
+}
+
+// CompactMessagesWithSkills behaves like CompactMessages while also preserving
+// standingSkillPrompt verbatim immediately after the compaction boundary so
+// active Skill guidance is never lost to summarization or truncation.
+func CompactMessagesWithSkills(msgs []ChatMessage, maxContextTokens int, standingSkillPrompt string) ([]ChatMessage, bool) {
 	if len(msgs) == 0 {
 		return msgs, false
 	}
@@ -75,6 +185,16 @@ func CompactMessages(msgs []ChatMessage, maxContextTokens int) ([]ChatMessage, b
 	}
 	if EstimateMessagesTokens(msgs) <= maxContextTokens {
 		return msgs, false
+	}
+
+	skillText := strings.TrimSpace(standingSkillPrompt)
+	var skillMsg *ChatMessage
+	if skillText != "" {
+		m := ChatMessage{
+			Role:    "user",
+			Content: preservedSkillPromptHeader + skillText,
+		}
+		skillMsg = &m
 	}
 
 	// 1. Preserve all leading system messages.
@@ -90,25 +210,47 @@ func CompactMessages(msgs []ChatMessage, maxContextTokens int) ([]ChatMessage, b
 	prefix := make([]ChatMessage, prefixEnd)
 	copy(prefix, msgs[:prefixEnd])
 
-	remainder := msgs[prefixEnd:]
+	// Filter out previously injected preserved-skill boundary messages from remainder
+	// so repeated compactions re-emit a single clean verbatim block at the new boundary.
+	rawRemainder := msgs[prefixEnd:]
+	remainder := make([]ChatMessage, 0, len(rawRemainder))
+	for _, m := range rawRemainder {
+		if skillMsg != nil && m.Role == "user" && strings.HasPrefix(m.Content, preservedSkillPromptHeader) {
+			continue
+		}
+		remainder = append(remainder, m)
+	}
+
 	if len(remainder) == 0 {
 		// Only prefix exists; truncate oversized prefix content if still over budget.
 		compacted := truncateOversizedMessages(prefix, maxContextTokens)
-		return compacted, true
+		if skillMsg != nil {
+			compacted = append(compacted, *skillMsg)
+		}
+		return EnsureToolCallPairing(compacted), true
 	}
 
 	// 2. Group remainder into atomic turn groups so assistant tool_calls are never split from their tool results.
 	groups := groupAtomicTurns(remainder)
 	if len(groups) <= 1 {
-		out := append(prefix, remainder...)
+		out := make([]ChatMessage, 0, len(prefix)+1+len(remainder))
+		out = append(out, prefix...)
+		if skillMsg != nil {
+			out = append(out, *skillMsg)
+		}
+		out = append(out, remainder...)
 		out = truncateOversizedMessages(out, maxContextTokens)
-		return out, true
+		return EnsureToolCallPairing(out), true
 	}
 
 	// 3. Determine how many recent turn groups to keep while staying within budget.
 	prefixTokens := EstimateMessagesTokens(prefix)
-	// Reserve budget for the digest message (~600 tokens).
-	targetRecentBudget := maxContextTokens - prefixTokens - 600
+	skillTokens := 0
+	if skillMsg != nil {
+		skillTokens = EstimateMessageTokens(*skillMsg)
+	}
+	// Reserve budget for the digest message (~600 tokens) and verbatim skill guidance.
+	targetRecentBudget := maxContextTokens - prefixTokens - skillTokens - 600
 	if targetRecentBudget < maxContextTokens/4 {
 		targetRecentBudget = maxContextTokens / 4
 	}
@@ -122,7 +264,7 @@ func CompactMessages(msgs []ChatMessage, maxContextTokens int) ([]ChatMessage, b
 			break
 		}
 		// Even for the first group we must keep at least the latest turn group.
-		if keptCount >= 1 && recentTokens+gt > maxContextTokens-prefixTokens-200 {
+		if keptCount >= 1 && recentTokens+gt > maxContextTokens-prefixTokens-skillTokens-200 {
 			break
 		}
 		recentTokens += gt
@@ -144,8 +286,8 @@ func CompactMessages(msgs []ChatMessage, maxContextTokens int) ([]ChatMessage, b
 		recentMsgs = append(recentMsgs, groups[i]...)
 	}
 
-	// 4. Build structured Chinese digest for folded turns.
-	out := make([]ChatMessage, 0, len(prefix)+1+len(recentMsgs))
+	// 4. Build structured Chinese digest for folded turns, preserving active skills verbatim right after boundary.
+	out := make([]ChatMessage, 0, len(prefix)+2+len(recentMsgs))
 	out = append(out, prefix...)
 	if len(foldedMsgs) > 0 {
 		digest := buildChineseCompactionDigest(foldedMsgs, keepFrom)
@@ -154,15 +296,19 @@ func CompactMessages(msgs []ChatMessage, maxContextTokens int) ([]ChatMessage, b
 			Content: digest,
 		})
 	}
+	if skillMsg != nil {
+		out = append(out, *skillMsg)
+	}
+	protectEnd := len(out)
 	out = append(out, recentMsgs...)
 
 	// 5. Final safety pass: if still above budget (e.g. a single huge tool output in recent turns),
-	// truncate oversized tool outputs while preserving system prompt & initial user message.
+	// truncate oversized tool outputs while preserving system prompt, initial user message, digest, and skills.
 	if EstimateMessagesTokens(out) > maxContextTokens {
-		out = truncateOversizedToolOutputs(out, prefixEnd, maxContextTokens)
+		out = truncateOversizedToolOutputs(out, protectEnd, maxContextTokens)
 	}
 
-	return out, true
+	return EnsureToolCallPairing(out), true
 }
 
 // groupAtomicTurns groups messages so an assistant message with ToolCalls stays attached
@@ -284,7 +430,7 @@ func truncateOversizedMessages(msgs []ChatMessage, maxContextTokens int) []ChatM
 			break
 		}
 		for i := range out {
-			if out[i].Role == "system" {
+			if out[i].Role == "system" || strings.HasPrefix(out[i].Content, preservedSkillPromptHeader) {
 				continue
 			}
 			if utf8.RuneCountInString(out[i].Content) > maxChars {

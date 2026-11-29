@@ -296,6 +296,7 @@ type ToolSpec struct {
 	Category         string         `json:"category"`
 	Description      string         `json:"description"`
 	ParametersSchema map[string]any `json:"parameters_schema"`
+	ReadOnly         bool           `json:"read_only"`
 	Enabled          bool           `json:"enabled"`
 	CallCount        int64          `json:"call_count"`
 }
@@ -696,49 +697,53 @@ func SharedDomainToolDefinitions() []ToolDefinition {
 	}
 }
 
-// NewToolRegistry seeds all built-in Worker, Planner, and shared domain tools from canonical definitions.
+// NewToolRegistry seeds all built-in Worker, Planner, MainAgent, shared domain, and deferred discovery tools from canonical definitions.
 func NewToolRegistry() *ToolRegistry {
 	meta := map[string]struct {
 		display  string
 		category string
+		readOnly bool
 	}{
 		"fetch_page_and_js":    {display: "页面与 JS 测绘", category: "recon"},
 		"http_probe":           {display: "受控 HTTP 探测", category: "probe"},
-		"web_search":           {display: "联网情报检索", category: "recon"},
+		"web_search":           {display: "联网情报检索", category: "recon", readOnly: true},
 		"mail_allocate":        {display: "临时邮箱分配", category: "mail"},
 		"mail_wait_code":       {display: "邮件验证码提取", category: "mail"},
 		"record_asset":         {display: "资产图谱写入", category: "graph"},
 		"record_fact":          {display: "探索事实记录", category: "graph"},
 		"record_finding":       {display: "安全缺陷上报", category: "graph"},
-		"search_worker_traces": {display: "Worker 轨迹检索", category: "collab"},
-		"list_untested_assets": {display: "未测资产覆盖查询", category: "graph"},
-		"list_assets":          {display: "资产图谱检索", category: "graph"},
-		"list_companies":       {display: "企业主体汇总", category: "graph"},
-		"list_facts":           {display: "探索事实列表", category: "graph"},
-		"list_findings":        {display: "安全缺陷列表", category: "graph"},
-		"node_detail":          {display: "双图谱节点详情", category: "graph"},
-		"list_worker_traces":   {display: "Worker 轨迹索引", category: "collab"},
-		"get_worker_trace":     {display: "Worker 过程轨迹详情", category: "collab"},
-		"query_traffic":        {display: "染色流量检索", category: "traffic"},
-		"get_traffic_detail":   {display: "染色流量报文详情", category: "traffic"},
+		"search_worker_traces": {display: "Worker 轨迹检索", category: "collab", readOnly: true},
+		"list_untested_assets": {display: "未测资产覆盖查询", category: "graph", readOnly: true},
+		"list_assets":          {display: "资产图谱检索", category: "graph", readOnly: true},
+		"list_companies":       {display: "企业主体汇总", category: "graph", readOnly: true},
+		"list_facts":           {display: "探索事实列表", category: "graph", readOnly: true},
+		"list_findings":        {display: "安全缺陷列表", category: "graph", readOnly: true},
+		"node_detail":          {display: "双图谱节点详情", category: "graph", readOnly: true},
+		"list_worker_traces":   {display: "Worker 轨迹索引", category: "collab", readOnly: true},
+		"get_worker_trace":     {display: "Worker 过程轨迹详情", category: "collab", readOnly: true},
+		"query_traffic":        {display: "染色流量检索", category: "traffic", readOnly: true},
+		"get_traffic_detail":   {display: "染色流量报文详情", category: "traffic", readOnly: true},
 		"bind_finding_traffic": {display: "绑定缺陷流量证据", category: "traffic"},
 		"dispatch_intent":      {display: "派发探索意图", category: "planner"},
-		"list_active_works":    {display: "查看在途 Worker", category: "planner"},
+		"list_active_works":    {display: "查看在途 Worker", category: "planner", readOnly: true},
 		"steer_work":           {display: "纠偏运行中 Worker", category: "planner"},
 		"kill_work":            {display: "中止低效意图", category: "planner"},
 		"update_todos":         {display: "更新共享 TodoList", category: "planner"},
 		"prove_goal":           {display: "确认目标达成", category: "planner"},
 		"set_goals":            {display: "动态追加测试目标", category: "planner"},
 		"set_constraints":      {display: "动态设置运行约束", category: "planner"},
-		"expand_digest":        {display: "展开折叠图谱摘要", category: "planner"},
+		"expand_digest":        {display: "展开折叠图谱摘要", category: "planner", readOnly: true},
 		"edit_goal":            {display: "编辑测试目标", category: "mainagent"},
 		"delete_goal":          {display: "删除测试目标", category: "mainagent"},
 		"delete_constraint":    {display: "删除运行约束", category: "mainagent"},
 		"add_hint":             {display: "注入人工线索提示", category: "mainagent"},
+		"search_extra_tools":   {display: "检索延迟扩展工具", category: "mcp", readOnly: true},
+		"execute_extra_tool":   {display: "调用延迟扩展工具", category: "mcp"},
 	}
 
 	defs := append(allWorkerToolDefinitions(), PlannerToolDefinitions()...)
 	defs = append(defs, mainAgentExtraToolDefinitions()...)
+	defs = append(defs, DeferredDiscoveryToolDefinitions()...)
 	reg := &ToolRegistry{
 		tools: make(map[string]*ToolSpec, len(defs)),
 		order: make([]string, 0, len(defs)),
@@ -762,6 +767,7 @@ func NewToolRegistry() *ToolRegistry {
 			Category:         cat,
 			Description:      d.Description,
 			ParametersSchema: d.Parameters,
+			ReadOnly:         m.readOnly,
 			Enabled:          true,
 		}
 		reg.order = append(reg.order, d.Name)
@@ -818,6 +824,21 @@ func (r *ToolRegistry) IsEnabled(name string) bool {
 		return true
 	}
 	return t.Enabled
+}
+
+// IsReadOnly reports whether the named tool is safe for concurrent read-only execution.
+// Fail-closed: returns false when registry is nil or the tool is unknown (e.g. remote mcp_* tools).
+func (r *ToolRegistry) IsReadOnly(name string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	t, ok := r.tools[strings.TrimSpace(name)]
+	if !ok {
+		return false
+	}
+	return t.ReadOnly
 }
 
 // IncrementCallCount increments the runtime call counter for a tool.

@@ -99,19 +99,34 @@ func (m *Manager) ChatWithMainAgent(ctx context.Context, taskID, userMessage str
 				ToolCalls: resp.ToolCalls,
 			})
 
-			for _, tc := range resp.ToolCalls {
-				toolOut, actionDesc, didMutate := runner.executeMainAgentTool(ctx, tc.Name, tc.Arguments)
-				if actionDesc != "" {
-					actionsTaken = append(actionsTaken, actionDesc)
+			type mainAgentToolOutcome struct {
+				toolOut    string
+				actionDesc string
+				didMutate  bool
+			}
+
+			outcomes := agent.ExecuteToolCallsBatch(ctx, resp.ToolCalls, runner.isToolReadOnly, func(callCtx context.Context, tc agent.ToolCall) mainAgentToolOutcome {
+				toolOut, actionDesc, didMutate := runner.executeMainAgentTool(callCtx, tc.Name, tc.Arguments)
+				return mainAgentToolOutcome{
+					toolOut:    toolOut,
+					actionDesc: actionDesc,
+					didMutate:  didMutate,
 				}
-				if didMutate {
+			})
+
+			for i, tc := range resp.ToolCalls {
+				outcome := outcomes[i]
+				if outcome.actionDesc != "" {
+					actionsTaken = append(actionsTaken, outcome.actionDesc)
+				}
+				if outcome.didMutate {
 					mutated = true
 				}
 				messages = append(messages, agent.Message{
 					Role:       "tool",
 					ToolCallID: tc.ID,
 					Name:       tc.Name,
-					Content:    toolOut,
+					Content:    outcome.toolOut,
 				})
 			}
 		}
@@ -186,9 +201,18 @@ func (r *TaskRunner) chatForMainAgent(ctx context.Context, req agent.ChatRequest
 	plannerOverride := r.task.PlannerProfileID
 	r.mu.RUnlock()
 
+	req.Messages = agent.EnsureToolCallPairing(req.Messages)
+
 	maxContextTokens := r.maxContextTokensForChain(taskChain, plannerOverride)
-	if compacted, didCompact := agent.CompactMessages(req.Messages, maxContextTokens); didCompact {
-		req.Messages = compacted
+	breaker := r.compactionBreakerFor(agent.RoleMainAgent)
+	skillPrompt := r.standingSkillPrompt()
+	didCompact := false
+	if breaker.Allow() {
+		if compacted, ok := agent.CompactMessagesWithSkills(req.Messages, maxContextTokens, skillPrompt); ok {
+			req.Messages = agent.EnsureToolCallPairing(compacted)
+			didCompact = true
+			breaker.RecordCompaction()
+		}
 	}
 
 	if override == nil && r.manager != nil {
@@ -196,10 +220,38 @@ func (r *TaskRunner) chatForMainAgent(ctx context.Context, req agent.ChatRequest
 		override = r.manager.llmOverride
 		r.manager.mu.RUnlock()
 	}
-	if override != nil {
-		return override.ChatWithTools(ctx, req)
+
+	invoke := func(chatReq agent.ChatRequest) (agent.ChatResponse, error) {
+		chatReq.Messages = agent.EnsureToolCallPairing(chatReq.Messages)
+		if override != nil {
+			return override.ChatWithTools(ctx, chatReq)
+		}
+		resp, _, err := r.manager.llmPool.ChatForRole(ctx, agent.RoleMainAgent, taskChain, plannerOverride, chatReq, nil)
+		return resp, err
 	}
-	resp, _, err := r.manager.llmPool.ChatForRole(ctx, agent.RoleMainAgent, taskChain, plannerOverride, req, nil)
+
+	resp, err := invoke(req)
+	if err == nil {
+		if !didCompact {
+			breaker.RecordSuccess()
+		}
+		return resp, nil
+	}
+
+	if agent.IsContextLengthError(err) && breaker.Allow() {
+		emergencyBudget := maxContextTokens / 2
+		if est := agent.EstimateMessagesTokens(req.Messages) / 2; est > 0 && est < emergencyBudget {
+			emergencyBudget = est
+		}
+		if emergencyBudget < 256 {
+			emergencyBudget = 256
+		}
+		compacted, _ := agent.CompactMessagesWithSkills(req.Messages, emergencyBudget, skillPrompt)
+		req.Messages = agent.EnsureToolCallPairing(compacted)
+		breaker.RecordCompaction()
+		return invoke(req)
+	}
+
 	return resp, err
 }
 

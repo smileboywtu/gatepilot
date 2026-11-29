@@ -79,32 +79,35 @@ type DomainToolHandler interface {
 
 // ToolBoxConfig configures a worker ToolBox.
 type ToolBoxConfig struct {
-	Guard          *guardrails.Guard
-	Store          db.Store
-	BaseTransport  http.RoundTripper
-	Meta           recorder.Meta
-	MailChannel    mail.VerificationChannel
-	WebSearch      *WebSearcher
-	MCPManager     *mcp.Manager
-	Sink           GraphSink
-	HTTPTimeout    time.Duration
-	ToolRegistry   *ToolRegistry
-	AllowedTools   []string
-	PreExecuteHook func(ctx context.Context, intentID, toolName, rawArgs string) error
+	Guard                *guardrails.Guard
+	Store                db.Store
+	BaseTransport        http.RoundTripper
+	Meta                 recorder.Meta
+	MailChannel          mail.VerificationChannel
+	WebSearch            *WebSearcher
+	MCPManager           *mcp.Manager
+	Sink                 GraphSink
+	HTTPTimeout          time.Duration
+	ToolRegistry         *ToolRegistry
+	AllowedTools         []string
+	DeferredMCPThreshold int
+	PreExecuteHook       func(ctx context.Context, intentID, toolName, rawArgs string) error
 }
 
 // ToolBox provides guarded HTTP, mail, web search, MCP, graph, and trace tools to autonomous worker agents.
 // ALL target-probing HTTP traffic is routed strictly through guardrails.Guard + recorder.Transport.
 type ToolBox struct {
-	httpClient     *http.Client
-	guard          *guardrails.Guard
-	mailChannel    mail.VerificationChannel
-	webSearcher    *WebSearcher
-	mcpManager     *mcp.Manager
-	sink           GraphSink
-	toolRegistry   *ToolRegistry
-	allowedTools   map[string]struct{}
-	preExecuteHook func(ctx context.Context, intentID, toolName, rawArgs string) error
+	httpClient        *http.Client
+	guard             *guardrails.Guard
+	mailChannel       mail.VerificationChannel
+	webSearcher       *WebSearcher
+	mcpManager        *mcp.Manager
+	sink              GraphSink
+	toolRegistry      *ToolRegistry
+	allowedTools      map[string]struct{}
+	deferred          *DeferredToolRegistry
+	deferredThreshold int
+	preExecuteHook    func(ctx context.Context, intentID, toolName, rawArgs string) error
 }
 
 type trafficCaptureKey struct{}
@@ -164,24 +167,79 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 			}
 		}
 	}
+	threshold := cfg.DeferredMCPThreshold
+	if threshold <= 0 {
+		threshold = DefaultDeferredMCPThreshold
+	}
 	return &ToolBox{
 		httpClient: &http.Client{
 			Transport: transport,
 			Timeout:   timeout,
 		},
-		guard:          cfg.Guard,
-		mailChannel:    cfg.MailChannel,
-		webSearcher:    cfg.WebSearch,
-		mcpManager:     cfg.MCPManager,
-		sink:           cfg.Sink,
-		toolRegistry:   cfg.ToolRegistry,
-		allowedTools:   allowed,
-		preExecuteHook: cfg.PreExecuteHook,
+		guard:             cfg.Guard,
+		mailChannel:       cfg.MailChannel,
+		webSearcher:       cfg.WebSearch,
+		mcpManager:        cfg.MCPManager,
+		sink:              cfg.Sink,
+		toolRegistry:      cfg.ToolRegistry,
+		allowedTools:      allowed,
+		deferred:          NewDeferredToolRegistry(),
+		deferredThreshold: threshold,
+		preExecuteHook:    cfg.PreExecuteHook,
 	}
+}
+
+// DeferredRegistry returns the ToolBox's DeferredToolRegistry for inspection or tests.
+func (tb *ToolBox) DeferredRegistry() *DeferredToolRegistry {
+	if tb == nil {
+		return nil
+	}
+	return tb.deferred
+}
+
+func (tb *ToolBox) syncDeferredMCPTools() (directMCP []ToolDefinition, deferredActive bool) {
+	if tb == nil || tb.mcpManager == nil {
+		return nil, tb != nil && tb.deferred.Count() > 0
+	}
+	enabled := tb.mcpManager.ListEnabledTools()
+	mcpDefs := make([]ToolDefinition, 0, len(enabled))
+	for _, rt := range enabled {
+		if !tb.isToolEnabled(rt.QualifiedName) {
+			continue
+		}
+		desc := strings.TrimSpace(rt.Description)
+		if desc == "" {
+			desc = fmt.Sprintf("MCP 远端工具 %s", rt.Name)
+		}
+		params := rt.InputSchema
+		if len(params) == 0 {
+			params = map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			}
+		}
+		mcpDefs = append(mcpDefs, ToolDefinition{
+			Name:        rt.QualifiedName,
+			Description: desc,
+			Parameters:  params,
+		})
+	}
+	threshold := tb.deferredThreshold
+	if threshold <= 0 {
+		threshold = DefaultDeferredMCPThreshold
+	}
+	if len(mcpDefs) > threshold {
+		tb.deferred.Replace(mcpDefs)
+		return nil, true
+	}
+	tb.deferred.Clear()
+	return mcpDefs, false
 }
 
 // Definitions returns the JSON Schema tool definitions exposed to Worker LLMs,
 // respecting ToolRegistry enabled flags, optional per-agent AllowedTools, and enabled MCP remote tools.
+// When enabled MCP tools exceed DefaultDeferredMCPThreshold, overflow MCP tools are moved to
+// DeferredToolRegistry and replaced in the primary schema by search_extra_tools & execute_extra_tool.
 func (tb *ToolBox) Definitions() []ToolDefinition {
 	all := allWorkerToolDefinitions()
 	out := make([]ToolDefinition, 0, len(all))
@@ -191,27 +249,17 @@ func (tb *ToolBox) Definitions() []ToolDefinition {
 		}
 		out = append(out, d)
 	}
-	if tb != nil && tb.mcpManager != nil {
-		for _, rt := range tb.mcpManager.ListEnabledTools() {
-			if !tb.isToolEnabled(rt.QualifiedName) {
-				continue
-			}
-			desc := strings.TrimSpace(rt.Description)
-			if desc == "" {
-				desc = fmt.Sprintf("MCP 远端工具 %s", rt.Name)
-			}
-			params := rt.InputSchema
-			if len(params) == 0 {
-				params = map[string]any{
-					"type":       "object",
-					"properties": map[string]any{},
+	if tb != nil {
+		directMCP, deferredActive := tb.syncDeferredMCPTools()
+		if deferredActive {
+			for _, d := range DeferredDiscoveryToolDefinitions() {
+				if !tb.isToolEnabled(d.Name) {
+					continue
 				}
+				out = append(out, d)
 			}
-			out = append(out, ToolDefinition{
-				Name:        rt.QualifiedName,
-				Description: desc,
-				Parameters:  params,
-			})
+		} else {
+			out = append(out, directMCP...)
 		}
 	}
 	return out
@@ -223,6 +271,9 @@ func (tb *ToolBox) isToolEnabled(name string) bool {
 	}
 	if len(tb.allowedTools) > 0 {
 		if strings.HasPrefix(name, "mcp_") && tb.mcpManager != nil {
+			return true
+		}
+		if (name == "search_extra_tools" || name == "execute_extra_tool") && (tb.mcpManager != nil || tb.deferred.Count() > 0) {
 			return true
 		}
 		_, ok := tb.allowedTools[name]
@@ -515,12 +566,101 @@ func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs stri
 		"get_traffic_detail",
 		"bind_finding_traffic":
 		return tb.execDomainTool(ctx, toolName, rawArgs)
+	case "search_extra_tools":
+		return tb.execSearchExtraTools(rawArgs)
+	case "execute_extra_tool":
+		return tb.execExecuteExtraTool(ctx, intentID, rawArgs)
 	default:
 		if strings.HasPrefix(toolName, "mcp_") && tb.mcpManager != nil {
 			return tb.execMCPTool(ctx, toolName, rawArgs)
 		}
 		return "", fmt.Errorf("unknown tool: %s", toolName)
 	}
+}
+
+func (tb *ToolBox) execSearchExtraTools(rawArgs string) (string, error) {
+	if tb.mcpManager != nil {
+		tb.syncDeferredMCPTools()
+	}
+	var args struct {
+		Q     string `json:"q"`
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return "", fmt.Errorf("invalid search_extra_tools args: %w", err)
+	}
+	q := strings.TrimSpace(args.Q)
+	if q == "" {
+		q = strings.TrimSpace(args.Query)
+	}
+	matches := tb.deferred.Search(q, args.Limit)
+	if matches == nil {
+		matches = []ToolDefinition{}
+	}
+	return mustJSON(map[string]any{
+		"total_deferred": tb.deferred.Count(),
+		"matched":        len(matches),
+		"tools":          matches,
+	}), nil
+}
+
+func (tb *ToolBox) execExecuteExtraTool(ctx context.Context, intentID, rawArgs string) (string, error) {
+	if tb.mcpManager != nil {
+		tb.syncDeferredMCPTools()
+	}
+	var args struct {
+		ToolName  string          `json:"tool_name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return "", fmt.Errorf("invalid execute_extra_tool args: %w", err)
+	}
+	targetName := strings.TrimSpace(args.ToolName)
+	if targetName == "" {
+		return "", errors.New("tool_name is required")
+	}
+	if targetName == "execute_extra_tool" || targetName == "search_extra_tools" {
+		return "", fmt.Errorf("cannot recursively invoke %s via execute_extra_tool", targetName)
+	}
+	if _, ok := tb.deferred.Get(targetName); !ok {
+		return "", fmt.Errorf("deferred tool %q not found; call search_extra_tools to discover available tools", targetName)
+	}
+	if !tb.isToolEnabled(targetName) {
+		return "", fmt.Errorf("tool %s is disabled", targetName)
+	}
+
+	targetArgs := "{}"
+	trimmedArgs := strings.TrimSpace(string(args.Arguments))
+	if trimmedArgs != "" && trimmedArgs != "null" {
+		// Support both JSON object arguments and string-encoded JSON arguments.
+		if strings.HasPrefix(trimmedArgs, `"`) {
+			var asStr string
+			if err := json.Unmarshal(args.Arguments, &asStr); err != nil {
+				return "", fmt.Errorf("invalid execute_extra_tool arguments string: %w", err)
+			}
+			asStr = strings.TrimSpace(asStr)
+			if asStr != "" {
+				targetArgs = asStr
+			}
+		} else {
+			targetArgs = trimmedArgs
+		}
+	}
+
+	// Enforce Intercept / Custody PreExecuteHook on the underlying deferred tool name!
+	if tb.preExecuteHook != nil {
+		if err := tb.preExecuteHook(ctx, intentID, targetName, targetArgs); err != nil {
+			return "", err
+		}
+	}
+	if tb.toolRegistry != nil {
+		tb.toolRegistry.IncrementCallCount(targetName)
+	}
+	if strings.HasPrefix(targetName, "mcp_") && tb.mcpManager != nil {
+		return tb.execMCPTool(ctx, targetName, targetArgs)
+	}
+	return "", fmt.Errorf("no executor configured for deferred tool %s", targetName)
 }
 
 func (tb *ToolBox) execDomainTool(ctx context.Context, toolName, rawArgs string) (string, error) {
