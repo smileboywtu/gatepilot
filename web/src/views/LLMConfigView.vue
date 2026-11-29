@@ -95,7 +95,7 @@ const formApiKey = ref('')
 const formMaskedKey = ref('')
 const formProxyUrl = ref('')
 const formModel = ref('gpt-4o')
-const formMaxTokens = ref(32768)
+const formMaxTokens = ref(0)
 const formContextWindow = ref(128000)
 const formReasoningEffort = ref<ReasoningEffort>('default')
 const formEnabled = ref(true)
@@ -109,8 +109,9 @@ const fetchModelsHint = ref('')
 const fetchModelsError = ref('')
 
 const MAX_TOKEN_QUICK: Array<{ label: string; value: number }> = [
+  { label: '不限制（默认）', value: 0 },
   { label: '16K', value: 16384 },
-  { label: '32K（默认）', value: 32768 },
+  { label: '32K', value: 32768 },
   { label: '64K', value: 65536 },
 ]
 const CONTEXT_WINDOW_QUICK: Array<{ label: string; value: number }> = [
@@ -256,7 +257,7 @@ function openCreateModal() {
   formMaskedKey.value = ''
   formProxyUrl.value = ''
   formModel.value = 'gpt-4o'
-  formMaxTokens.value = 32768
+  formMaxTokens.value = 0
   formContextWindow.value = 128000
   formReasoningEffort.value = 'default'
   formEnabled.value = true
@@ -274,7 +275,7 @@ function openEditModal(profile: LLMProfile) {
   formMaskedKey.value = profile.masked_key || ''
   formProxyUrl.value = profile.proxy_url || ''
   formModel.value = profile.model
-  formMaxTokens.value = profile.max_tokens || 32768
+  formMaxTokens.value = Math.max(0, Number(profile.max_tokens) || 0)
   formContextWindow.value = profile.context_window || 128000
   formReasoningEffort.value = profile.reasoning_effort || (profile.thinking_enabled ? 'medium' : 'default')
   formEnabled.value = profile.enabled
@@ -360,7 +361,7 @@ async function handleSaveProfile() {
       base_url: formBaseUrl.value.trim(),
       proxy_url: formProxyUrl.value.trim(),
       model: formModel.value.trim(),
-      max_tokens: Math.max(512, Number(formMaxTokens.value) || 32768),
+      max_tokens: Math.max(0, Number(formMaxTokens.value) || 0),
       context_window: Math.max(4096, Number(formContextWindow.value) || 128000),
       thinking_enabled: isThinkingActiveEffort(formReasoningEffort.value),
       reasoning_effort: formReasoningEffort.value,
@@ -741,7 +742,9 @@ onMounted(() => {
               </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-slate-500">Max Tokens</span>
-                <span class="font-mono-code text-cyan-300">{{ (profile.max_tokens || 32768).toLocaleString() }}</span>
+                <span class="font-mono-code text-cyan-300">
+                  {{ profile.max_tokens > 0 ? profile.max_tokens.toLocaleString() : '不限制（默认）' }}
+                </span>
               </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-slate-500">上下文窗口</span>
@@ -1054,15 +1057,15 @@ onMounted(() => {
           <!-- 最大输出 Token -->
           <div class="sm:col-span-2">
             <div class="mb-1.5 flex flex-wrap items-center justify-between gap-1">
-              <label class="block text-xs font-medium text-slate-200">最大输出 Token（默认 32K / 32768）</label>
-              <span class="text-[11px] text-slate-500">支持手动输入任意数值或点选常用档位</span>
+              <label class="block text-xs font-medium text-slate-200">最大输出 Token（0 = 不限制 / 随模型默认）</label>
+              <span class="text-[11px] text-slate-500">OpenAI 设为 0 时不发送该字段；Anthropic 必传，设为 0 时自动按 32K 兜底</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <Input
                 :model-value="String(formMaxTokens)"
                 type="number"
                 class="w-36 font-mono-code"
-                @update:model-value="(v) => (formMaxTokens = Math.max(512, Number(v) || 32768))"
+                @update:model-value="(v) => (formMaxTokens = Math.max(0, Number(v) || 0))"
               />
               <div class="flex flex-wrap gap-1.5">
                 <button
@@ -1075,7 +1078,7 @@ onMounted(() => {
                       ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
                       : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:text-slate-200'
                   "
-                  :title="`${tk.value.toLocaleString()} tokens`"
+                  :title="tk.value === 0 ? '0（不发送 max_tokens，随模型默认）' : `${tk.value.toLocaleString()} tokens`"
                   @click="formMaxTokens = tk.value"
                 >
                   {{ tk.label }}

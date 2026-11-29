@@ -229,13 +229,22 @@ func elapsedMsFromCtx(ctx context.Context) int64 {
 	return 0
 }
 
+const (
+	defaultLLMConnectRetries = 2
+	defaultLLMEmptyRetries   = 2
+	defaultLLMRetryBackoff   = 400 * time.Millisecond
+)
+
 // EinoChatClient implements LLMClient on top of CloudWeGo Eino's official
 // ToolCallingChatModel implementations (openai.NewChatModel and claude.NewChatModel).
 type EinoChatClient struct {
-	cfg          LLMConfig
-	httpClient   *http.Client
-	chatModel    model.ToolCallingChatModel
-	usageTracker *LLMUsageTracker
+	cfg            LLMConfig
+	httpClient     *http.Client
+	chatModel      model.ToolCallingChatModel
+	usageTracker   *LLMUsageTracker
+	connectRetries int
+	emptyRetries   int
+	retryBackoff   time.Duration
 }
 
 // Compile-time assertion that EinoChatClient satisfies LLMClient.
@@ -270,10 +279,13 @@ func NewEinoChatClient(cfg LLMConfig, hc *http.Client) (*EinoChatClient, error) 
 	}
 
 	return &EinoChatClient{
-		cfg:          norm,
-		httpClient:   compatHC,
-		chatModel:    cm,
-		usageTracker: NewLLMUsageTracker(),
+		cfg:            norm,
+		httpClient:     compatHC,
+		chatModel:      cm,
+		usageTracker:   NewLLMUsageTracker(),
+		connectRetries: defaultLLMConnectRetries,
+		emptyRetries:   defaultLLMEmptyRetries,
+		retryBackoff:   defaultLLMRetryBackoff,
 	}, nil
 }
 
@@ -295,16 +307,16 @@ func (c *EinoChatClient) SetUsageTracker(tracker *LLMUsageTracker) {
 }
 
 func newEinoOpenAIModel(cfg LLMConfig, hc *http.Client) (model.ToolCallingChatModel, error) {
-	maxTokens := cfg.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = DefaultMaxTokens
-	}
 	ocfg := &openai.ChatModelConfig{
 		APIKey:     cfg.APIKey,
 		BaseURL:    cfg.BaseURL,
 		Model:      cfg.Model,
-		MaxTokens:  &maxTokens,
 		HTTPClient: hc,
+	}
+	// MaxTokens == 0 means omit max_tokens so the provider/model uses its native default limit.
+	if cfg.MaxTokens > 0 {
+		maxTokens := cfg.MaxTokens
+		ocfg.MaxTokens = &maxTokens
 	}
 	if cfg.ThinkingEnabled {
 		eff := NormalizeReasoningEffort(cfg.ReasoningEffort, true)
@@ -323,7 +335,8 @@ func newEinoOpenAIModel(cfg LLMConfig, hc *http.Client) (model.ToolCallingChatMo
 func newEinoClaudeModel(cfg LLMConfig, hc *http.Client) (model.ToolCallingChatModel, error) {
 	maxTokens := cfg.MaxTokens
 	if maxTokens <= 0 {
-		maxTokens = DefaultMaxTokens
+		// Anthropic Messages API requires max_tokens; fall back to 32K when configured as 0 (unlimited).
+		maxTokens = DefaultAnthropicMaxTokens
 	}
 	// anthropic-sdk-go appends /v1/messages to BaseURL; strip trailing /v1 if configured.
 	base := strings.TrimRight(cfg.BaseURL, "/")
@@ -361,8 +374,9 @@ func newEinoClaudeModel(cfg LLMConfig, hc *http.Client) (model.ToolCallingChatMo
 }
 
 // ChatWithTools executes a streaming tool-calling chat completion via Eino's
-// ToolCallingChatModel.Stream(), aggregating chunks with schema.ConcatMessages
-// and recording usage & latency via Eino callbacks.
+// ToolCallingChatModel.Stream(), aggregating chunks with schema.ConcatMessages,
+// recording usage & latency via Eino callbacks, and applying automatic connect/transient
+// retry + empty-response retry (ARTEX-style resilience).
 func (c *EinoChatClient) ChatWithTools(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	if strings.TrimSpace(c.cfg.APIKey) == "" {
 		return ChatResponse{}, ErrLLMNotConfigured
@@ -385,6 +399,71 @@ func (c *EinoChatClient) ChatWithTools(ctx context.Context, req ChatRequest) (Ch
 
 	opts := c.buildModelOptions(req)
 
+	connectRetries := c.connectRetries
+	if connectRetries < 0 {
+		connectRetries = 0
+	}
+	emptyRetries := c.emptyRetries
+	if emptyRetries < 0 {
+		emptyRetries = 0
+	}
+	baseBackoff := c.retryBackoff
+	if baseBackoff <= 0 {
+		baseBackoff = defaultLLMRetryBackoff
+	}
+
+	connectAttempt := 0
+	emptyAttempt := 0
+
+	for {
+		resp, err := c.chatWithToolsOnce(ctx, activeModel, einoMsgs, opts, req)
+		if err != nil {
+			if ctx.Err() != nil || ClassifyLLMError(err) != ErrClassTransient || connectAttempt >= connectRetries {
+				return ChatResponse{}, err
+			}
+			wait := baseBackoff * time.Duration(1<<connectAttempt)
+			connectAttempt++
+			if !sleepWithContext(ctx, wait) {
+				return ChatResponse{}, ctx.Err()
+			}
+			continue
+		}
+
+		// Empty-response retry: upstream returned HTTP 200 with neither text content nor tool calls.
+		if strings.TrimSpace(resp.Content) == "" && len(resp.ToolCalls) == 0 && emptyAttempt < emptyRetries {
+			wait := baseBackoff * time.Duration(1<<emptyAttempt)
+			emptyAttempt++
+			if !sleepWithContext(ctx, wait) {
+				return ChatResponse{}, ctx.Err()
+			}
+			continue
+		}
+
+		return resp, nil
+	}
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (c *EinoChatClient) chatWithToolsOnce(
+	ctx context.Context,
+	activeModel model.ToolCallingChatModel,
+	einoMsgs []*schema.Message,
+	opts []model.Option,
+	req ChatRequest,
+) (ChatResponse, error) {
 	cbHandler, waitUsage := NewUsageCallbackHandler(c.usageTracker)
 	runInfo := &callbacks.RunInfo{
 		Name:      c.cfg.Provider + ":" + c.cfg.Model,
@@ -477,8 +556,8 @@ func (c *EinoChatClient) buildModelOptions(req ChatRequest) []model.Option {
 	if maxTokens <= 0 {
 		maxTokens = c.cfg.MaxTokens
 	}
-	if maxTokens <= 0 {
-		maxTokens = DefaultMaxTokens
+	if maxTokens <= 0 && c.cfg.Provider == ProviderAnthropic {
+		maxTokens = DefaultAnthropicMaxTokens
 	}
 	if req.MaxTokens > 0 && req.MaxTokens != c.cfg.MaxTokens {
 		opts = append(opts, model.WithMaxTokens(maxTokens))

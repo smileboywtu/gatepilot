@@ -20,14 +20,15 @@ const (
 	ProviderOpenAI    = "openai"
 	ProviderAnthropic = "anthropic"
 
-	DefaultOpenAIBaseURL    = "https://api.openai.com/v1"
-	DefaultOpenAIModel      = "gpt-4o-mini"
-	DefaultAnthropicBaseURL = "https://api.anthropic.com"
-	DefaultAnthropicModel   = "claude-3-5-sonnet-latest"
-	DefaultAnthropicVersion = "2023-06-01"
-	DefaultMaxTokens        = 32768
-	DefaultContextWindow    = 128000
-	DefaultLLMTimeout       = 5 * time.Minute
+	DefaultOpenAIBaseURL      = "https://api.openai.com/v1"
+	DefaultOpenAIModel        = "gpt-4o-mini"
+	DefaultAnthropicBaseURL   = "https://api.anthropic.com"
+	DefaultAnthropicModel     = "claude-3-5-sonnet-latest"
+	DefaultAnthropicVersion   = "2023-06-01"
+	DefaultMaxTokens          = 0     // 0 = omit max_tokens (follow model default on OpenAI)
+	DefaultAnthropicMaxTokens = 32768 // Anthropic Messages API requires max_tokens; used when MaxTokens == 0
+	DefaultContextWindow      = 128000
+	DefaultLLMTimeout         = 5 * time.Minute
 
 	ReasoningEffortDefault = "default"
 	ReasoningEffortOff     = "off"
@@ -116,8 +117,8 @@ func (c LLMConfig) Normalize() LLMConfig {
 		}
 	}
 
-	if out.MaxTokens <= 0 {
-		out.MaxTokens = DefaultMaxTokens
+	if out.MaxTokens < 0 {
+		out.MaxTokens = 0
 	}
 	if out.ContextWindow <= 0 {
 		out.ContextWindow = DefaultContextWindow
@@ -134,7 +135,7 @@ func (c LLMConfig) Normalize() LLMConfig {
 func LoadLLMConfigFromEnv() LLMConfig {
 	maxTokens := DefaultMaxTokens
 	if raw := strings.TrimSpace(os.Getenv("GATEPILOT_LLM_MAX_TOKENS")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
 			maxTokens = v
 		}
 	}

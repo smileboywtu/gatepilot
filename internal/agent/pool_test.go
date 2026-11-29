@@ -32,7 +32,7 @@ func TestOpenAIReasoningEffortAndDefaultMaxTokens(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 1. Default max_tokens = 32768, thinking enabled with effort="max" -> mapped to "high"
+	// 1. Default max_tokens = 0 (omitted on OpenAI), thinking enabled with effort="max" -> mapped to "high"
 	c1, err := NewLLMClient(LLMConfig{
 		Provider:        ProviderOpenAI,
 		BaseURL:         srv.URL,
@@ -50,7 +50,7 @@ func TestOpenAIReasoningEffortAndDefaultMaxTokens(t *testing.T) {
 		t.Fatalf("c1 ChatWithTools: %v", err)
 	}
 
-	// 2. Default mode (do not send) -> reasoning_effort omitted
+	// 2. Default mode (do not send) -> reasoning_effort & max_tokens both omitted
 	c2, err := NewLLMClient(LLMConfig{
 		Provider:        ProviderOpenAI,
 		BaseURL:         srv.URL,
@@ -68,12 +68,13 @@ func TestOpenAIReasoningEffortAndDefaultMaxTokens(t *testing.T) {
 		t.Fatalf("c2 ChatWithTools: %v", err)
 	}
 
-	// 3. Thinking disabled -> reasoning_effort omitted
+	// 3. Explicit max_tokens=32768 + off mode -> max_tokens sent, reasoning_effort omitted
 	c3, err := NewLLMClient(LLMConfig{
 		Provider:        ProviderOpenAI,
 		BaseURL:         srv.URL,
 		APIKey:          "sk-test-1234567890",
 		Model:           "gpt-4o",
+		MaxTokens:       32768,
 		ThinkingEnabled: false,
 		ReasoningEffort: ReasoningEffortOff,
 	}, srv.Client())
@@ -91,8 +92,8 @@ func TestOpenAIReasoningEffortAndDefaultMaxTokens(t *testing.T) {
 	if len(payloads) != 3 {
 		t.Fatalf("expected 3 payloads, got %d", len(payloads))
 	}
-	if got := int(payloads[0]["max_tokens"].(float64)); got != 32768 {
-		t.Fatalf("expected default max_tokens=32768, got %d", got)
+	if _, exists := payloads[0]["max_tokens"]; exists {
+		t.Fatalf("expected max_tokens omitted when MaxTokens=0, got %v", payloads[0]["max_tokens"])
 	}
 	if got := payloads[0]["reasoning_effort"]; got != "high" {
 		t.Fatalf("expected reasoning_effort=high for max effort, got %v", got)
@@ -100,9 +101,116 @@ func TestOpenAIReasoningEffortAndDefaultMaxTokens(t *testing.T) {
 	if _, exists := payloads[1]["reasoning_effort"]; exists {
 		t.Fatalf("expected reasoning_effort omitted for default mode, got %v", payloads[1]["reasoning_effort"])
 	}
+	if got := int(payloads[2]["max_tokens"].(float64)); got != 32768 {
+		t.Fatalf("expected explicit max_tokens=32768, got %d", got)
+	}
 	if _, exists := payloads[2]["reasoning_effort"]; exists {
 		t.Fatalf("expected reasoning_effort omitted for off mode, got %v", payloads[2]["reasoning_effort"])
 	}
+}
+
+func TestEinoConnectAndEmptyResponseRetry(t *testing.T) {
+	t.Run("connect transient retry recovers on 3rd attempt", func(t *testing.T) {
+		var attempts int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts++
+			if attempts <= 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"message":"503 service unavailable"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"recovered"}}]}`))
+		}))
+		defer srv.Close()
+
+		c, err := NewEinoChatClient(LLMConfig{
+			Provider: ProviderOpenAI,
+			BaseURL:  srv.URL,
+			APIKey:   "sk-test-1234567890",
+			Model:    "gpt-4o",
+		}, srv.Client())
+		if err != nil {
+			t.Fatalf("NewEinoChatClient: %v", err)
+		}
+		c.retryBackoff = 1 * time.Millisecond
+
+		resp, err := c.ChatWithTools(context.Background(), ChatRequest{
+			Messages: []Message{{Role: "user", Content: "ping"}},
+		})
+		if err != nil {
+			t.Fatalf("expected recovery after transient retries, got err: %v", err)
+		}
+		if resp.Content != "recovered" || attempts != 3 {
+			t.Fatalf("expected content=recovered in 3 attempts, got content=%q attempts=%d", resp.Content, attempts)
+		}
+	})
+
+	t.Run("auth 401 does not waste connect retries", func(t *testing.T) {
+		var attempts int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts++
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid_api_key"}}`))
+		}))
+		defer srv.Close()
+
+		c, err := NewEinoChatClient(LLMConfig{
+			Provider: ProviderOpenAI,
+			BaseURL:  srv.URL,
+			APIKey:   "sk-bad-key",
+			Model:    "gpt-4o",
+		}, srv.Client())
+		if err != nil {
+			t.Fatalf("NewEinoChatClient: %v", err)
+		}
+		c.retryBackoff = 1 * time.Millisecond
+
+		_, err = c.ChatWithTools(context.Background(), ChatRequest{
+			Messages: []Message{{Role: "user", Content: "ping"}},
+		})
+		if err == nil {
+			t.Fatalf("expected 401 error")
+		}
+		if attempts != 1 {
+			t.Fatalf("expected 1 attempt for 401 auth error, got %d", attempts)
+		}
+	})
+
+	t.Run("empty response retry recovers on 3rd attempt", func(t *testing.T) {
+		var attempts int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			attempts++
+			w.Header().Set("Content-Type", "application/json")
+			if attempts <= 2 {
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":""}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"non-empty"}}]}`))
+		}))
+		defer srv.Close()
+
+		c, err := NewEinoChatClient(LLMConfig{
+			Provider: ProviderOpenAI,
+			BaseURL:  srv.URL,
+			APIKey:   "sk-test-1234567890",
+			Model:    "gpt-4o",
+		}, srv.Client())
+		if err != nil {
+			t.Fatalf("NewEinoChatClient: %v", err)
+		}
+		c.retryBackoff = 1 * time.Millisecond
+
+		resp, err := c.ChatWithTools(context.Background(), ChatRequest{
+			Messages: []Message{{Role: "user", Content: "hello"}},
+		})
+		if err != nil {
+			t.Fatalf("expected recovery after empty response retries, got err: %v", err)
+		}
+		if resp.Content != "non-empty" || attempts != 3 {
+			t.Fatalf("expected content=non-empty in 3 attempts, got content=%q attempts=%d", resp.Content, attempts)
+		}
+	})
 }
 
 func TestAnthropicThinkingBudgetClampingAndDefaultMaxTokens(t *testing.T) {
