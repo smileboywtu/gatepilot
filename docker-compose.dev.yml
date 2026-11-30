@@ -63,7 +63,6 @@ services:
       - "${GATEPILOT_WEB_PORT:-5173}:5173"
     volumes:
       - ./web:/app/web
-      - ./logo.svg:/app/logo.svg:ro
       - gatepilot_dev_web_node_modules:/app/web/node_modules
     command: sh -c "if [ ! -d node_modules/vite ]; then npm ci; fi && npm run dev -- --host 0.0.0.0 --port 5173"
 
