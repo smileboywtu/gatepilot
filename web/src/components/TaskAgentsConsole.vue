@@ -1,13 +1,27 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Bot, Brain, CheckCircle2, Cpu, ListChecks, MessageSquare, Wrench, XCircle } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  AlertCircle,
+  Bot,
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  ListChecks,
+  MessageSquare,
+  RefreshCw,
+  Wrench,
+  XCircle,
+} from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import TaskMainAgentChat from '@/components/TaskMainAgentChat.vue'
+import { listTaskAgentTraces } from '@/api/client'
 import { TODO_STATUS_META } from '@/api/fallbackData'
 import { formatTime } from '@/lib/utils'
-import type { ActivityEvent, ChatMessage, Intent, Task, TodoItem } from '@/api/types'
+import type { ActivityEvent, AgentTraceRecord, ChatMessage, Intent, Task, TodoItem } from '@/api/types'
 
 const props = defineProps<{
   taskId: string
@@ -32,26 +46,202 @@ const emit = defineEmits<{
 
 // 左侧当前选中的 Agent：'mainagent' | 'planner' | 'worker-1' | ...
 const selectedAgentId = ref<string>('mainagent')
+const plannerTraces = ref<AgentTraceRecord[]>([])
+const loadingPlannerTraces = ref(false)
+const expandedPlannerRounds = ref<Record<string, boolean>>({})
+let plannerTraceTimer: ReturnType<typeof setTimeout> | null = null
 
-// Planner 按轮次汇总（只读，所有轮次归拢在一个 Planner 面板）
-const plannerRounds = computed(() => {
-  const list = props.activities
+async function loadPlannerTraces() {
+  if (!props.taskId) return
+  loadingPlannerTraces.value = true
+  try {
+    const res = await listTaskAgentTraces(props.taskId, {
+      role: 'planner',
+      includeDetail: true,
+      limit: 500,
+    })
+    plannerTraces.value = res.traces
+  } catch {
+    // 兼容旧版后端或离线模式：静默回退到 activities
+  } finally {
+    loadingPlannerTraces.value = false
+  }
+}
+
+function scheduleLoadPlannerTraces() {
+  if (plannerTraceTimer) clearTimeout(plannerTraceTimer)
+  plannerTraceTimer = setTimeout(() => {
+    plannerTraceTimer = null
+    loadPlannerTraces()
+  }, 400)
+}
+
+onMounted(() => {
+  loadPlannerTraces()
+})
+
+onBeforeUnmount(() => {
+  if (plannerTraceTimer) {
+    clearTimeout(plannerTraceTimer)
+    plannerTraceTimer = null
+  }
+})
+
+watch(
+  () => props.taskId,
+  () => {
+    plannerTraces.value = []
+    expandedPlannerRounds.value = {}
+    loadPlannerTraces()
+  },
+)
+
+watch(
+  () => [selectedAgentId.value, props.activities.length],
+  ([agentId]) => {
+    if (agentId === 'planner') {
+      scheduleLoadPlannerTraces()
+    }
+  },
+)
+
+function stripWakeupPrefix(text: string): { wakeup: string; body: string } {
+  const trimmed = text.trim()
+  const m = trimmed.match(/^【唤醒：([^】]+)】\s*([\s\S]*)$/)
+  if (m) {
+    return { wakeup: m[1].trim(), body: (m[2] || '').trim() }
+  }
+  return { wakeup: '', body: trimmed }
+}
+
+function parseRoundNumber(runRef?: string): number | null {
+  if (!runRef) return null
+  const m = runRef.match(/round_(\d+)/i)
+  return m ? Number(m[1]) : null
+}
+
+function togglePlannerRound(key: string) {
+  expandedPlannerRounds.value = {
+    ...expandedPlannerRounds.value,
+    [key]: !expandedPlannerRounds.value[key],
+  }
+}
+
+interface PlannerRoundGroup {
+  key: string
+  roundNum: number
+  triggerReason: string
+  createdAt: string
+  thinkings: string[]
+  tools: Array<{
+    stepId: string
+    toolName: string
+    isError: boolean
+    arguments: string
+    summary: string
+    detail: string
+    createdAt: string
+  }>
+  errors: string[]
+  toolSummaryBadges: Array<{ name: string; count: number; hasError: boolean }>
+  primaryAct: ActivityEvent | null
+}
+
+// Planner 按真实轮次聚合（合并 agent_traces 工具调用 + planner_think，兼容无 trace 的旧历史任务）
+const plannerRounds = computed<PlannerRoundGroup[]>(() => {
+  const groupMap = new Map<string, PlannerRoundGroup>()
+
+  const ensureGroup = (roundNum: number, createdAt: string): PlannerRoundGroup => {
+    const key = `round_${roundNum}`
+    let g = groupMap.get(key)
+    if (!g) {
+      g = {
+        key,
+        roundNum,
+        triggerReason: '',
+        createdAt,
+        thinkings: [],
+        tools: [],
+        errors: [],
+        toolSummaryBadges: [],
+        primaryAct: null,
+      }
+      groupMap.set(key, g)
+    }
+    if (createdAt && (!g.createdAt || createdAt > g.createdAt)) {
+      g.createdAt = createdAt
+    }
+    return g
+  }
+
+  // 1. 先聚合 PG 持久化的结构化 agent_traces（含纯工具调用轮次 & 错误）
+  for (const tr of plannerTraces.value) {
+    const rNum = parseRoundNumber(tr.run_ref) ?? 0
+    const g = ensureGroup(rNum, tr.created_at)
+    if (tr.kind === 'thinking') {
+      const raw = (tr.detail || tr.summary || '').trim()
+      if (raw) {
+        const { wakeup, body } = stripWakeupPrefix(raw)
+        if (wakeup && !g.triggerReason) g.triggerReason = wakeup
+        if (body && !g.thinkings.includes(body)) g.thinkings.push(body)
+      }
+    } else if (tr.kind === 'tool_result') {
+      g.tools.push({
+        stepId: tr.step_id,
+        toolName: tr.tool_name || 'tool',
+        isError: Boolean(tr.is_error),
+        arguments: tr.arguments || '',
+        summary: tr.summary || '',
+        detail: tr.detail || '',
+        createdAt: tr.created_at,
+      })
+    } else if (tr.kind === 'error') {
+      const msg = (tr.detail || tr.summary || '').trim()
+      if (msg) g.errors.push(msg)
+    }
+  }
+
+  // 2. 合并实时活动流中的 planner_think（补充 trigger_reason 及兼容无 agent_traces 的旧任务）
+  const thinkActs = props.activities
     .filter((a) => a.type === 'planner_think')
     .slice()
-    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-  return list.map((act, idx) => {
+    .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+
+  for (let idx = 0; idx < thinkActs.length; idx++) {
+    const act = thinkActs[idx]
     const meta = act.metadata || {}
-    const roundNum = typeof meta.round === 'number' ? meta.round : list.length - idx
-    const subTurn = typeof meta.sub_turn === 'number' ? meta.sub_turn : 1
-    const triggerReason = typeof meta.trigger_reason === 'string' ? meta.trigger_reason : ''
-    return {
-      act,
-      roundNum,
-      subTurn,
-      triggerReason,
-      content: act.summary || act.detail || act.title || '',
+    const rNum = typeof meta.round === 'number' ? meta.round : idx + 1
+    const g = ensureGroup(rNum, act.created_at)
+    if (!g.primaryAct) g.primaryAct = act
+    const metaTrigger = typeof meta.trigger_reason === 'string' ? meta.trigger_reason.trim() : ''
+    const raw = (act.summary || act.detail || act.title || '').trim()
+    const { wakeup, body } = stripWakeupPrefix(raw)
+    if (!g.triggerReason) {
+      g.triggerReason = metaTrigger || wakeup
     }
-  })
+    if (body && !g.thinkings.some((t) => t === body || t.startsWith(body.slice(0, 40)))) {
+      g.thinkings.push(body)
+    }
+  }
+
+  // 3. 汇总每轮的工具胶囊并按轮次倒序输出
+  return Array.from(groupMap.values())
+    .map((g) => {
+      const counts = new Map<string, { count: number; hasError: boolean }>()
+      for (const tool of g.tools) {
+        const cur = counts.get(tool.toolName) || { count: 0, hasError: false }
+        cur.count++
+        if (tool.isError) cur.hasError = true
+        counts.set(tool.toolName, cur)
+      }
+      g.toolSummaryBadges = Array.from(counts.entries()).map(([name, info]) => ({
+        name,
+        count: info.count,
+        hasError: info.hasError,
+      }))
+      return g
+    })
+    .sort((a, b) => b.roundNum - a.roundNum || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
 })
 
 // 按不同 Worker 独立分组（只读，各自展示自己的工具执行输入输出轨迹）
@@ -304,6 +494,16 @@ function compactText(raw: unknown, maxLen = 140): string {
           </div>
           <div class="flex items-center gap-2">
             <Button
+              variant="ghost"
+              size="sm"
+              class="h-8 px-2 text-xs"
+              :disabled="loadingPlannerTraces"
+              title="刷新 Planner 持久化执行轨迹"
+              @click="loadPlannerTraces"
+            >
+              <RefreshCw class="h-3.5 w-3.5" :class="loadingPlannerTraces && 'animate-spin'" />
+            </Button>
+            <Button
               variant="outline"
               size="sm"
               class="h-8 px-2.5 text-xs"
@@ -362,24 +562,109 @@ function compactText(raw: unknown, maxLen = 140): string {
         <div v-else class="max-h-[600px] space-y-2.5 overflow-y-auto pr-1">
           <div
             v-for="item in plannerRounds"
-            :key="item.act.id"
-            class="rounded-xl border border-neutral-200 bg-neutral-50/70 p-3.5 transition-colors hover:border-neutral-400 hover:bg-white cursor-pointer"
-            @click="emit('inspectExecution', item.act)"
+            :key="item.key"
+            class="rounded-xl border border-neutral-200 bg-neutral-50/70 p-3.5 transition-colors hover:border-neutral-300 hover:bg-white"
           >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-2">
+            <!-- 轮次头部：Round #N + 唤醒原因（不重复）+ 工具调用胶囊 + 展开切换 -->
+            <div
+              class="flex flex-wrap items-start justify-between gap-2 cursor-pointer"
+              @click="togglePlannerRound(item.key)"
+            >
+              <div class="flex min-w-0 flex-wrap items-center gap-1.5">
                 <Badge variant="default" class="font-mono-code text-[11px]">
-                  Round #{{ item.roundNum }}<template v-if="item.subTurn > 1">.{{ item.subTurn }}</template>
+                  Round #{{ item.roundNum }}
                 </Badge>
                 <span v-if="item.triggerReason" class="text-xs font-medium text-neutral-700">
                   {{ item.triggerReason }}
                 </span>
+                <Badge
+                  v-for="tb in item.toolSummaryBadges"
+                  :key="tb.name"
+                  :variant="tb.hasError ? 'coral' : 'cyan'"
+                  class="font-mono-code text-[11px]"
+                >
+                  <Wrench class="h-3 w-3" />
+                  <span>{{ tb.name }}</span>
+                  <span v-if="tb.count > 1" class="opacity-80">×{{ tb.count }}</span>
+                </Badge>
+                <Badge v-if="item.errors.length" variant="coral" class="text-[11px]">
+                  <AlertCircle class="h-3 w-3" />
+                  <span>错误 ×{{ item.errors.length }}</span>
+                </Badge>
               </div>
-              <span class="font-mono-code text-xs text-neutral-500">{{ formatTime(item.act.created_at) }}</span>
+              <div class="flex shrink-0 items-center gap-2">
+                <span class="font-mono-code text-xs text-neutral-500">{{ formatTime(item.createdAt) }}</span>
+                <ChevronUp v-if="expandedPlannerRounds[item.key]" class="h-4 w-4 text-neutral-500" />
+                <ChevronDown v-else class="h-4 w-4 text-neutral-500" />
+              </div>
             </div>
-            <p class="mt-2 line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed text-neutral-800">
-              {{ item.content }}
+
+            <!-- 思考内容（折叠时显示精简 3 行，展开时显示当轮全部子回合完整思考） -->
+            <div v-if="item.thinkings.length" class="mt-2 space-y-2">
+              <p
+                v-if="!expandedPlannerRounds[item.key]"
+                class="line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-neutral-800 cursor-pointer"
+                @click="togglePlannerRound(item.key)"
+              >
+                {{ item.thinkings[0] }}
+              </p>
+              <template v-else>
+                <div
+                  v-for="(th, idx) in item.thinkings"
+                  :key="`${item.key}_th_${idx}`"
+                  class="rounded-lg border border-neutral-200/80 bg-white px-3 py-2 text-xs leading-relaxed text-neutral-800 whitespace-pre-wrap"
+                >
+                  <div v-if="item.thinkings.length > 1" class="mb-1 font-mono-code text-[10px] font-semibold text-neutral-400">
+                    子回合思考 #{{ idx + 1 }}
+                  </div>
+                  {{ th }}
+                </div>
+              </template>
+            </div>
+            <p
+              v-else-if="item.tools.length"
+              class="mt-2 text-xs italic text-neutral-500"
+            >
+              本轮仅执行工具调用（无额外文本思考），点击展开查看 {{ item.tools.length }} 次工具调用明细。
             </p>
+
+            <!-- 错误摘要 -->
+            <div
+              v-if="item.errors.length"
+              class="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+            >
+              {{ item.errors[0] }}
+            </div>
+
+            <!-- 展开态：当轮所有工具调用入参 & 返回明细 -->
+            <div
+              v-if="expandedPlannerRounds[item.key] && item.tools.length"
+              class="mt-2.5 space-y-1.5 border-t border-neutral-200 pt-2.5"
+            >
+              <div class="text-[11px] font-semibold text-neutral-500">
+                本轮工具执行明细（{{ item.tools.length }} 次）
+              </div>
+              <div
+                v-for="tool in item.tools"
+                :key="tool.stepId"
+                class="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <CheckCircle2 v-if="!tool.isError" class="h-3.5 w-3.5 text-emerald-600" />
+                    <XCircle v-else class="h-3.5 w-3.5 text-red-600" />
+                    <span class="font-mono-code font-semibold text-neutral-950">{{ tool.toolName }}</span>
+                  </div>
+                  <span class="font-mono-code text-[11px] text-neutral-400">{{ formatTime(tool.createdAt) }}</span>
+                </div>
+                <div v-if="tool.arguments" class="mt-1 truncate font-mono-code text-[11px] text-neutral-500" :title="tool.arguments">
+                  入参：{{ compactText(tool.arguments, 180) }}
+                </div>
+                <div v-if="tool.detail || tool.summary" class="mt-1 whitespace-pre-wrap break-all font-mono-code text-[11px] text-neutral-700">
+                  返回：{{ compactText(tool.detail || tool.summary, 320) }}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </Card>

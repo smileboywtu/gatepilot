@@ -912,3 +912,25 @@ export interface PatchFindingResponse {
   finding: CentralFinding
   history_entry: FindingStatusHistoryRecord
 }
+
+export interface AgentTraceRecord {
+  id?: number
+  task_id: string
+  actor_role: 'planner' | 'main_agent' | 'goals' | 'retester' | string
+  run_ref?: string
+  step_id: string
+  kind: 'thinking' | 'tool_result' | 'result' | 'error' | string
+  tool_name?: string
+  is_error?: boolean
+  arguments?: string
+  summary: string
+  detail?: string
+  created_at: string
+}
+
+export interface AgentTracesResponse {
+  task_id: string
+  count: number
+  include_detail: boolean
+  traces: AgentTraceRecord[]
+}

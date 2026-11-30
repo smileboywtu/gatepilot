@@ -2,6 +2,7 @@ import { FALLBACK_PRESETS, FALLBACK_TEMPLATES } from './fallbackData'
 import type {
   ActivityEvent,
   AgentProfile,
+  AgentTracesResponse,
   ApprovalDecision,
   ApprovalRecord,
   AssetGraphResponse,
@@ -938,4 +939,26 @@ export async function patchFinding(
     method: 'PATCH',
     body: JSON.stringify(payload),
   })
+}
+
+export async function listTaskAgentTraces(
+  taskId: string,
+  params?: { role?: string; runRef?: string; q?: string; limit?: number; includeDetail?: boolean },
+): Promise<AgentTracesResponse> {
+  const sp = new URLSearchParams()
+  if (params?.role) sp.set('role', params.role)
+  if (params?.runRef) sp.set('run_ref', params.runRef)
+  if (params?.q) sp.set('q', params.q)
+  if (params?.limit) sp.set('limit', String(params.limit))
+  if (params?.includeDetail) sp.set('include_detail', 'true')
+  const qs = sp.toString() ? `?${sp.toString()}` : ''
+  const data = await requestJson<Partial<AgentTracesResponse>>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/agent-traces${qs}`,
+  )
+  return {
+    task_id: data.task_id ?? taskId,
+    count: data.count ?? (data.traces?.length ?? 0),
+    include_detail: Boolean(data.include_detail),
+    traces: data.traces ?? [],
+  }
 }
