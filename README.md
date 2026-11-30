@@ -38,8 +38,11 @@ go test -race ./...
 ### 方式二：Docker Compose 全栈容器启动（PostgreSQL + API + Web）
 
 ```bash
-# 一键拉起 PostgreSQL (15432) + Go API (18888) + Vue 3 控制台 (5173)
-# 持久化数据默认存放在 ./data（可通过 GATEPILOT_DATA_HOST_DIR 环境变量覆盖）
+# 1. 复制环境变量模板并按需修改（.env 已被 .gitignore 忽略，不会提交到仓库）
+cp .env.sample .env
+
+# 2. 一键拉起 PostgreSQL (15432) + Go API (18888) + Vue 3 控制台 (5173)
+# 持久化数据默认存放在 ./data（可在 .env 中通过 GATEPILOT_DATA_HOST_DIR 覆盖）
 docker compose -f docker-compose.dev.yml up -d --build
 ```
 
