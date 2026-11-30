@@ -932,34 +932,157 @@ async function loadAll() {
   }
 }
 
+// 后台防抖刷新定时器与并发单飞锁，避免高频 SSE 事件触发全量重绘闪屏
+let summaryRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let graphRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let goalsRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let approvalsRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let chatRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let summaryInFlight = false
+let graphInFlight = false
+
+function clearDebounceTimers() {
+  if (summaryRefreshTimer) {
+    clearTimeout(summaryRefreshTimer)
+    summaryRefreshTimer = null
+  }
+  if (graphRefreshTimer) {
+    clearTimeout(graphRefreshTimer)
+    graphRefreshTimer = null
+  }
+  if (goalsRefreshTimer) {
+    clearTimeout(goalsRefreshTimer)
+    goalsRefreshTimer = null
+  }
+  if (approvalsRefreshTimer) {
+    clearTimeout(approvalsRefreshTimer)
+    approvalsRefreshTimer = null
+  }
+  if (chatRefreshTimer) {
+    clearTimeout(chatRefreshTimer)
+    chatRefreshTimer = null
+  }
+}
+
+function mergeBroadcasts(current: BroadcastItem[], incoming: BroadcastItem[]): BroadcastItem[] {
+  const byId = new Map<string, BroadcastItem>()
+  for (const item of current) byId.set(item.id, item)
+  for (const item of incoming) byId.set(item.id, item)
+  return Array.from(byId.values())
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, 200)
+}
+
 async function refreshTaskSummary() {
+  if (summaryInFlight) return
+  summaryInFlight = true
   try {
-    const detail = await getTask(props.taskId)
+    const [detail, usageRes] = await Promise.all([
+      getTask(props.taskId),
+      getLLMUsage().catch(() => llmUsage.value),
+    ])
     task.value = detail.task
-    todos.value = detail.todos || todos.value
-    intents.value = detail.intents || intents.value
+    if (detail.todos) {
+      const nextTodos = detail.todos
+      if (JSON.stringify(nextTodos) !== JSON.stringify(todos.value)) {
+        todos.value = nextTodos
+      }
+    }
+    if (detail.intents) {
+      const nextIntents = detail.intents
+      if (JSON.stringify(nextIntents) !== JSON.stringify(intents.value)) {
+        intents.value = nextIntents
+      }
+    }
     if (detail.broadcasts?.length) {
-      broadcasts.value = [...detail.broadcasts].sort(
-        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
-      )
+      const merged = mergeBroadcasts(broadcasts.value, detail.broadcasts)
+      if (merged.length !== broadcasts.value.length || merged[0]?.id !== broadcasts.value[0]?.id) {
+        broadcasts.value = merged
+      }
+    }
+    if (usageRes) {
+      llmUsage.value = usageRes
     }
   } catch {
     // 忽略后台增量刷新失败
+  } finally {
+    summaryInFlight = false
   }
 }
 
 async function refreshGraphAndFindings() {
-  const [graph, findingList, traffic, globalAssets] = await Promise.all([
-    getTaskGraph(props.taskId).catch(() => graphData.value),
-    getTaskFindings(props.taskId).catch(() => findings.value),
-    listTraffic(props.taskId).catch(() => trafficRecords.value),
-    getAssetGraph().catch(() => ({ nodes: assetGraphNodes.value, edges: assetGraphEdges.value })),
-  ])
-  graphData.value = graph
-  findings.value = findingList
-  trafficRecords.value = traffic
-  assetGraphNodes.value = globalAssets.nodes
-  assetGraphEdges.value = globalAssets.edges
+  if (graphInFlight) return
+  graphInFlight = true
+  try {
+    const [graph, findingList, traffic, globalAssets] = await Promise.all([
+      getTaskGraph(props.taskId).catch(() => graphData.value),
+      getTaskFindings(props.taskId).catch(() => findings.value),
+      listTraffic(props.taskId).catch(() => trafficRecords.value),
+      getAssetGraph().catch(() => ({ nodes: assetGraphNodes.value, edges: assetGraphEdges.value })),
+    ])
+    if (
+      graph.nodes.length !== graphData.value.nodes.length ||
+      graph.edges.length !== graphData.value.edges.length ||
+      graph.anchors.length !== graphData.value.anchors.length
+    ) {
+      graphData.value = graph
+    }
+    if (findingList.length !== findings.value.length || findingList[0]?.id !== findings.value[0]?.id) {
+      findings.value = findingList
+    }
+    if (traffic.length !== trafficRecords.value.length || traffic[0]?.id !== trafficRecords.value[0]?.id) {
+      trafficRecords.value = traffic
+    }
+    if (
+      globalAssets.nodes.length !== assetGraphNodes.value.length ||
+      globalAssets.edges.length !== assetGraphEdges.value.length
+    ) {
+      assetGraphNodes.value = globalAssets.nodes
+      assetGraphEdges.value = globalAssets.edges
+    }
+  } finally {
+    graphInFlight = false
+  }
+}
+
+function scheduleRefreshSummary(delayMs = 1000) {
+  if (summaryRefreshTimer) return
+  summaryRefreshTimer = setTimeout(() => {
+    summaryRefreshTimer = null
+    refreshTaskSummary()
+  }, delayMs)
+}
+
+function scheduleRefreshGraphAndFindings(delayMs = 1500) {
+  if (graphRefreshTimer) return
+  graphRefreshTimer = setTimeout(() => {
+    graphRefreshTimer = null
+    refreshGraphAndFindings()
+  }, delayMs)
+}
+
+function scheduleRefreshGoals(delayMs = 800) {
+  if (goalsRefreshTimer) return
+  goalsRefreshTimer = setTimeout(() => {
+    goalsRefreshTimer = null
+    refreshGoalsAndConstraints()
+  }, delayMs)
+}
+
+function scheduleRefreshApprovals(delayMs = 800) {
+  if (approvalsRefreshTimer) return
+  approvalsRefreshTimer = setTimeout(() => {
+    approvalsRefreshTimer = null
+    refreshApprovals()
+  }, delayMs)
+}
+
+function scheduleRefreshChat(delayMs = 500) {
+  if (chatRefreshTimer) return
+  chatRefreshTimer = setTimeout(() => {
+    chatRefreshTimer = null
+    refreshChat()
+  }, delayMs)
 }
 
 function connectSSE() {
@@ -980,30 +1103,31 @@ function connectSSE() {
           broadcasts.value = [b, ...broadcasts.value].slice(0, 200)
         }
         if (b?.category === 'wrapup' || b?.category === 'lifecycle') {
-          refreshTaskSummary()
+          scheduleRefreshSummary(400)
         }
       }
       if (!activities.value.some((a) => a.id === event.id)) {
-        activities.value = [event, ...activities.value].slice(0, 300)
+        activities.value = [event, ...activities.value].slice(0, 500)
       }
       if (event.type === 'todo_updated' || event.type === 'task_status') {
-        refreshTaskSummary()
+        scheduleRefreshSummary(800)
       }
       if (
         event.type === 'graph_updated' ||
         event.type === 'finding_created' ||
         event.type === 'worker_tool_result'
       ) {
-        refreshGraphAndFindings()
+        scheduleRefreshGraphAndFindings(1500)
+        scheduleRefreshSummary(1500)
       }
       if (event.type === 'approval_required' || event.type === 'approval_decided') {
-        refreshApprovals()
+        scheduleRefreshApprovals(500)
       }
       if (event.type === 'goal_updated' || event.type === 'constraint_updated') {
-        refreshGoalsAndConstraints()
+        scheduleRefreshGoals(600)
       }
       if (event.type === 'mainagent_chat') {
-        refreshChat()
+        scheduleRefreshChat(400)
       }
     },
   })
@@ -1018,7 +1142,8 @@ async function handleControl(action: 'start' | 'pause' | 'resume' | 'stop') {
     if (action === 'pause') task.value = await pauseTask(props.taskId)
     if (action === 'resume') task.value = await resumeTask(props.taskId)
     if (action === 'stop') task.value = await stopTask(props.taskId)
-    await loadAll()
+    await refreshTaskSummary()
+    scheduleRefreshGraphAndFindings(500)
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '执行任务控制操作失败'
   } finally {
@@ -1081,14 +1206,19 @@ onMounted(() => {
   connectSSE()
   document.addEventListener('click', handleDocumentClick)
   clockTimer = setInterval(() => {
-    nowTs.value = Date.now()
+    const st = task.value?.status
+    if (st === 'running' || st === 'wrapping_up') {
+      nowTs.value = Date.now()
+    }
   }, 1000)
 })
 
 watch(
   () => props.taskId,
   () => {
+    clearDebounceTimers()
     selectedTaskAssetId.value = null
+    selectedExecution.value = null
     if (props.initialTab) {
       activeTab.value = props.initialTab
     }
@@ -1107,6 +1237,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  clearDebounceTimers()
   unsubscribeSSE?.()
   document.removeEventListener('click', handleDocumentClick)
   if (clockTimer) clearInterval(clockTimer)
