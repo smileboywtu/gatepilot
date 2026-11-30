@@ -1857,14 +1857,15 @@ onBeforeUnmount(() => {
         </Button>
 
         <Button
-          v-if="task && (task.status === 'pending' || task.status === 'failed')"
+          v-if="task && (task.status === 'pending' || task.status === 'failed' || task.status === 'completed' || task.status === 'stopped')"
           variant="primary"
           size="sm"
           :disabled="actionBusy"
+          :title="task.status === 'completed' || task.status === 'stopped' ? '保留已有资产、图谱与发现，重新唤醒任务继续探索' : '启动自主探索任务'"
           @click="handleControl('start')"
         >
           <Play class="h-3.5 w-3.5" />
-          <span>启动</span>
+          <span>{{ task.status === 'completed' || task.status === 'stopped' ? '继续探索' : '启动' }}</span>
         </Button>
         <Button
           v-if="task?.status === 'running'"

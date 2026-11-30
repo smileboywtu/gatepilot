@@ -964,6 +964,9 @@ func (r *TaskRunner) addGoalInternal(text string, isPrimary bool, category, acto
 		Detail: fmt.Sprintf("新增目标 [%s]: %s", goalID, text),
 		At:     now,
 	})
+	if actor != "decomposer" && actor != "engine" {
+		r.reviveTask(fmt.Sprintf("新增目标 [%s]: %s", goalID, title))
+	}
 	return g, nil
 }
 
@@ -1046,6 +1049,9 @@ func (r *TaskRunner) editGoalInternal(goalID, text, status, actor string) (agent
 		Detail: fmt.Sprintf("目标已更新 [%s]: %s", updated.ID, updated.Description),
 		At:     now,
 	})
+	if updated.Status != "proven" && updated.Status != "cancelled" {
+		r.reviveTask(fmt.Sprintf("目标已更新 [%s]: %s", updated.ID, updated.Title))
+	}
 	return updated, nil
 }
 
@@ -1527,7 +1533,9 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 		r.mu.Unlock()
 		return ErrTaskRunning
 	}
-	isResumeColdStart := r.task.Status == TaskStatusPaused && r.plannerCancel == nil
+	prevStatus := r.task.Status
+	isResumeColdStart := prevStatus == TaskStatusPaused && r.plannerCancel == nil
+	isRevive := prevStatus == TaskStatusCompleted || prevStatus == TaskStatusStopped || prevStatus == TaskStatusFailed
 
 	settings := r.manager.GetSettings()
 	timeoutDur := r.timeoutOverride
@@ -1660,6 +1668,8 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	}
 	if isResumeColdStart {
 		r.emitBroadcast("info", "lifecycle", "任务已从重启暂停状态恢复运行", fmt.Sprintf("已重新拉起 Planner 与 %d 个并发 Worker，继续基于已有探索图推进", workerCount), "engine")
+	} else if isRevive {
+		r.emitBroadcast("info", "lifecycle", "任务已重新唤醒继续探索", fmt.Sprintf("保留已有资产、图谱与发现，已重新拉起 Planner 与 %d 个并发 Worker 继续推进新目标", workerCount), "engine")
 	} else {
 		r.emitBroadcast("info", "lifecycle", "自主探索任务已启动", fmt.Sprintf("目标：%s，并发 Worker：%d，超时上限：%s", targetURL, workerCount, timeoutLabel), "engine")
 		// Round-0 Goal & Constraint Decomposer: runs before Round 1 Planner wakes when user provided
@@ -1692,6 +1702,51 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 		At:     now,
 	})
 	return nil
+}
+
+// reviveTask restarts a paused or terminal (completed / stopped / failed) task when a user
+// or MainAgent adds/edits an unfinished goal, mirroring Artex's reviveTask semantics.
+// Never auto-starts a brand-new pending task that the operator hasn't started yet.
+func (r *TaskRunner) reviveTask(reason string) bool {
+	if r == nil || r.manager == nil {
+		return false
+	}
+	r.mu.RLock()
+	st := r.task.Status
+	client := r.llmClient
+	r.mu.RUnlock()
+
+	switch st {
+	case TaskStatusPaused:
+		if err := r.resume(); err != nil {
+			log.Printf("reviveTask: resume failed: %v", err)
+			return false
+		}
+		return true
+	case TaskStatusCompleted, TaskStatusStopped, TaskStatusFailed:
+		if client == nil {
+			r.manager.mu.RLock()
+			client = r.manager.llmOverride
+			r.manager.mu.RUnlock()
+		}
+		if client == nil && !r.manager.llmPool.HasConfiguredProfile() {
+			return false
+		}
+		if err := r.start(client); err != nil {
+			log.Printf("reviveTask: start failed: %v", err)
+			return false
+		}
+		if strings.TrimSpace(reason) != "" {
+			r.emitTrigger(TriggerEvent{
+				Kind:   TriggerGoalAdded,
+				Detail: reason,
+				At:     time.Now().UTC(),
+			})
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *TaskRunner) deadlineWatcher(ctx context.Context, _ time.Duration) {
