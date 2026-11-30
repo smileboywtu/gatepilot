@@ -596,6 +596,64 @@ func TestWorkerTraceProgressiveDisclosureAndSelfExclusion(t *testing.T) {
 	}
 }
 
+func TestAgentTracePersistenceAndIsolation(t *testing.T) {
+	ctx := context.Background()
+	store := db.NewMemStore()
+	mgr := NewManager(ManagerConfig{Store: store})
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		TargetURL: "https://agent-trace.acme.test",
+		Note:      "禁止访问 /pay 接口，仅限测试 /register",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	runner, _ := mgr.getRunner(task.ID)
+
+	// Record traces across all 4 non-worker roles.
+	runner.appendAgentTrace(agent.RolePlanner, "round_1", "", "thinking", "", false, "", "Planner决定先探测注册入口\n第二行细节", "完整思考内容含 PLANNER_DEEP_KEY")
+	runner.appendAgentTrace(agent.RolePlanner, "round_1", "", "tool_result", "dispatch_intent", false, `{"title":"探测注册"}`, `dispatch_intent: {"ok":true}`, `{"ok":true,"intent_id":"int_p1"}`)
+	runner.appendAgentTrace(agent.RoleMainAgent, "chatrun_1", "", "result", "", false, "重点测短信接口", "已新增约束并唤醒 Planner", "已新增约束并唤醒 Planner")
+	runner.appendAgentTrace(agent.RoleGoals, "round_0", "", "result", "", false, "", "Round-0 目标与约束拆解完成", "Round-0 目标与约束拆解完成")
+	runner.appendAgentTrace(agent.RoleRetester, "finding_f1", "", "result", "retest_finding", true, `{"finding_id":"f1"}`, "复测仍可复现", "重放 3 次全部返回 200")
+
+	// 1) Default summary-only query omits detail/arguments, returns all 5 in chronological order.
+	allSum, err := mgr.ListTaskAgentTraces(ctx, db.AgentTraceQuery{TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("ListTaskAgentTraces failed: %v", err)
+	}
+	if len(allSum) != 5 {
+		t.Fatalf("expected 5 agent traces, got %d", len(allSum))
+	}
+	for _, tr := range allSum {
+		if tr.Detail != "" || tr.Arguments != "" {
+			t.Fatalf("summary-only agent trace must omit detail/arguments: %+v", tr)
+		}
+		if strings.Contains(tr.Summary, "\n") {
+			t.Fatalf("summary must be single-line: %q", tr.Summary)
+		}
+	}
+
+	// 2) Role + keyword search penetrates detail and returns detail when IncludeDetail=true.
+	hits, err := mgr.ListTaskAgentTraces(ctx, db.AgentTraceQuery{
+		TaskID:        task.ID,
+		ActorRole:     agent.RolePlanner,
+		Query:         "PLANNER_DEEP_KEY",
+		IncludeDetail: true,
+	})
+	if err != nil {
+		t.Fatalf("ListTaskAgentTraces filtered failed: %v", err)
+	}
+	if len(hits) != 1 || hits[0].RunRef != "round_1" || !strings.Contains(hits[0].Detail, "PLANNER_DEEP_KEY") {
+		t.Fatalf("expected 1 planner trace with deep detail, got: %+v", hits)
+	}
+
+	// 3) Strict isolation: non-worker agent traces must NEVER leak into worker trace search.
+	workerHits := runner.SearchTraces("", "PLANNER_DEEP_KEY", 10)
+	if len(workerHits) != 0 {
+		t.Fatalf("non-worker agent trace leaked into worker SearchTraces: %+v", workerHits)
+	}
+}
+
 func TestDomainToolsTrafficQueryAndBindFinding(t *testing.T) {
 	ctx := context.Background()
 	store := db.NewMemStore()

@@ -100,6 +100,10 @@ type Store interface {
 	GetWorkerTraceOutput(ctx context.Context, taskID, intentID string) (*WorkerTraceRecord, error)
 	CountWorkerTracesByTask(ctx context.Context, taskID string) (map[string]WorkerTraceStats, error)
 
+	// Persistent non-worker agent traces (planner, main_agent, goals, retester)
+	AppendAgentTrace(ctx context.Context, rec AgentTraceRecord) error
+	ListAgentTraces(ctx context.Context, q AgentTraceQuery) ([]AgentTraceRecord, error)
+
 	Close()
 }
 
@@ -121,6 +125,9 @@ type MemStore struct {
 	workerTraces     []WorkerTraceRecord
 	workerTraceKeys  map[string]struct{}
 	workerTraceSeq   int64
+	agentTraces      []AgentTraceRecord
+	agentTraceKeys   map[string]struct{}
+	agentTraceSeq    int64
 }
 
 func NewMemStore() *MemStore {
@@ -135,6 +142,7 @@ func NewMemStore() *MemStore {
 		findings:        make(map[string]CentralFinding),
 		findingHist:     make(map[string]FindingStatusHistoryRecord),
 		workerTraceKeys: make(map[string]struct{}),
+		agentTraceKeys:  make(map[string]struct{}),
 	}
 }
 

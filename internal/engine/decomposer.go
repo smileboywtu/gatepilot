@@ -89,7 +89,9 @@ func DecomposeGoalsAndConstraints(ctx context.Context, r *TaskRunner) (Decompose
 		})
 		cancel()
 
-		if err == nil {
+		if err != nil {
+			r.appendAgentTrace(agent.RoleGoals, "round_0", "", "error", "", true, "", fmt.Sprintf("Goals 拆解调用模型失败：%v", err), err.Error())
+		} else {
 			res.UsedLLM = true
 			for _, tc := range resp.ToolCalls {
 				switch tc.Name {
@@ -97,17 +99,20 @@ func DecomposeGoalsAndConstraints(ctx context.Context, r *TaskRunner) (Decompose
 					if r.manager != nil && r.manager.tools != nil {
 						r.manager.tools.IncrementCallCount("set_goals")
 					}
-					_ = r.applySetGoals(tc.Arguments)
+					out := r.applySetGoals(tc.Arguments)
+					r.appendAgentTrace(agent.RoleGoals, "round_0", "", "tool_result", tc.Name, strings.Contains(out, `"ok":false`), tc.Arguments, out, out)
 				case "set_constraints":
 					if r.manager != nil && r.manager.tools != nil {
 						r.manager.tools.IncrementCallCount("set_constraints")
 					}
-					_ = r.applySetConstraints(tc.Arguments)
+					out := r.applySetConstraints(tc.Arguments)
+					r.appendAgentTrace(agent.RoleGoals, "round_0", "", "tool_result", tc.Name, strings.Contains(out, `"ok":false`), tc.Arguments, out, out)
 				}
 			}
 			// Also support plain JSON response if model returned structured JSON without tool calls.
 			if len(resp.ToolCalls) == 0 && strings.TrimSpace(resp.Content) != "" {
 				applyDecomposerJSONFallback(r, resp.Content)
+				r.appendAgentTrace(agent.RoleGoals, "round_0", "", "thinking", "", false, "", resp.Content, resp.Content)
 			}
 		}
 	}
@@ -140,10 +145,12 @@ func DecomposeGoalsAndConstraints(ctx context.Context, r *TaskRunner) (Decompose
 	r.mu.RUnlock()
 
 	if len(res.AddedGoals) > 0 || len(res.AddedConstraints) > 0 {
+		msg := fmt.Sprintf("Round-0 目标与约束拆解完成（+%d 目标 / +%d 约束）", len(res.AddedGoals), len(res.AddedConstraints))
+		r.appendAgentTrace(agent.RoleGoals, "round_0", "", "result", "", false, "", msg, msg)
 		r.emitBroadcast(
 			"info",
 			"planner",
-			fmt.Sprintf("Round-0 目标与约束拆解完成（+%d 目标 / +%d 约束）", len(res.AddedGoals), len(res.AddedConstraints)),
+			msg,
 			"已将结构化约束与专项子目标注入双图谱，Planner 将在 Round 1 严格遵循",
 			agent.RoleGoals,
 		)

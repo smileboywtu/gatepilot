@@ -1467,6 +1467,7 @@ type TaskRunner struct {
 	goalProven    map[string]bool
 	traces        []agent.TraceEntry
 	intentStepSeq map[string]int
+	agentStepSeq  map[string]int
 	activities    []ActivityEvent
 	broadcasts []BroadcastItem
 
@@ -3291,6 +3292,71 @@ func (r *TaskRunner) appendTrace(entry agent.TraceEntry) {
 	}
 }
 
+func (r *TaskRunner) appendAgentTrace(actorRole, runRef, stepID, kind, toolName string, isError bool, arguments, summary, detail string) {
+	actorRole = strings.TrimSpace(actorRole)
+	runRef = strings.TrimSpace(runRef)
+	stepID = strings.TrimSpace(stepID)
+	kind = strings.TrimSpace(kind)
+	if actorRole == "" {
+		return
+	}
+	if kind == "" {
+		kind = "tool_result"
+	}
+
+	r.mu.Lock()
+	taskID := r.task.ID
+	if r.agentStepSeq == nil {
+		r.agentStepSeq = make(map[string]int)
+	}
+	if stepID == "" {
+		seqKey := actorRole + "\x00" + runRef
+		r.agentStepSeq[seqKey]++
+		stepID = fmt.Sprintf("step_%d", r.agentStepSeq[seqKey])
+	}
+	r.mu.Unlock()
+
+	if r.manager == nil || r.manager.store == nil || taskID == "" {
+		return
+	}
+	sum := strings.TrimSpace(summary)
+	if sum == "" {
+		sum = detail
+	}
+	sum = firstLineRunes(sum, traceViewSummaryRunes)
+	if arguments != "" {
+		arguments = boundUTF8Bytes(arguments, maxTraceDetailBytes)
+	}
+	if detail != "" {
+		detail = boundUTF8Bytes(detail, maxTraceDetailBytes)
+	}
+
+	if err := r.manager.store.AppendAgentTrace(context.Background(), db.AgentTraceRecord{
+		TaskID:    taskID,
+		ActorRole: actorRole,
+		RunRef:    runRef,
+		StepID:    stepID,
+		Kind:      kind,
+		ToolName:  strings.TrimSpace(toolName),
+		IsError:   isError,
+		Arguments: arguments,
+		Summary:   sum,
+		Detail:    detail,
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		log.Printf("store: AppendAgentTrace(%s/%s/%s/%s) failed: %v", taskID, actorRole, runRef, stepID, err)
+	}
+}
+
+// ListTaskAgentTraces queries persistent non-worker agent execution traces (planner/main_agent/goals/retester)
+// directly from the database store so historical steps remain available across restarts.
+func (m *Manager) ListTaskAgentTraces(ctx context.Context, q db.AgentTraceQuery) ([]db.AgentTraceRecord, error) {
+	if m == nil || m.store == nil {
+		return []db.AgentTraceRecord{}, nil
+	}
+	return m.store.ListAgentTraces(ctx, q)
+}
+
 // --- Planner Loop ---
 
 func (r *TaskRunner) plannerToolDefinitions() []agent.ToolDefinition {
@@ -3378,6 +3444,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 		dispatched := 0
 		finishedRequested := false
 		finishSummary := ""
+		plannerRunRef := fmt.Sprintf("round_%d", round)
 
 		// Allow multi-turn tool calls within a Planner round when inspection tools are invoked.
 		for subTurn := 1; subTurn <= 6; subTurn++ {
@@ -3394,6 +3461,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 				if ctx.Err() != nil || r.isWrappingUp() {
 					return
 				}
+				r.appendAgentTrace(agent.RolePlanner, plannerRunRef, "", "error", "", true, "", fmt.Sprintf("Planner 调用模型失败：%v", err), err.Error())
 				r.finishTask(TaskStatusFailed, TerminalReasonError, err.Error(), fmt.Sprintf("Planner 调用模型失败：%v", err))
 				return
 			}
@@ -3403,6 +3471,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 				if subTurn == 1 && triggerSummary != "" {
 					thinkMsg = fmt.Sprintf("【唤醒：%s】%s", triggerSummary, resp.Content)
 				}
+				r.appendAgentTrace(agent.RolePlanner, plannerRunRef, "", "thinking", "", false, "", thinkMsg, thinkMsg)
 				r.manager.publish(ActivityEvent{
 					ID:        newID("evt"),
 					TaskID:    r.task.ID,
@@ -3518,6 +3587,17 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 					finishedRequested = true
 					finishSummary = outcome.finishSummary
 				}
+				r.appendAgentTrace(
+					agent.RolePlanner,
+					plannerRunRef,
+					"",
+					"tool_result",
+					tc.Name,
+					strings.Contains(outcome.toolOut, `"ok":false`),
+					tc.Arguments,
+					fmt.Sprintf("%s: %s", tc.Name, outcome.toolOut),
+					outcome.toolOut,
+				)
 				messages = append(messages, agent.Message{
 					Role:       "tool",
 					ToolCallID: tc.ID,
@@ -4795,6 +4875,17 @@ func (r *TaskRunner) retestFinding(ctx context.Context, findingID string) (Retes
 	if _, isPG := r.manager.store.(*db.PostgresStore); !isPG && r.manager.graphStore != nil {
 		_ = r.manager.graphStore.UpdateFindingRetestStatus(ctx, findingID, newStatus)
 	}
+	r.appendAgentTrace(
+		agent.RoleRetester,
+		fmt.Sprintf("finding_%s_%d", findingID, now.UnixNano()),
+		"",
+		"result",
+		"retest_finding",
+		newStatus == "still_vulnerable",
+		fmt.Sprintf(`{"finding_id":%q,"evidence_count":%d}`, findingID, len(newEvidence)),
+		fmt.Sprintf("缺陷 %s 复测：%s -> %s（%s）", findingID, prevStatus, newStatus, summary),
+		summary,
+	)
 	r.manager.publish(ActivityEvent{
 		ID:        newID("evt"),
 		TaskID:    taskSnap.ID,

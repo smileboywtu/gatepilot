@@ -415,3 +415,46 @@ func (s *Server) handleGetTaskHistoryContext(w http.ResponseWriter, r *http.Requ
 		"planner_preview": preview,
 	})
 }
+
+func (s *Server) handleGetTaskAgentTraces(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if taskID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing task id"})
+		return
+	}
+	if _, err := s.engine.GetTask(taskID); errors.Is(err, engine.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	} else if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	q := r.URL.Query()
+	limit := 200
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	includeDetail := strings.EqualFold(strings.TrimSpace(q.Get("include_detail")), "true") || strings.TrimSpace(q.Get("include_detail")) == "1"
+
+	items, err := s.engine.ListTaskAgentTraces(r.Context(), db.AgentTraceQuery{
+		TaskID:        taskID,
+		ActorRole:     strings.TrimSpace(q.Get("role")),
+		RunRef:        strings.TrimSpace(q.Get("run_ref")),
+		Query:         strings.TrimSpace(q.Get("q")),
+		Limit:         limit,
+		IncludeDetail: includeDetail,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task_id":        taskID,
+		"count":          len(items),
+		"include_detail": includeDetail,
+		"traces":         items,
+	})
+}

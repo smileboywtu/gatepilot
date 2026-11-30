@@ -69,6 +69,7 @@ func (m *Manager) ChatWithMainAgent(ctx context.Context, taskID, userMessage str
 	llmSucceeded := false
 
 	hasLLM := runner.llmClient != nil || m.llmOverride != nil || m.llmPool.HasConfiguredProfile()
+	chatRunRef := newID("chatrun")
 	if hasLLM {
 		maxTurns := 100 // 0 = unlimited (internal safety ceiling)
 		if spec, ok := m.agents.GetAgent(agent.RoleMainAgent); ok && spec.MaxTurns > 0 {
@@ -83,11 +84,15 @@ func (m *Manager) ChatWithMainAgent(ctx context.Context, taskID, userMessage str
 				MaxTokens:    1024,
 			})
 			if chatErr != nil {
+				runner.appendAgentTrace(agent.RoleMainAgent, chatRunRef, "", "error", "", true, userMessage, fmt.Sprintf("MainAgent 调用模型失败：%v", chatErr), chatErr.Error())
 				break
 			}
 			llmSucceeded = true
 			if strings.TrimSpace(resp.Content) != "" {
 				assistantReply = strings.TrimSpace(resp.Content)
+				if len(resp.ToolCalls) > 0 {
+					runner.appendAgentTrace(agent.RoleMainAgent, chatRunRef, "", "thinking", "", false, "", assistantReply, assistantReply)
+				}
 			}
 			if len(resp.ToolCalls) == 0 {
 				break
@@ -122,6 +127,21 @@ func (m *Manager) ChatWithMainAgent(ctx context.Context, taskID, userMessage str
 				if outcome.didMutate {
 					mutated = true
 				}
+				stepSummary := outcome.actionDesc
+				if stepSummary == "" {
+					stepSummary = fmt.Sprintf("%s: %s", tc.Name, outcome.toolOut)
+				}
+				runner.appendAgentTrace(
+					agent.RoleMainAgent,
+					chatRunRef,
+					"",
+					"tool_result",
+					tc.Name,
+					strings.Contains(outcome.toolOut, `"ok":false`),
+					tc.Arguments,
+					stepSummary,
+					outcome.toolOut,
+				)
 				messages = append(messages, agent.Message{
 					Role:       "tool",
 					ToolCallID: tc.ID,
@@ -172,6 +192,7 @@ func (m *Manager) ChatWithMainAgent(ctx context.Context, taskID, userMessage str
 		CreatedAt:    time.Now().UTC(),
 	}
 	runner.appendChatMessage(replyMsg)
+	runner.appendAgentTrace(agent.RoleMainAgent, chatRunRef, "", "result", "", false, userMessage, assistantReply, assistantReply)
 
 	m.publish(ActivityEvent{
 		ID:       newID("evt"),
