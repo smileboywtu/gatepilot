@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Bot,
   Check,
@@ -16,6 +16,7 @@ import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
+import PaginationBar from '@/components/ui/PaginationBar.vue'
 import { decideApproval } from '@/api/client'
 import { APPROVAL_STATUS_META, INTERCEPT_MODE_META } from '@/api/fallbackData'
 import { formatTime } from '@/lib/utils'
@@ -53,6 +54,24 @@ const historyApprovals = computed(() =>
         new Date(b.decided_at || b.created_at).getTime() -
         new Date(a.decided_at || a.created_at).getTime(),
     ),
+)
+
+const historyPage = ref(1)
+const historyPageSize = 20
+
+const paginatedHistoryApprovals = computed(() => {
+  const start = (historyPage.value - 1) * historyPageSize
+  return historyApprovals.value.slice(start, start + historyPageSize)
+})
+
+watch(
+  () => historyApprovals.value.length,
+  (len) => {
+    const maxPage = Math.max(1, Math.ceil(len / historyPageSize))
+    if (historyPage.value > maxPage) {
+      historyPage.value = maxPage
+    }
+  },
 )
 
 function getRemainingSeconds(expiresAt?: string): number | null {
@@ -391,7 +410,7 @@ async function handleDecide(rec: ApprovalRecord, decision: ApprovalDecision) {
 
       <div v-else class="space-y-2.5">
         <div
-          v-for="item in historyApprovals"
+          v-for="item in paginatedHistoryApprovals"
           :key="item.id"
           class="space-y-2 rounded-xl border border-neutral-200 bg-neutral-50/70 p-3.5"
         >
@@ -455,6 +474,13 @@ async function handleDecide(rec: ApprovalRecord, decision: ApprovalDecision) {
             >{{ formatArgs(item.arguments) }}</pre>
           </div>
         </div>
+        <PaginationBar
+          v-if="historyApprovals.length > historyPageSize"
+          v-model:page="historyPage"
+          :page-size="historyPageSize"
+          :total="historyApprovals.length"
+          class="-mx-4 -mb-4 mt-2 rounded-b-xl"
+        />
       </div>
     </Card>
   </div>

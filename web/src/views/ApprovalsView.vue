@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Bot,
   Check,
@@ -26,6 +26,7 @@ import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Select from '@/components/ui/Select.vue'
+import PaginationBar from '@/components/ui/PaginationBar.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import FilterBar from '@/components/ui/FilterBar.vue'
 import Input from '@/components/ui/Input.vue'
@@ -372,6 +373,28 @@ const filteredHistoryApprovals = computed(() =>
         new Date(b.decided_at || b.created_at).getTime() -
         new Date(a.decided_at || a.created_at).getTime(),
     ),
+)
+
+const historyPage = ref(1)
+const historyPageSize = ref(20)
+
+const paginatedHistoryApprovals = computed(() => {
+  const start = (historyPage.value - 1) * historyPageSize.value
+  return filteredHistoryApprovals.value.slice(start, start + historyPageSize.value)
+})
+
+watch([statusFilter, searchQuery, historyPageSize], () => {
+  historyPage.value = 1
+})
+
+watch(
+  () => filteredHistoryApprovals.value.length,
+  (len) => {
+    const maxPage = Math.max(1, Math.ceil(len / historyPageSize.value))
+    if (historyPage.value > maxPage) {
+      historyPage.value = maxPage
+    }
+  },
 )
 
 const showPendingSection = computed(
@@ -977,7 +1000,7 @@ defineExpose({ refresh: loadAll })
               共 {{ filteredHistoryApprovals.length }} 条记录
             </Badge>
           </div>
-          <div class="flex items-center gap-3 text-xs text-slate-500">
+          <div class="flex items-center gap-3 text-xs text-neutral-500">
             <span class="inline-flex items-center gap-1 text-amber-700">
               <UserCheck class="h-3.5 w-3.5" />
               人工审批
@@ -986,6 +1009,17 @@ defineExpose({ refresh: loadAll })
               <Bot class="h-3.5 w-3.5" />
               Agent 高危托管
             </span>
+            <Select
+              :model-value="historyPageSize"
+              size="sm"
+              class="w-28 font-mono-code"
+              :options="[
+                { value: 10, label: '10 条/页' },
+                { value: 20, label: '20 条/页' },
+                { value: 50, label: '50 条/页' },
+              ]"
+              @update:model-value="(v) => (historyPageSize = Number(v))"
+            />
           </div>
         </div>
 
@@ -997,7 +1031,7 @@ defineExpose({ refresh: loadAll })
 
         <div v-else class="space-y-2.5">
           <div
-            v-for="item in filteredHistoryApprovals"
+            v-for="item in paginatedHistoryApprovals"
             :key="item.id"
             class="space-y-2 rounded-xl border border-slate-200 bg-white p-3.5 transition-colors hover:border-slate-300"
           >
@@ -1111,6 +1145,13 @@ defineExpose({ refresh: loadAll })
               >{{ formatArgs(item.arguments) }}</pre>
             </div>
           </div>
+          <PaginationBar
+            v-if="filteredHistoryApprovals.length > historyPageSize"
+            v-model:page="historyPage"
+            :page-size="historyPageSize"
+            :total="filteredHistoryApprovals.length"
+            class="-mx-4 -mb-4 mt-2 rounded-b-xl"
+          />
         </div>
       </Card>
     </template>
