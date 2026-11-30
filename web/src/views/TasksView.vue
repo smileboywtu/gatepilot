@@ -215,20 +215,26 @@ defineExpose({ refresh: () => loadTasks(false) })
         <tr
           v-for="task in filteredTasks"
           :key="task.id"
-          class="transition-colors hover:bg-[#0F172A]/70 cursor-pointer"
+          class="h-14 transition-colors hover:bg-[#0F172A]/70 cursor-pointer"
           @click="emit('openTask', task.id)"
         >
-          <td class="px-4 py-3.5">
-            <div class="font-medium text-slate-100">{{ task.name }}</div>
-            <div class="mt-0.5 max-w-xs truncate font-mono-code text-[11px] text-cyan-400">
-              {{ task.target_url }}
-            </div>
-            <div v-if="task.error_message" class="mt-1 max-w-xs truncate text-[11px] text-red-400">
-              {{ task.error_message }}
+          <td class="max-w-xs px-4 py-2 align-middle">
+            <div class="truncate font-medium text-slate-100" :title="task.name">{{ task.name }}</div>
+            <div class="mt-0.5 flex items-center gap-1.5 min-w-0">
+              <span class="truncate font-mono-code text-[11px] text-cyan-400" :title="task.target_url">
+                {{ task.target_url }}
+              </span>
+              <span
+                v-if="task.error_message"
+                class="shrink-0 rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-300"
+                :title="task.error_message"
+              >
+                异常
+              </span>
             </div>
           </td>
-          <td class="px-4 py-3.5">
-            <Badge :variant="TASK_STATUS_META[task.status]?.badge ?? 'slate'">
+          <td class="px-4 py-2 align-middle">
+            <Badge :variant="TASK_STATUS_META[task.status]?.badge ?? 'slate'" class="whitespace-nowrap">
               <span
                 v-if="task.status === 'running'"
                 class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400"
@@ -240,18 +246,23 @@ defineExpose({ refresh: () => loadTasks(false) })
               <span>{{ TASK_STATUS_META[task.status]?.label ?? task.status }}</span>
             </Badge>
           </td>
-          <td class="px-4 py-3.5">
-            <div class="flex max-w-xs flex-wrap gap-1">
+          <td class="px-4 py-2 align-middle">
+            <div class="flex max-w-[210px] items-center gap-1 overflow-hidden whitespace-nowrap">
               <Badge
-                v-for="tplId in (task.template_ids || []).slice(0, 2)"
-                :key="tplId"
+                v-if="(task.template_ids || []).length > 0"
                 variant="slate"
-                class="text-[10px]"
+                class="max-w-[150px] truncate text-[10px]"
+                :title="(task.template_ids || []).map((id) => getTemplateName(id, templates)).join('、')"
               >
-                {{ getTemplateName(tplId, templates) }}
+                {{ getTemplateName(task.template_ids[0], templates) }}
               </Badge>
-              <Badge v-if="(task.template_ids || []).length > 2" variant="slate" class="text-[10px]">
-                +{{ task.template_ids.length - 2 }}
+              <Badge
+                v-if="(task.template_ids || []).length > 1"
+                variant="slate"
+                class="shrink-0 font-mono-code text-[10px] text-cyan-300"
+                :title="(task.template_ids || []).map((id) => getTemplateName(id, templates)).join('、')"
+              >
+                +{{ task.template_ids.length - 1 }}
               </Badge>
             </div>
           </td>

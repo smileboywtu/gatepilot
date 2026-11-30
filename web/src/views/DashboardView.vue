@@ -3,17 +3,22 @@ import { computed, onMounted, ref } from 'vue'
 import {
   AlertTriangle,
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
+  ExternalLink,
   Network,
   Play,
   Plus,
   Radio,
   RefreshCw,
   Sparkles,
+  X,
 } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import SeverityChart from '@/components/SeverityChart.vue'
 import LLMUsageChart from '@/components/LLMUsageChart.vue'
 import {
@@ -49,6 +54,17 @@ const allFindings = ref<Finding[]>([])
 const assetsCount = ref(0)
 const trafficCount = ref(0)
 const broadcasts = ref<BroadcastItem[]>([])
+const selectedBroadcast = ref<BroadcastItem | null>(null)
+const selectedBroadcastIndex = computed(() => {
+  if (!selectedBroadcast.value) return -1
+  return broadcasts.value.findIndex((b) => b.id === selectedBroadcast.value?.id)
+})
+function stepBroadcast(delta: -1 | 1) {
+  const idx = selectedBroadcastIndex.value
+  if (idx < 0) return
+  const next = broadcasts.value[idx + delta]
+  if (next) selectedBroadcast.value = next
+}
 const llmUsage = ref<LLMUsageResponse>({
   total: {
     requests: 0,
@@ -361,38 +377,113 @@ defineExpose({ refresh: loadDashboard })
           暂无全局战况播报，启动探索任务后将实时汇总关键进展与发现。
         </div>
 
-        <div v-else class="max-h-[420px] space-y-2.5 overflow-y-auto pr-1">
+        <div v-else class="max-h-[420px] divide-y divide-[#1E293B]/75 overflow-y-auto rounded-xl border border-[#1E293B] bg-[#020617]/70">
           <div
             v-for="item in broadcasts"
             :key="item.id"
-            class="rounded-xl border p-3 text-xs transition-all hover:border-cyan-500/40 cursor-pointer"
-            :class="[
-              BROADCAST_LEVEL_META[item.level]?.border ?? 'border-[#1E293B]',
-              BROADCAST_LEVEL_META[item.level]?.bg ?? 'bg-[#020617]/75',
-            ]"
-            @click="item.task_id && emit('openTask', item.task_id)"
+            class="flex h-11 items-center justify-between gap-2.5 px-3 text-xs transition-colors hover:bg-[#0F172A]/85 cursor-pointer"
+            :class="selectedBroadcast?.id === item.id ? 'bg-cyan-500/10' : ''"
+            @click="selectedBroadcast = item"
           >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="text-[10px]">
-                  {{ BROADCAST_LEVEL_META[item.level]?.label ?? item.level }}
-                </Badge>
-                <Badge variant="slate" class="text-[10px]">
-                  {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
-                </Badge>
-                <span v-if="item.task_id" class="max-w-[160px] truncate text-[11px] text-slate-400">
-                  [{{ getTaskNameById(item.task_id, item.task_name) }}]
-                </span>
-              </div>
-              <span class="shrink-0 font-mono-code text-[10px] text-slate-400">{{ formatTime(item.created_at) }}</span>
+            <div class="flex min-w-0 flex-1 items-center gap-2">
+              <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="shrink-0 text-[10px]">
+                {{ BROADCAST_LEVEL_META[item.level]?.label ?? item.level }}
+              </Badge>
+              <Badge variant="slate" class="shrink-0 text-[10px]">
+                {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
+              </Badge>
+              <span class="truncate font-medium text-slate-100" :title="item.title">
+                {{ item.title }}
+              </span>
             </div>
-            <div class="mt-1.5 font-semibold text-slate-100">{{ item.title }}</div>
-            <p v-if="item.detail" class="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-slate-300">
-              {{ item.detail }}
-            </p>
+            <div class="flex shrink-0 items-center gap-2">
+              <span
+                v-if="item.task_id"
+                class="hidden max-w-[110px] truncate text-[10px] text-slate-500 sm:inline"
+                :title="getTaskNameById(item.task_id, item.task_name)"
+              >
+                {{ getTaskNameById(item.task_id, item.task_name) }}
+              </span>
+              <span class="font-mono-code text-[10px] text-slate-400 tabular-nums">
+                {{ formatTime(item.created_at) }}
+              </span>
+            </div>
           </div>
         </div>
       </Card>
+    </div>
+
+    <!-- 全局播报右侧详情抽屉 -->
+    <div
+      v-if="selectedBroadcast"
+      class="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[2px]"
+      @click.self="selectedBroadcast = null"
+    >
+      <div class="flex h-full w-full max-w-xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-2xl">
+        <div class="flex items-start justify-between gap-3 border-b border-[#1E293B] px-5 py-4">
+          <div class="min-w-0 space-y-1.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <Badge :variant="BROADCAST_LEVEL_META[selectedBroadcast.level]?.badge ?? 'cyan'" class="text-[10px]">
+                {{ BROADCAST_LEVEL_META[selectedBroadcast.level]?.label ?? selectedBroadcast.level }}
+              </Badge>
+              <Badge variant="slate" class="text-[10px]">
+                {{ BROADCAST_CATEGORY_META[selectedBroadcast.category] ?? selectedBroadcast.category }}
+              </Badge>
+              <span class="font-mono-code text-[11px] text-slate-400">
+                {{ formatTime(selectedBroadcast.created_at) }}
+              </span>
+            </div>
+            <h3 class="text-sm font-semibold text-slate-100">{{ selectedBroadcast.title }}</h3>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2"
+              title="上一条"
+              :disabled="selectedBroadcastIndex <= 0"
+              @click="stepBroadcast(-1)"
+            >
+              <ChevronLeft class="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2"
+              title="下一条"
+              :disabled="selectedBroadcastIndex < 0 || selectedBroadcastIndex >= broadcasts.length - 1"
+              @click="stepBroadcast(1)"
+            >
+              <ChevronRight class="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="sm" class="h-7 w-7 p-0" title="关闭" @click="selectedBroadcast = null">
+              <X class="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        <div class="flex-1 space-y-4 overflow-y-auto p-5">
+          <div v-if="selectedBroadcast.task_id" class="flex items-center justify-between rounded-xl border border-[#1E293B] bg-[#0F172A]/80 px-3.5 py-2.5 text-xs">
+            <span class="truncate text-slate-300">
+              所属任务：{{ getTaskNameById(selectedBroadcast.task_id, selectedBroadcast.task_name) }}
+            </span>
+            <Button
+              variant="cyan"
+              size="sm"
+              class="h-7 px-2.5 text-[11px]"
+              @click="emit('openTask', selectedBroadcast.task_id); selectedBroadcast = null"
+            >
+              <ExternalLink class="h-3 w-3" />
+              <span>进入工作台</span>
+            </Button>
+          </div>
+
+          <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4">
+            <MarkdownContent :content="selectedBroadcast.detail || selectedBroadcast.title" />
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>

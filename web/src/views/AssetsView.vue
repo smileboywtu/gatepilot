@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   ArrowRight,
   Building2,
+  Check,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Globe,
   Link2,
   Play,
@@ -405,6 +408,59 @@ const filteredUrls = computed(() => {
 
 const hasBreadcrumbFilter = computed(() => Boolean(selectedCompany.value || selectedDomain.value))
 
+// URL 层分页与右侧详情抽屉（保证所有资产行统一定高，完整内容在右侧抽屉展开）
+const urlPage = ref(1)
+const urlPageSize = ref(25)
+const selectedUrlRow = ref<UrlRow | null>(null)
+const copiedUrl = ref(false)
+
+const urlTotalPages = computed(() =>
+  Math.max(1, Math.ceil(filteredUrls.value.length / urlPageSize.value)),
+)
+
+const paginatedUrls = computed(() => {
+  const page = Math.min(urlPage.value, urlTotalPages.value)
+  const start = (page - 1) * urlPageSize.value
+  return filteredUrls.value.slice(start, start + urlPageSize.value)
+})
+
+const selectedUrlIndex = computed(() => {
+  if (!selectedUrlRow.value) return -1
+  return filteredUrls.value.findIndex((u) => u.id === selectedUrlRow.value?.id)
+})
+
+function openUrlDetail(row: UrlRow) {
+  selectedUrlRow.value = row
+  copiedUrl.value = false
+}
+
+function stepUrlDetail(delta: -1 | 1) {
+  const idx = selectedUrlIndex.value
+  if (idx < 0) return
+  const next = filteredUrls.value[idx + delta]
+  if (next) {
+    selectedUrlRow.value = next
+    copiedUrl.value = false
+  }
+}
+
+async function copySelectedUrl() {
+  if (!selectedUrlRow.value?.url) return
+  try {
+    await navigator.clipboard.writeText(selectedUrlRow.value.url)
+    copiedUrl.value = true
+    window.setTimeout(() => {
+      copiedUrl.value = false
+    }, 1500)
+  } catch {
+    // 忽略剪贴板异常
+  }
+}
+
+watch([keyword, selectedCompany, selectedDomain, urlPageSize], () => {
+  urlPage.value = 1
+})
+
 // 顶部三层切换标签实时计数
 const levelTabs = computed<Array<{ id: DrillLevel; label: string; count: number; icon: typeof Building2 }>>(() => [
   {
@@ -617,27 +673,27 @@ onMounted(() => {
         </p>
       </Card>
 
-      <Table v-else>
+      <Table v-else class="w-full table-fixed">
         <thead class="bg-[#0F172A] text-xs text-slate-400">
           <tr class="border-b border-[#1E293B]">
-            <th class="px-4 py-2.5 font-medium">公司名称</th>
-            <th class="px-4 py-2.5 font-medium">旗下域名</th>
-            <th class="px-4 py-2.5 font-medium">暴露 URL</th>
-            <th class="px-4 py-2.5 font-medium">测试覆盖率</th>
-            <th class="px-4 py-2.5 text-right font-medium">操作</th>
+            <th class="w-[34%] px-4 py-2.5 font-medium">公司名称</th>
+            <th class="w-[18%] px-4 py-2.5 font-medium">旗下域名</th>
+            <th class="w-[14%] px-4 py-2.5 font-medium">暴露 URL</th>
+            <th class="w-[22%] px-4 py-2.5 font-medium">测试覆盖率</th>
+            <th class="w-[12%] px-4 py-2.5 text-right font-medium">操作</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-[#1E293B] bg-[#020617]/75 text-xs">
           <tr
             v-for="row in filteredCompanies"
             :key="row.id"
-            class="cursor-pointer transition-colors hover:bg-[#0F172A]/85"
+            class="h-12 cursor-pointer transition-colors hover:bg-[#0F172A]/85"
             @click="drillToCompanyDomains(row.company)"
           >
-            <td class="px-4 py-2.5">
+            <td class="px-4 py-2.5 align-middle">
               <div class="flex items-center gap-2 font-medium text-slate-100">
                 <Building2 class="h-3.5 w-3.5 shrink-0 text-purple-400" />
-                <span>{{ row.company }}</span>
+                <span class="truncate" :title="row.company">{{ row.company }}</span>
               </div>
             </td>
             <td class="px-4 py-2.5">
@@ -693,38 +749,38 @@ onMounted(() => {
         </p>
       </Card>
 
-      <Table v-else>
+      <Table v-else class="w-full table-fixed">
         <thead class="bg-[#0F172A] text-xs text-slate-400">
           <tr class="border-b border-[#1E293B]">
-            <th class="px-4 py-2.5 font-medium">域名</th>
-            <th class="px-4 py-2.5 font-medium">所属公司</th>
-            <th class="px-4 py-2.5 font-medium">暴露 URL</th>
-            <th class="px-4 py-2.5 font-medium">已测 / 待测</th>
-            <th class="px-4 py-2.5 text-right font-medium">操作</th>
+            <th class="w-[34%] px-4 py-2.5 font-medium">域名</th>
+            <th class="w-[22%] px-4 py-2.5 font-medium">所属公司</th>
+            <th class="w-[12%] px-4 py-2.5 font-medium">暴露 URL</th>
+            <th class="w-[20%] px-4 py-2.5 font-medium">已测 / 待测</th>
+            <th class="w-[12%] px-4 py-2.5 text-right font-medium">操作</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-[#1E293B] bg-[#020617]/75 text-xs">
           <tr
             v-for="row in filteredDomains"
             :key="row.id"
-            class="cursor-pointer transition-colors hover:bg-[#0F172A]/85"
+            class="h-12 cursor-pointer transition-colors hover:bg-[#0F172A]/85"
             @click="drillToDomainUrls(row.domain, row.company || undefined)"
           >
-            <td class="px-4 py-2.5">
+            <td class="px-4 py-2.5 align-middle">
               <div class="flex items-center gap-2 font-mono-code font-medium text-cyan-300">
                 <Globe class="h-3.5 w-3.5 shrink-0 text-cyan-400/80" />
-                <span>{{ row.domain }}</span>
+                <span class="truncate" :title="row.domain">{{ row.domain }}</span>
               </div>
             </td>
-            <td class="px-4 py-2.5">
+            <td class="px-4 py-2.5 align-middle">
               <button
                 v-if="row.company"
                 type="button"
-                class="cursor-pointer"
+                class="max-w-full cursor-pointer"
                 title="点击筛选该公司下全部域名"
                 @click.stop="drillToCompanyDomains(row.company)"
               >
-                <Badge variant="purple" class="text-[10px] hover:brightness-110">
+                <Badge variant="purple" class="max-w-full truncate text-[10px] hover:brightness-110">
                   {{ row.company }}
                 </Badge>
               </button>
@@ -771,91 +827,175 @@ onMounted(() => {
         </p>
       </Card>
 
-      <Table v-else>
-        <thead class="bg-[#0F172A] text-xs text-slate-400">
-          <tr class="border-b border-[#1E293B]">
-            <th class="px-4 py-2.5 font-medium">HTTP 方法 / URL</th>
-            <th class="px-4 py-2.5 font-medium">域名</th>
-            <th class="px-4 py-2.5 font-medium">公司</th>
-            <th class="px-4 py-2.5 font-medium">入口类型 / 验证方式</th>
-            <th class="px-4 py-2.5 font-medium">防护组件</th>
-            <th class="px-4 py-2.5 font-medium">状态</th>
-            <th class="px-4 py-2.5 text-right font-medium">操作</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-[#1E293B] bg-[#020617]/75 text-xs">
-          <tr
-            v-for="row in filteredUrls"
-            :key="row.id"
-            class="transition-colors hover:bg-[#0F172A]/85"
-          >
-            <td class="max-w-sm px-4 py-2.5">
-              <div class="flex items-center gap-2">
-                <Badge
-                  v-if="row.method"
-                  :variant="methodBadgeVariant(row.method)"
-                  class="shrink-0 font-mono-code text-[10px]"
+      <div v-else class="space-y-3">
+        <Table class="w-full table-fixed">
+          <thead class="bg-[#0F172A] text-xs text-slate-400">
+            <tr class="border-b border-[#1E293B]">
+              <th class="w-[29%] px-4 py-2.5 font-medium">HTTP 方法 / URL</th>
+              <th class="w-[15%] px-4 py-2.5 font-medium">域名</th>
+              <th class="w-[11%] px-4 py-2.5 font-medium">公司</th>
+              <th class="w-[14%] px-4 py-2.5 font-medium">入口 / 验证</th>
+              <th class="w-[13%] px-4 py-2.5 font-medium">防护组件</th>
+              <th class="w-[7%] px-4 py-2.5 font-medium">状态</th>
+              <th class="w-[11%] px-4 py-2.5 text-right font-medium">操作</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[#1E293B] bg-[#020617]/75 text-xs">
+            <tr
+              v-for="row in paginatedUrls"
+              :key="row.id"
+              class="h-12 cursor-pointer transition-colors hover:bg-[#0F172A]/85"
+              :class="selectedUrlRow?.id === row.id ? 'bg-cyan-500/10' : ''"
+              @click="openUrlDetail(row)"
+            >
+              <td class="px-4 py-2 align-middle">
+                <div class="flex items-center gap-2 min-w-0">
+                  <Badge
+                    v-if="row.method"
+                    :variant="methodBadgeVariant(row.method)"
+                    class="shrink-0 font-mono-code text-[10px]"
+                  >
+                    {{ row.method }}
+                  </Badge>
+                  <span class="truncate font-mono-code text-slate-200" :title="row.url">
+                    {{ row.url }}
+                  </span>
+                </div>
+              </td>
+              <td class="px-4 py-2 align-middle">
+                <button
+                  v-if="row.domain"
+                  type="button"
+                  class="block max-w-full truncate font-mono-code text-cyan-300 transition-colors hover:text-cyan-200 hover:underline cursor-pointer"
+                  :title="`点击按域名 ${row.domain} 筛选`"
+                  @click.stop="drillToDomainUrls(row.domain, row.company || undefined)"
                 >
-                  {{ row.method }}
-                </Badge>
-                <span class="truncate font-mono-code text-slate-200" :title="row.url">
-                  {{ row.url }}
-                </span>
-              </div>
-            </td>
-            <td class="px-4 py-2.5">
-              <button
-                v-if="row.domain"
-                type="button"
-                class="font-mono-code text-cyan-300 transition-colors hover:text-cyan-200 hover:underline cursor-pointer"
-                title="点击按此域名筛选"
-                @click="drillToDomainUrls(row.domain, row.company || undefined)"
-              >
-                {{ row.domain }}
-              </button>
-              <span v-else class="text-slate-500">—</span>
-            </td>
-            <td class="px-4 py-2.5">
-              <button
-                v-if="row.company"
-                type="button"
-                class="cursor-pointer"
-                title="点击按该公司筛选"
-                @click="drillToCompanyDomains(row.company)"
-              >
-                <Badge variant="purple" class="text-[10px] hover:brightness-110">
-                  {{ row.company }}
-                </Badge>
-              </button>
-              <span v-else class="text-slate-500">—</span>
-            </td>
-            <td class="px-4 py-2.5 text-slate-300">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span v-if="row.entryType" class="rounded bg-[#0F172A] px-1.5 py-0.5 text-[11px] text-slate-200">
-                  {{ row.entryType }}
-                </span>
-                <span v-if="row.authMethod" class="text-[11px] text-slate-400">
-                  {{ row.authMethod }}
-                </span>
-                <span v-if="!row.entryType && !row.authMethod" class="text-slate-500">—</span>
-              </div>
-            </td>
-            <td class="px-4 py-2.5">
-              <div v-if="row.defenses.length" class="flex flex-wrap items-center gap-1">
-                <Badge
-                  v-for="def in row.defenses"
-                  :key="def"
-                  variant="slate"
-                  class="text-[10px]"
+                  {{ row.domain }}
+                </button>
+                <span v-else class="text-slate-500">—</span>
+              </td>
+              <td class="px-4 py-2 align-middle">
+                <button
+                  v-if="row.company"
+                  type="button"
+                  class="block max-w-full cursor-pointer"
+                  :title="`点击按公司 ${row.company} 筛选`"
+                  @click.stop="drillToCompanyDomains(row.company)"
                 >
-                  <Shield class="h-2.5 w-2.5 text-emerald-400" />
-                  <span>{{ def }}</span>
+                  <Badge variant="purple" class="max-w-full truncate text-[10px] hover:brightness-110">
+                    {{ row.company }}
+                  </Badge>
+                </button>
+                <span v-else class="text-slate-500">—</span>
+              </td>
+              <td class="px-4 py-2 align-middle text-slate-300">
+                <div
+                  class="truncate text-[11px]"
+                  :title="[row.entryType, row.authMethod].filter(Boolean).join(' · ') || '—'"
+                >
+                  <span v-if="row.entryType" class="text-slate-200">{{ row.entryType }}</span>
+                  <span v-if="row.entryType && row.authMethod" class="mx-1 text-slate-600">·</span>
+                  <span v-if="row.authMethod" class="text-slate-400">{{ row.authMethod }}</span>
+                  <span v-if="!row.entryType && !row.authMethod" class="text-slate-500">—</span>
+                </div>
+              </td>
+              <td class="px-4 py-2 align-middle">
+                <div v-if="row.defenses.length" class="flex items-center gap-1 overflow-hidden whitespace-nowrap">
+                  <Badge variant="slate" class="max-w-[110px] truncate text-[10px]" :title="row.defenses.join(' / ')">
+                    <Shield class="h-2.5 w-2.5 shrink-0 text-emerald-400" />
+                    <span class="truncate">{{ row.defenses[0] }}</span>
+                  </Badge>
+                  <Badge
+                    v-if="row.defenses.length > 1"
+                    variant="slate"
+                    class="shrink-0 font-mono-code text-[10px] text-cyan-300"
+                    :title="row.defenses.join(' / ')"
+                  >
+                    +{{ row.defenses.length - 1 }}
+                  </Badge>
+                </div>
+                <span v-else class="text-slate-500">—</span>
+              </td>
+              <td class="px-4 py-2 align-middle">
+                <Badge v-if="row.tested" variant="emerald" class="whitespace-nowrap text-[10px]">
+                  <CheckCircle2 class="h-3 w-3" />
+                  <span>已测</span>
                 </Badge>
-              </div>
-              <span v-else class="text-slate-500">—</span>
-            </td>
-            <td class="px-4 py-2.5">
-              <Badge v-if="row.tested" variant="emerald" class="text-[10px]">
+                <Badge v-else variant="amber" class="whitespace-nowrap text-[10px]">
+                  <Clock class="h-3 w-3" />
+                  <span>待测</span>
+                </Badge>
+              </td>
+              <td class="px-4 py-2 text-right align-middle" @click.stop>
+                <Button variant="cyan" size="sm" class="h-7 px-2 text-[11px]" @click="handleLaunchTask(row)">
+                  <Play class="h-3 w-3" />
+                  <span>评估</span>
+                </Button>
+              </td>
+            </tr>
+          </tbody>
+        </Table>
+
+        <!-- URL 分页栏 -->
+        <div
+          v-if="filteredUrls.length > 0"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/75 px-4 py-2.5 text-xs text-slate-400"
+        >
+          <div class="flex items-center gap-3">
+            <span>
+              共 <strong class="font-mono-code text-slate-200">{{ filteredUrls.length }}</strong> 条端点，
+              第 <strong class="font-mono-code text-slate-200">{{ Math.min(urlPage, urlTotalPages) }}</strong> /
+              <strong class="font-mono-code text-slate-200">{{ urlTotalPages }}</strong> 页（点击行查看完整防护与详情）
+            </span>
+            <select
+              v-model.number="urlPageSize"
+              class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 font-mono-code text-xs text-slate-300 focus:border-cyan-500/60 focus:outline-none"
+            >
+              <option :value="25">25 条/页</option>
+              <option :value="50">50 条/页</option>
+              <option :value="100">100 条/页</option>
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2 text-xs"
+              :disabled="urlPage <= 1"
+              @click="urlPage = Math.max(1, urlPage - 1)"
+            >
+              <ChevronLeft class="h-3.5 w-3.5" />
+              <span>上一页</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2 text-xs"
+              :disabled="urlPage >= urlTotalPages"
+              @click="urlPage = Math.min(urlTotalPages, urlPage + 1)"
+            >
+              <span>下一页</span>
+              <ChevronRight class="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- URL 资产右侧详情抽屉 -->
+    <div
+      v-if="selectedUrlRow"
+      class="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[2px]"
+      @click.self="selectedUrlRow = null"
+    >
+      <div class="flex h-full w-full max-w-xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-2xl">
+        <div class="flex items-start justify-between gap-3 border-b border-[#1E293B] px-5 py-4">
+          <div class="min-w-0 space-y-1.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <Badge v-if="selectedUrlRow.method" :variant="methodBadgeVariant(selectedUrlRow.method)" class="font-mono-code text-[10px]">
+                {{ selectedUrlRow.method }}
+              </Badge>
+              <Badge v-if="selectedUrlRow.tested" variant="emerald" class="text-[10px]">
                 <CheckCircle2 class="h-3 w-3" />
                 <span>已测</span>
               </Badge>
@@ -863,16 +1003,89 @@ onMounted(() => {
                 <Clock class="h-3 w-3" />
                 <span>待测</span>
               </Badge>
-            </td>
-            <td class="px-4 py-2.5 text-right">
-              <Button variant="cyan" size="sm" @click="handleLaunchTask(row)">
-                <Play class="h-3 w-3" />
-                <span>发起评估</span>
-              </Button>
-            </td>
-          </tr>
-        </tbody>
-      </Table>
+              <span v-if="selectedUrlIndex >= 0" class="font-mono-code text-[11px] text-slate-500">
+                第 {{ selectedUrlIndex + 1 }} / {{ filteredUrls.length }} 条
+              </span>
+            </div>
+            <h3 class="break-all font-mono-code text-sm font-semibold text-slate-100">
+              {{ selectedUrlRow.url }}
+            </h3>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2"
+              title="上一条"
+              :disabled="selectedUrlIndex <= 0"
+              @click="stepUrlDetail(-1)"
+            >
+              <ChevronLeft class="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2"
+              title="下一条"
+              :disabled="selectedUrlIndex < 0 || selectedUrlIndex >= filteredUrls.length - 1"
+              @click="stepUrlDetail(1)"
+            >
+              <ChevronRight class="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="sm" class="h-7 w-7 p-0" title="关闭" @click="selectedUrlRow = null">
+              <X class="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        <div class="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <Button variant="cyan" size="sm" @click="handleLaunchTask(selectedUrlRow)">
+              <Play class="h-3.5 w-3.5" />
+              <span>对该入口发起评估</span>
+            </Button>
+            <Button variant="outline" size="sm" @click="copySelectedUrl">
+              <Check v-if="copiedUrl" class="h-3.5 w-3.5 text-emerald-400" />
+              <Copy v-else class="h-3.5 w-3.5" />
+              <span>{{ copiedUrl ? '已复制 URL' : '复制完整 URL' }}</span>
+            </Button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3 rounded-xl border border-[#1E293B] bg-[#0F172A]/80 p-3.5">
+            <div>
+              <div class="text-[11px] text-slate-500">所属域名</div>
+              <div class="mt-1 break-all font-mono-code text-cyan-300">{{ selectedUrlRow.domain || '—' }}</div>
+            </div>
+            <div>
+              <div class="text-[11px] text-slate-500">所属公司</div>
+              <div class="mt-1 text-slate-200">{{ selectedUrlRow.company || '—' }}</div>
+            </div>
+            <div>
+              <div class="text-[11px] text-slate-500">入口类型</div>
+              <div class="mt-1 text-slate-200">{{ selectedUrlRow.entryType || '未标注' }}</div>
+            </div>
+            <div>
+              <div class="text-[11px] text-slate-500">验证方式</div>
+              <div class="mt-1 text-slate-200">{{ selectedUrlRow.authMethod || '未标注' }}</div>
+            </div>
+          </div>
+
+          <div class="space-y-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/80 p-3.5">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-slate-200">识别到的防护组件</span>
+              <span class="font-mono-code text-[11px] text-slate-500">{{ selectedUrlRow.defenses.length }} 项</span>
+            </div>
+            <div v-if="selectedUrlRow.defenses.length" class="flex flex-wrap gap-1.5">
+              <Badge v-for="def in selectedUrlRow.defenses" :key="def" variant="slate" class="text-[11px]">
+                <Shield class="h-3 w-3 text-emerald-400" />
+                <span>{{ def }}</span>
+              </Badge>
+            </div>
+            <p v-else class="text-slate-500">暂未识别到显式防护组件（如滑块验证码、频控、人机验证等）。</p>
+          </div>
+        </div>
+      </div>
     </div>
 
     <ImportAssetsModal
