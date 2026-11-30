@@ -6,9 +6,14 @@ import { Controls } from '@vue-flow/controls'
 import {
   AlertTriangle,
   ArrowLeft,
+  Brain,
+  Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -25,6 +30,7 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  Search,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -32,6 +38,8 @@ import {
   Tag,
   Target,
   Terminal,
+  Wrench,
+  X,
 } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
@@ -148,9 +156,15 @@ const updatingIntercept = ref(false)
 const chatMessages = ref<ChatMessage[]>([])
 
 const sseConnected = ref(false)
+const executionSubTab = ref<'tools' | 'planner'>('tools')
 const workerFilter = ref('all')
-const typeFilter = ref('all')
 const toolFilter = ref('all')
+const toolStatusFilter = ref<'all' | 'ok' | 'error'>('all')
+const executionSearch = ref('')
+const executionPage = ref(1)
+const executionPageSize = ref(25)
+const selectedExecution = ref<ActivityEvent | null>(null)
+const copiedField = ref<'args' | 'result' | 'think' | null>(null)
 const broadcastLevelFilter = ref<'all' | BroadcastLevel>('all')
 
 const retestingId = ref<string | null>(null)
@@ -282,9 +296,17 @@ const filteredBroadcasts = computed(() => {
   return curatedBroadcasts.value.filter((b) => b.level === broadcastLevelFilter.value)
 })
 
+const toolExecutionList = computed(() =>
+  activities.value.filter((act) => act.type === 'worker_tool_result'),
+)
+
+const plannerThinkList = computed(() =>
+  activities.value.filter((act) => act.type === 'planner_think'),
+)
+
 const availableWorkers = computed(() => {
   const set = new Set<string>()
-  for (const act of executionActivities.value) {
+  for (const act of toolExecutionList.value) {
     const w = act.worker || act.actor
     if (w) set.add(w)
   }
@@ -293,27 +315,57 @@ const availableWorkers = computed(() => {
 
 const availableTools = computed(() => {
   const set = new Set<string>()
-  for (const act of executionActivities.value) {
-    const t = act.tool_name || (typeof act.metadata?.tool === 'string' ? act.metadata.tool : '')
+  for (const act of toolExecutionList.value) {
+    const t = getToolName(act)
     if (t) set.add(t)
   }
   return Array.from(set)
 })
 
-const filteredActivities = computed(() =>
-  executionActivities.value.filter((act) => {
-    if (typeFilter.value !== 'all' && act.type !== typeFilter.value) return false
+const filteredToolExecutions = computed(() => {
+  const q = executionSearch.value.trim().toLowerCase()
+  return toolExecutionList.value.filter((act) => {
     if (workerFilter.value !== 'all') {
       const w = act.worker || act.actor || ''
       if (w !== workerFilter.value) return false
     }
-    if (toolFilter.value !== 'all') {
-      const t = act.tool_name || (typeof act.metadata?.tool === 'string' ? act.metadata.tool : '')
-      if (t !== toolFilter.value) return false
+    if (toolFilter.value !== 'all' && getToolName(act) !== toolFilter.value) return false
+    if (toolStatusFilter.value === 'ok' && !isToolOk(act)) return false
+    if (toolStatusFilter.value === 'error' && isToolOk(act)) return false
+    if (q) {
+      const hay = `${getToolName(act)} ${act.worker || act.actor || ''} ${getToolArguments(act)} ${getToolResultPreview(act)}`.toLowerCase()
+      if (!hay.includes(q)) return false
     }
     return true
-  }),
+  })
+})
+
+const filteredPlannerThinks = computed(() => {
+  const q = executionSearch.value.trim().toLowerCase()
+  return plannerThinkList.value.filter((act) => {
+    if (!q) return true
+    const hay = `${act.title || ''} ${act.summary || ''} ${act.detail || ''}`.toLowerCase()
+    return hay.includes(q)
+  })
+})
+
+const activeExecutionList = computed(() =>
+  executionSubTab.value === 'tools' ? filteredToolExecutions.value : filteredPlannerThinks.value,
 )
+
+const executionTotalPages = computed(() =>
+  Math.max(1, Math.ceil(activeExecutionList.value.length / executionPageSize.value)),
+)
+
+const paginatedExecutions = computed(() => {
+  const page = Math.min(executionPage.value, executionTotalPages.value)
+  const start = (page - 1) * executionPageSize.value
+  return activeExecutionList.value.slice(start, start + executionPageSize.value)
+})
+
+watch([executionSubTab, workerFilter, toolFilter, toolStatusFilter, executionSearch, executionPageSize], () => {
+  executionPage.value = 1
+})
 
 function getToolName(act: ActivityEvent): string {
   return act.tool_name || (typeof act.metadata?.tool === 'string' ? act.metadata.tool : '')
@@ -331,6 +383,41 @@ function getToolResultPreview(act: ActivityEvent): string {
   return act.summary || act.detail || ''
 }
 
+function getToolArgsSummary(act: ActivityEvent): string {
+  const raw = getToolArguments(act).trim()
+  if (!raw) return '—'
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const parts: string[] = []
+      const priorityKeys = ['method', 'url', 'path', 'command', 'query', 'target_url', 'name', 'title', 'email']
+      for (const k of priorityKeys) {
+        if (parsed[k] !== undefined && parsed[k] !== '') {
+          parts.push(`${k}=${String(parsed[k])}`)
+        }
+      }
+      if (parts.length) {
+        const joined = parts.join(' · ')
+        return joined.length > 96 ? `${joined.slice(0, 96)}…` : joined
+      }
+    }
+  } catch {
+    // 非 JSON 参数直接压缩空白展示
+  }
+  const compact = raw.replace(/\s+/g, ' ')
+  return compact.length > 96 ? `${compact.slice(0, 96)}…` : compact
+}
+
+function formatPrettyText(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2)
+  } catch {
+    return trimmed
+  }
+}
+
 function getToolDurationMs(act: ActivityEvent): number | null {
   const v = act.metadata?.duration_ms
   return typeof v === 'number' && v >= 0 ? v : null
@@ -339,6 +426,44 @@ function getToolDurationMs(act: ActivityEvent): number | null {
 function isToolOk(act: ActivityEvent): boolean {
   if (typeof act.metadata?.ok === 'boolean') return act.metadata.ok
   return true
+}
+
+function getPlannerThinkSummary(act: ActivityEvent): string {
+  const text = (act.summary || act.detail || act.title || '').replace(/\s+/g, ' ').trim()
+  return text.length > 110 ? `${text.slice(0, 110)}…` : text || '（空思考内容）'
+}
+
+const selectedExecutionIndex = computed(() => {
+  if (!selectedExecution.value) return -1
+  return activeExecutionList.value.findIndex((item) => item.id === selectedExecution.value?.id)
+})
+
+function openExecutionDetail(act: ActivityEvent) {
+  selectedExecution.value = act
+  copiedField.value = null
+}
+
+function stepExecutionDetail(delta: -1 | 1) {
+  const idx = selectedExecutionIndex.value
+  if (idx < 0) return
+  const next = activeExecutionList.value[idx + delta]
+  if (next) {
+    selectedExecution.value = next
+    copiedField.value = null
+  }
+}
+
+async function copyExecutionText(field: 'args' | 'result' | 'think', text: string) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedField.value = field
+    window.setTimeout(() => {
+      if (copiedField.value === field) copiedField.value = null
+    }, 1500)
+  } catch {
+    // 忽略剪贴板权限异常
+  }
 }
 
 function parseBroadcastFromEvent(event: ActivityEvent): BroadcastItem | null {
@@ -1431,110 +1556,216 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <!-- 页签 4：执行过程（仅保留 Planner 思考 + 工具执行单条合并列表） -->
-    <Card v-if="activeTab === 'execution'" class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] pb-3">
-        <div class="flex flex-wrap items-center gap-1.5">
+    <!-- 页签 4：执行过程（分列表紧凑表格 + 分页 + 右侧详情抽屉，避免长文本平铺卡顿） -->
+    <Card v-if="activeTab === 'execution'" class="space-y-3.5">
+      <!-- 顶部子列表切换 + 筛选栏 -->
+      <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1E293B] pb-3">
+        <div class="inline-flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#020617] p-1">
           <button
-            v-for="item in [
-              { id: 'all', label: '全部执行' },
-              { id: 'planner_think', label: 'Planner 思考' },
-              { id: 'worker_tool_result', label: '工具执行' },
-            ]"
-            :key="item.id"
             type="button"
-            class="rounded-md px-2.5 py-1 text-xs transition-colors cursor-pointer"
+            class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
             :class="
-              typeFilter === item.id
-                ? 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                : 'border border-transparent text-slate-400 hover:bg-[#1E293B] hover:text-slate-200'
+              executionSubTab === 'tools'
+                ? 'bg-cyan-500/20 text-cyan-200 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
             "
-            @click="typeFilter = item.id"
+            @click="executionSubTab = 'tools'"
           >
-            {{ item.label }}
+            <Wrench class="h-3.5 w-3.5" />
+            <span>工具执行列表</span>
+            <Badge variant="slate" class="font-mono-code text-[10px]">{{ toolExecutionList.length }}</Badge>
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            :class="
+              executionSubTab === 'planner'
+                ? 'bg-purple-500/20 text-purple-200 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            "
+            @click="executionSubTab = 'planner'"
+          >
+            <Brain class="h-3.5 w-3.5" />
+            <span>Planner 思考</span>
+            <Badge variant="slate" class="font-mono-code text-[10px]">{{ plannerThinkList.length }}</Badge>
           </button>
         </div>
 
         <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div class="relative">
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              v-model="executionSearch"
+              type="text"
+              :placeholder="executionSubTab === 'tools' ? '搜索工具、参数或返回...' : '搜索 Planner 思考内容...'"
+              class="h-7 w-48 rounded-lg border border-[#1E293B] bg-[#020617] pl-8 pr-2.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-cyan-500/60 focus:outline-none"
+            />
+          </div>
+
+          <template v-if="executionSubTab === 'tools'">
+            <select
+              v-model="workerFilter"
+              class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+            >
+              <option value="all">全部角色</option>
+              <option v-for="w in availableWorkers" :key="w" :value="w">{{ w }}</option>
+            </select>
+            <select
+              v-model="toolFilter"
+              class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+            >
+              <option value="all">全部工具</option>
+              <option v-for="t in availableTools" :key="t" :value="t">{{ t }}</option>
+            </select>
+            <select
+              v-model="toolStatusFilter"
+              class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+            >
+              <option value="all">全部状态</option>
+              <option value="ok">成功</option>
+              <option value="error">失败</option>
+            </select>
+          </template>
+
           <select
-            v-model="workerFilter"
-            class="rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+            v-model.number="executionPageSize"
+            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 font-mono-code text-xs text-slate-300 focus:border-cyan-500/60 focus:outline-none"
           >
-            <option value="all">全部角色</option>
-            <option v-for="w in availableWorkers" :key="w" :value="w">{{ w }}</option>
-          </select>
-          <select
-            v-model="toolFilter"
-            class="rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
-          >
-            <option value="all">全部工具</option>
-            <option v-for="t in availableTools" :key="t" :value="t">{{ t }}</option>
+            <option :value="25">25 条/页</option>
+            <option :value="50">50 条/页</option>
+            <option :value="100">100 条/页</option>
           </select>
         </div>
       </div>
 
-      <div v-if="!filteredActivities.length" class="flex flex-col items-center justify-center py-14 text-center">
-        <Terminal class="mb-3 h-9 w-9 text-slate-600" />
-        <div class="text-sm font-medium text-slate-300">等待 Planner 思考与工具执行记录</div>
+      <!-- 空状态 -->
+      <div v-if="!paginatedExecutions.length" class="flex flex-col items-center justify-center py-12 text-center">
+        <Terminal class="mb-3 h-8 w-8 text-slate-600" />
+        <div class="text-sm font-medium text-slate-300">
+          {{ executionSubTab === 'tools' ? '暂无工具执行记录' : '暂无 Planner 思考记录' }}
+        </div>
         <p class="mt-1 max-w-md text-xs text-slate-500">
-          此处仅聚焦底层 Planner 规划思考与 Worker 工具执行（含入参、耗时与返回结果）；目标、意图、提示、事实与短板请在「播报板」查看。
+          采用紧凑按行概览 + 分页渲染，点击任意行在右侧抽屉查看完整参数、返回结果或思考正文。
         </p>
       </div>
 
-      <div v-else class="space-y-2.5">
-        <div
-          v-for="act in filteredActivities"
-          :key="act.id"
-          class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3.5 transition-colors hover:border-slate-700"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <Badge :variant="act.type === 'planner_think' ? 'cyan' : isToolOk(act) ? 'emerald' : 'coral'">
-                {{ act.type === 'planner_think' ? 'Planner 思考' : '工具执行' }}
-              </Badge>
-              <Badge v-if="act.worker || act.actor" variant="outline" class="font-mono-code text-[10px]">
-                {{ act.worker || act.actor }}
-              </Badge>
-              <span
-                v-if="getToolName(act)"
-                class="rounded border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 font-mono-code text-[11px] text-amber-300"
-              >
-                {{ getToolName(act) }}
-              </span>
-              <Badge
-                v-if="act.type === 'worker_tool_result' && getToolDurationMs(act) !== null"
-                variant="slate"
-                class="font-mono-code text-[10px]"
-              >
-                {{ getToolDurationMs(act) }} ms
-              </Badge>
-              <span v-if="act.type === 'planner_think'" class="text-xs font-semibold text-slate-100">{{ act.title }}</span>
-            </div>
-            <span class="font-mono-code text-[11px] text-slate-500">{{ formatTime(act.created_at) }}</span>
-          </div>
-
-          <!-- Planner 思考内容 -->
-          <p
-            v-if="act.type === 'planner_think' && (act.summary || act.detail)"
-            class="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-300"
+      <!-- 子列表 1：工具执行紧凑表格 -->
+      <Table v-else-if="executionSubTab === 'tools'">
+        <thead class="bg-[#0F172A] text-[11px] text-slate-400">
+          <tr class="border-b border-[#1E293B]">
+            <th class="w-16 px-3 py-2 font-medium">状态</th>
+            <th class="w-44 px-3 py-2 font-medium">工具名</th>
+            <th class="w-24 px-3 py-2 font-medium">角色</th>
+            <th class="px-3 py-2 font-medium">参数概览</th>
+            <th class="w-20 px-3 py-2 text-right font-medium">耗时</th>
+            <th class="w-24 px-3 py-2 text-right font-medium">时间</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-[#1E293B]/80 bg-[#020617]/75 text-xs">
+          <tr
+            v-for="act in paginatedExecutions"
+            :key="act.id"
+            class="cursor-pointer transition-colors hover:bg-cyan-500/8"
+            :class="selectedExecution?.id === act.id && 'bg-cyan-500/15'"
+            @click="openExecutionDetail(act)"
           >
-            {{ act.summary || act.detail }}
-          </p>
+            <td class="px-3 py-2">
+              <span
+                class="inline-flex items-center gap-1.5 font-mono-code text-[11px]"
+                :class="isToolOk(act) ? 'text-emerald-300' : 'text-red-300'"
+              >
+                <span
+                  class="h-1.5 w-1.5 rounded-full"
+                  :class="isToolOk(act) ? 'bg-emerald-400' : 'bg-red-400'"
+                />
+                {{ isToolOk(act) ? '成功' : '失败' }}
+              </span>
+            </td>
+            <td class="px-3 py-2">
+              <span class="inline-block max-w-[165px] truncate rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono-code text-[11px] text-amber-300">
+                {{ getToolName(act) || 'unknown' }}
+              </span>
+            </td>
+            <td class="px-3 py-2 font-mono-code text-[11px] text-slate-300">
+              {{ act.worker || act.actor || '—' }}
+            </td>
+            <td class="max-w-0 px-3 py-2">
+              <div class="truncate font-mono-code text-[11px] text-slate-300" :title="getToolArgsSummary(act)">
+                {{ getToolArgsSummary(act) }}
+              </div>
+            </td>
+            <td class="px-3 py-2 text-right font-mono-code text-[11px] text-slate-400">
+              {{ getToolDurationMs(act) !== null ? `${getToolDurationMs(act)} ms` : '—' }}
+            </td>
+            <td class="px-3 py-2 text-right font-mono-code text-[11px] text-slate-500">
+              {{ formatTime(act.created_at) }}
+            </td>
+          </tr>
+        </tbody>
+      </Table>
 
-          <!-- 工具执行：合并展示调用参数与返回结果 -->
-          <div v-else-if="act.type === 'worker_tool_result'" class="mt-2.5 grid grid-cols-1 gap-2 lg:grid-cols-2">
-            <div v-if="getToolArguments(act)" class="rounded-lg border border-[#1E293B] bg-[#0F172A]/70 p-2.5">
-              <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-cyan-400">调用参数</div>
-              <pre class="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono-code text-[11px] leading-relaxed text-slate-300">{{ getToolArguments(act) }}</pre>
-            </div>
-            <div
-              class="rounded-lg border border-[#1E293B] bg-[#0F172A]/70 p-2.5"
-              :class="!getToolArguments(act) && 'lg:col-span-2'"
-            >
-              <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">返回结果</div>
-              <pre class="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono-code text-[11px] leading-relaxed text-slate-300">{{ getToolResultPreview(act) || '（无输出内容）' }}</pre>
-            </div>
-          </div>
+      <!-- 子列表 2：Planner 思考紧凑表格 -->
+      <Table v-else>
+        <thead class="bg-[#0F172A] text-[11px] text-slate-400">
+          <tr class="border-b border-[#1E293B]">
+            <th class="w-28 px-3 py-2 font-medium">角色</th>
+            <th class="px-3 py-2 font-medium">思考概览（点击查看完整正文）</th>
+            <th class="w-24 px-3 py-2 text-right font-medium">时间</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-[#1E293B]/80 bg-[#020617]/75 text-xs">
+          <tr
+            v-for="act in paginatedExecutions"
+            :key="act.id"
+            class="cursor-pointer transition-colors hover:bg-purple-500/8"
+            :class="selectedExecution?.id === act.id && 'bg-purple-500/15'"
+            @click="openExecutionDetail(act)"
+          >
+            <td class="px-3 py-2">
+              <Badge variant="cyan" class="text-[10px]">Planner</Badge>
+            </td>
+            <td class="max-w-0 px-3 py-2">
+              <div class="truncate text-xs text-slate-200">{{ getPlannerThinkSummary(act) }}</div>
+            </td>
+            <td class="px-3 py-2 text-right font-mono-code text-[11px] text-slate-500">
+              {{ formatTime(act.created_at) }}
+            </td>
+          </tr>
+        </tbody>
+      </Table>
+
+      <!-- 分页栏 -->
+      <div
+        v-if="activeExecutionList.length > 0"
+        class="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E293B] pt-2.5 text-xs text-slate-400"
+      >
+        <span>
+          共 <strong class="font-mono-code text-slate-200">{{ activeExecutionList.length }}</strong> 条记录，
+          第 <strong class="font-mono-code text-slate-200">{{ Math.min(executionPage, executionTotalPages) }}</strong> /
+          <strong class="font-mono-code text-slate-200">{{ executionTotalPages }}</strong> 页
+          （点击任意行在右侧抽屉查看完整详情）
+        </span>
+        <div class="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            class="h-7 px-2 text-xs"
+            :disabled="executionPage <= 1"
+            @click="executionPage = Math.max(1, executionPage - 1)"
+          >
+            <ChevronLeft class="h-3.5 w-3.5" />
+            <span>上一页</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            class="h-7 px-2 text-xs"
+            :disabled="executionPage >= executionTotalPages"
+            @click="executionPage = Math.min(executionTotalPages, executionPage + 1)"
+          >
+            <span>下一页</span>
+            <ChevronRight class="h-3.5 w-3.5" />
+          </Button>
         </div>
       </div>
     </Card>
@@ -2066,5 +2297,151 @@ onBeforeUnmount(() => {
       :task-name="task?.name"
       @close="sideQuestionOpen = false"
     />
+
+    <!-- 执行过程右侧详情抽屉（工具入参/返回结果 或 Planner 思考完整正文） -->
+    <div
+      v-if="selectedExecution"
+      class="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[1px]"
+      @click.self="selectedExecution = null"
+    >
+      <div class="flex h-full w-full max-w-2xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-2xl">
+        <!-- 抽屉头部 -->
+        <div class="flex items-start justify-between gap-3 border-b border-[#1E293B] bg-[#0F172A]/90 px-5 py-3.5">
+          <div class="min-w-0 space-y-1.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <Badge
+                :variant="
+                  selectedExecution.type === 'planner_think'
+                    ? 'cyan'
+                    : isToolOk(selectedExecution)
+                      ? 'emerald'
+                      : 'coral'
+                "
+              >
+                {{
+                  selectedExecution.type === 'planner_think'
+                    ? 'Planner 思考'
+                    : isToolOk(selectedExecution)
+                      ? '工具执行 · 成功'
+                      : '工具执行 · 失败'
+                }}
+              </Badge>
+              <span
+                v-if="getToolName(selectedExecution)"
+                class="rounded border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 font-mono-code text-xs font-semibold text-amber-300"
+              >
+                {{ getToolName(selectedExecution) }}
+              </span>
+              <Badge v-if="selectedExecution.worker || selectedExecution.actor" variant="outline" class="font-mono-code text-[10px]">
+                {{ selectedExecution.worker || selectedExecution.actor }}
+              </Badge>
+              <Badge
+                v-if="selectedExecution.type === 'worker_tool_result' && getToolDurationMs(selectedExecution) !== null"
+                variant="slate"
+                class="font-mono-code text-[10px]"
+              >
+                {{ getToolDurationMs(selectedExecution) }} ms
+              </Badge>
+            </div>
+            <div class="font-mono-code text-[11px] text-slate-400">
+              时间：{{ formatTime(selectedExecution.created_at) }}
+              <span v-if="selectedExecutionIndex >= 0" class="ml-2 text-slate-500">
+                (第 {{ selectedExecutionIndex + 1 }} / {{ activeExecutionList.length }} 条)
+              </span>
+            </div>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2"
+              title="上一条"
+              :disabled="selectedExecutionIndex <= 0"
+              @click="stepExecutionDetail(-1)"
+            >
+              <ChevronLeft class="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2"
+              title="下一条"
+              :disabled="selectedExecutionIndex < 0 || selectedExecutionIndex >= activeExecutionList.length - 1"
+              @click="stepExecutionDetail(1)"
+            >
+              <ChevronRight class="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="sm" class="h-7 w-7 p-0" title="关闭" @click="selectedExecution = null">
+              <X class="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        <!-- 抽屉内容区 -->
+        <div class="flex-1 space-y-4 overflow-y-auto p-5">
+          <template v-if="selectedExecution.type === 'worker_tool_result'">
+            <!-- 调用参数 -->
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-cyan-300">调用参数（Arguments）</span>
+                <Button
+                  v-if="getToolArguments(selectedExecution)"
+                  variant="ghost"
+                  size="sm"
+                  class="h-6 px-2 text-[11px] text-slate-400 hover:text-slate-100"
+                  @click="copyExecutionText('args', formatPrettyText(getToolArguments(selectedExecution)))"
+                >
+                  <Check v-if="copiedField === 'args'" class="h-3 w-3 text-emerald-400" />
+                  <Copy v-else class="h-3 w-3" />
+                  <span>{{ copiedField === 'args' ? '已复制' : '复制' }}</span>
+                </Button>
+              </div>
+              <pre class="max-h-72 overflow-auto rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-3.5 font-mono-code text-xs leading-relaxed text-slate-200 whitespace-pre-wrap break-all">{{ formatPrettyText(getToolArguments(selectedExecution)) || '（无入参）' }}</pre>
+            </div>
+
+            <!-- 返回结果 -->
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-emerald-300">返回结果（Result）</span>
+                <Button
+                  v-if="getToolResultPreview(selectedExecution)"
+                  variant="ghost"
+                  size="sm"
+                  class="h-6 px-2 text-[11px] text-slate-400 hover:text-slate-100"
+                  @click="copyExecutionText('result', formatPrettyText(getToolResultPreview(selectedExecution)))"
+                >
+                  <Check v-if="copiedField === 'result'" class="h-3 w-3 text-emerald-400" />
+                  <Copy v-else class="h-3 w-3" />
+                  <span>{{ copiedField === 'result' ? '已复制' : '复制' }}</span>
+                </Button>
+              </div>
+              <pre class="max-h-[28rem] overflow-auto rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-3.5 font-mono-code text-xs leading-relaxed text-slate-200 whitespace-pre-wrap break-all">{{ formatPrettyText(getToolResultPreview(selectedExecution)) || '（无输出内容）' }}</pre>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-purple-300">Planner 规划思考正文</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="h-6 px-2 text-[11px] text-slate-400 hover:text-slate-100"
+                  @click="copyExecutionText('think', selectedExecution.summary || selectedExecution.detail || selectedExecution.title)"
+                >
+                  <Check v-if="copiedField === 'think'" class="h-3 w-3 text-emerald-400" />
+                  <Copy v-else class="h-3 w-3" />
+                  <span>{{ copiedField === 'think' ? '已复制' : '复制' }}</span>
+                </Button>
+              </div>
+              <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4 text-xs leading-relaxed text-slate-200 whitespace-pre-wrap">
+                {{ selectedExecution.summary || selectedExecution.detail || selectedExecution.title }}
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
