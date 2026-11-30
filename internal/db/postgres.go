@@ -40,13 +40,52 @@ func NewPostgresStore(ctx context.Context, dsn string) (*PostgresStore, error) {
 }
 
 func (s *PostgresStore) migrate(ctx context.Context) error {
-	for _, file := range []string{"migrations/001_init.sql", "migrations/002_target_centric.sql"} {
+	if _, err := s.pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+
+	for _, file := range []string{
+		"migrations/001_init.sql",
+		"migrations/002_target_centric.sql",
+		"migrations/003_append_findings_asset_merge.sql",
+	} {
+		var alreadyApplied bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, file).Scan(&alreadyApplied); err != nil {
+			return fmt.Errorf("check migration %s: %w", file, err)
+		}
+		if alreadyApplied {
+			continue
+		}
+		// Legacy bootstrap safety: if 003 was already applied before schema_migrations existed,
+		// 002 has already run and its unique fingerprint index was intentionally replaced by 003.
+		if file == "migrations/002_target_centric.sql" {
+			var superseded bool
+			if err := s.pool.QueryRow(ctx, `
+				SELECT to_regclass('public.targets') IS NOT NULL
+				   AND to_regclass('public.finding_status_history') IS NOT NULL
+				   AND to_regclass('public.idx_findings_fingerprint') IS NOT NULL
+			`).Scan(&superseded); err == nil && superseded {
+				if _, err := s.pool.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`, file); err != nil {
+					return fmt.Errorf("record superseded migration %s: %w", file, err)
+				}
+				continue
+			}
+		}
+
 		sqlBytes, err := migrationsFS.ReadFile(file)
 		if err != nil {
 			return err
 		}
 		if _, err := s.pool.Exec(ctx, string(sqlBytes)); err != nil {
 			return fmt.Errorf("apply %s: %w", file, err)
+		}
+		if _, err := s.pool.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`, file); err != nil {
+			return fmt.Errorf("record migration %s: %w", file, err)
 		}
 	}
 	if _, err := s.pool.Exec(ctx, `

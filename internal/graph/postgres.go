@@ -34,15 +34,58 @@ var PGSQLQueries = struct {
 	UpdateFindingRetestStatus string
 }{
 	UpsertAssetNode: `
-		INSERT INTO asset_nodes (id, project_id, node_type, name, metadata, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO asset_nodes (id, project_id, node_type, name, metadata, created_at, first_seen_at, last_seen_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $6, $6)
 		ON CONFLICT (id) DO UPDATE SET
-			node_type = EXCLUDED.node_type,
-			name = EXCLUDED.name,
-			metadata = EXCLUDED.metadata
+			node_type = COALESCE(NULLIF(EXCLUDED.node_type, ''), asset_nodes.node_type),
+			name = COALESCE(NULLIF(EXCLUDED.name, ''), asset_nodes.name),
+			metadata = (
+				COALESCE(asset_nodes.metadata, '{}'::jsonb)
+				|| COALESCE(
+					(SELECT jsonb_object_agg(k, v)
+					 FROM jsonb_each(COALESCE(EXCLUDED.metadata, '{}'::jsonb)) AS e(k, v)
+					 WHERE v IS NOT NULL
+					   AND v <> '""'::jsonb
+					   AND v <> '[]'::jsonb
+					   AND v <> '{}'::jsonb
+					   AND NOT (k = 'auth_method' AND v = '"unknown"'::jsonb)),
+					'{}'::jsonb
+				)
+				|| CASE
+					WHEN jsonb_typeof(asset_nodes.metadata->'observed_defenses') = 'array'
+					  OR jsonb_typeof(EXCLUDED.metadata->'observed_defenses') = 'array'
+					THEN jsonb_build_object(
+						'observed_defenses',
+						COALESCE((
+							SELECT jsonb_agg(val ORDER BY val)
+							FROM (
+								SELECT DISTINCT val
+								FROM (
+									SELECT jsonb_array_elements_text(
+										CASE WHEN jsonb_typeof(asset_nodes.metadata->'observed_defenses') = 'array'
+										     THEN asset_nodes.metadata->'observed_defenses'
+										     ELSE '[]'::jsonb END
+									) AS val
+									UNION
+									SELECT jsonb_array_elements_text(
+										CASE WHEN jsonb_typeof(EXCLUDED.metadata->'observed_defenses') = 'array'
+										     THEN EXCLUDED.metadata->'observed_defenses'
+										     ELSE '[]'::jsonb END
+									) AS val
+								) raw_vals
+								WHERE btrim(val) <> ''
+							) dedup_vals
+						), '[]'::jsonb)
+					)
+					ELSE '{}'::jsonb
+				END
+			),
+			first_seen_at = LEAST(COALESCE(asset_nodes.first_seen_at, asset_nodes.created_at), EXCLUDED.first_seen_at),
+			last_seen_at = GREATEST(COALESCE(asset_nodes.last_seen_at, asset_nodes.created_at), EXCLUDED.last_seen_at)
 	`,
 	ListAssetNodesByProject: `
-		SELECT id, project_id, node_type, name, metadata, created_at
+		SELECT id, project_id, node_type, name, metadata, created_at,
+		       COALESCE(first_seen_at, created_at), COALESCE(last_seen_at, created_at)
 		FROM asset_nodes
 		WHERE project_id = $1
 		ORDER BY created_at ASC, id ASC
@@ -215,7 +258,7 @@ func (s *PostgresGraphStore) GetAssetGraph(ctx context.Context, projectID string
 	for rows.Next() {
 		var n AssetNode
 		var metaRaw []byte
-		if err := rows.Scan(&n.ID, &n.ProjectID, &n.NodeType, &n.Name, &metaRaw, &n.CreatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.ProjectID, &n.NodeType, &n.Name, &metaRaw, &n.CreatedAt, &n.FirstSeenAt, &n.LastSeenAt); err != nil {
 			return out, err
 		}
 		n.Metadata = make(map[string]any)

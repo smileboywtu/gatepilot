@@ -236,14 +236,11 @@ func (m *MemStore) UpsertCentralFinding(_ context.Context, f CentralFinding) (Ce
 		f.Evidence = []FindingEvidenceItem{}
 	}
 
-	if existingID, ok := m.findingByFP[f.Fingerprint]; ok {
-		merged := mergeCentralFinding(m.findings[existingID], f)
-		m.findings[existingID] = cloneCentralFinding(merged)
-		return cloneCentralFinding(merged), false, nil
+	if existing, ok := m.findings[f.ID]; ok {
+		return cloneCentralFinding(existing), false, nil
 	}
 
 	m.findings[f.ID] = cloneCentralFinding(f)
-	m.findingByFP[f.Fingerprint] = f.ID
 	return cloneCentralFinding(f), true, nil
 }
 

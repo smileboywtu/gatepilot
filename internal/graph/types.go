@@ -61,12 +61,14 @@ const (
 // AssetNode represents a node in the target's registration/auth Asset Graph.
 // JSON tags are aligned with REST APIs and Vue Flow rendering.
 type AssetNode struct {
-	ID        string         `json:"id"`
-	ProjectID string         `json:"project_id"`
-	NodeType  string         `json:"node_type"`
-	Name      string         `json:"name"`
-	Metadata  map[string]any `json:"metadata"`
-	CreatedAt time.Time      `json:"created_at"`
+	ID          string         `json:"id"`
+	ProjectID   string         `json:"project_id"`
+	NodeType    string         `json:"node_type"`
+	Name        string         `json:"name"`
+	Metadata    map[string]any `json:"metadata"`
+	CreatedAt   time.Time      `json:"created_at"`
+	FirstSeenAt time.Time      `json:"first_seen_at,omitempty"`
+	LastSeenAt  time.Time      `json:"last_seen_at,omitempty"`
 }
 
 // AssetEdge represents a directed relationship between two AssetNodes.

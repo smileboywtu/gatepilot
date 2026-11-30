@@ -107,7 +107,6 @@ type MemStore struct {
 	runs             map[string]AssessmentRunRecord
 	taskAssets       map[string]TaskAssetRecord
 	findings         map[string]CentralFinding
-	findingByFP      map[string]string
 	findingHist      map[string]FindingStatusHistoryRecord
 	findingHistOrder []string
 }
@@ -122,7 +121,6 @@ func NewMemStore() *MemStore {
 		runs:           make(map[string]AssessmentRunRecord),
 		taskAssets:     make(map[string]TaskAssetRecord),
 		findings:       make(map[string]CentralFinding),
-		findingByFP:    make(map[string]string),
 		findingHist:    make(map[string]FindingStatusHistoryRecord),
 	}
 }

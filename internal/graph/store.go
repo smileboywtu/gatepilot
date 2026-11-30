@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -147,14 +148,120 @@ func (m *MemGraphStore) UpsertAssetNode(_ context.Context, node AssetNode) error
 		m.assetNodes[node.ProjectID] = make(map[string]AssetNode)
 	}
 	cp := cloneAssetNode(node)
+	now := time.Now().UTC()
 	if cp.CreatedAt.IsZero() {
-		cp.CreatedAt = time.Now().UTC()
+		cp.CreatedAt = now
 	}
-	if _, exists := m.assetNodes[cp.ProjectID][cp.ID]; !exists {
-		m.assetNOrder[cp.ProjectID] = append(m.assetNOrder[cp.ProjectID], cp.ID)
+	if cp.FirstSeenAt.IsZero() {
+		cp.FirstSeenAt = cp.CreatedAt
 	}
+	if cp.LastSeenAt.IsZero() {
+		cp.LastSeenAt = cp.CreatedAt
+	}
+	if existing, exists := m.assetNodes[cp.ProjectID][cp.ID]; exists {
+		merged := cloneAssetNode(existing)
+		if strings.TrimSpace(cp.NodeType) != "" {
+			merged.NodeType = cp.NodeType
+		}
+		if strings.TrimSpace(cp.Name) != "" {
+			merged.Name = cp.Name
+		}
+		merged.Metadata = mergeAssetMetadataLossless(existing.Metadata, cp.Metadata)
+		if merged.FirstSeenAt.IsZero() {
+			merged.FirstSeenAt = merged.CreatedAt
+		}
+		if merged.LastSeenAt.IsZero() {
+			merged.LastSeenAt = merged.CreatedAt
+		}
+		if !cp.FirstSeenAt.IsZero() && (merged.FirstSeenAt.IsZero() || cp.FirstSeenAt.Before(merged.FirstSeenAt)) {
+			merged.FirstSeenAt = cp.FirstSeenAt
+		}
+		if !cp.LastSeenAt.IsZero() && (merged.LastSeenAt.IsZero() || cp.LastSeenAt.After(merged.LastSeenAt)) {
+			merged.LastSeenAt = cp.LastSeenAt
+		}
+		if !cp.CreatedAt.IsZero() && (merged.CreatedAt.IsZero() || cp.CreatedAt.Before(merged.CreatedAt)) {
+			merged.CreatedAt = cp.CreatedAt
+		}
+		m.assetNodes[cp.ProjectID][cp.ID] = merged
+		return nil
+	}
+	m.assetNOrder[cp.ProjectID] = append(m.assetNOrder[cp.ProjectID], cp.ID)
 	m.assetNodes[cp.ProjectID][cp.ID] = cp
 	return nil
+}
+
+func mergeAssetMetadataLossless(existing, incoming map[string]any) map[string]any {
+	out := make(map[string]any, len(existing)+len(incoming))
+	for k, v := range existing {
+		out[k] = v
+	}
+	for k, v := range incoming {
+		if v == nil {
+			continue
+		}
+		if s, ok := v.(string); ok {
+			trimmed := strings.TrimSpace(s)
+			if trimmed == "" {
+				continue
+			}
+			if k == "auth_method" && strings.EqualFold(trimmed, "unknown") {
+				if prev, ok := out[k].(string); ok && strings.TrimSpace(prev) != "" && !strings.EqualFold(strings.TrimSpace(prev), "unknown") {
+					continue
+				}
+			}
+			out[k] = s
+			continue
+		}
+		if k == "observed_defenses" {
+			mergedDefs := unionStringSlices(toStringSlice(out[k]), toStringSlice(v))
+			if len(mergedDefs) > 0 {
+				out[k] = mergedDefs
+			}
+			continue
+		}
+		if ss, ok := v.([]string); ok && len(ss) == 0 {
+			continue
+		}
+		if sa, ok := v.([]any); ok && len(sa) == 0 {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func toStringSlice(v any) []string {
+	switch xs := v.(type) {
+	case []string:
+		return xs
+	case []any:
+		out := make([]string, 0, len(xs))
+		for _, it := range xs {
+			if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func unionStringSlices(a, b []string) []string {
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, s := range append(append([]string{}, a...), b...) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (m *MemGraphStore) UpsertAssetEdge(_ context.Context, edge AssetEdge) error {

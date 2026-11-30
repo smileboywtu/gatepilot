@@ -87,10 +87,11 @@ func TestTargetCentricBackfillIdempotentAndDeduplication(t *testing.T) {
 		t.Fatalf("expected 2 hosts on acme.example target, got %v", tgt.Hosts)
 	}
 
-	// Record the SAME vulnerability in both t1 and t2 -> should deduplicate by fingerprint and bump verify_count=2.
+	// Record the SAME vulnerability in both t1 and t2 -> Route A+ appends independently by ID (no write-time merge)
+	// while retaining identical fingerprint for read-time folding & manual triage.
 	r1, _ := mgr.getRunner(t1.ID)
 	r2, _ := mgr.getRunner(t2.ID)
-	_, err = r1.RecordFinding(ctx, agent.FindingInput{
+	f1, err := r1.RecordFinding(ctx, agent.FindingInput{
 		Severity:    "high",
 		Title:       "注册接口缺少人机验证码",
 		EntryPoint:  "POST https://www.acme.example/api/auth/register",
@@ -102,7 +103,7 @@ func TestTargetCentricBackfillIdempotentAndDeduplication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("r1.RecordFinding: %v", err)
 	}
-	_, err = r2.RecordFinding(ctx, agent.FindingInput{
+	f2, err := r2.RecordFinding(ctx, agent.FindingInput{
 		Severity:    "high",
 		Title:       "注册接口无验证码防护",
 		EntryPoint:  "POST https://www.acme.example/api/auth/register",
@@ -119,14 +120,14 @@ func TestTargetCentricBackfillIdempotentAndDeduplication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListCentralFindings: %v", err)
 	}
-	if len(findings) != 1 {
-		t.Fatalf("expected 1 deduplicated finding for acme.example, got %d: %+v", len(findings), findings)
+	if len(findings) != 2 {
+		t.Fatalf("expected 2 independent appended findings for acme.example, got %d: %+v", len(findings), findings)
 	}
-	if findings[0].VerifyCount != 2 {
-		t.Fatalf("expected verify_count=2 across t1+t2, got %d", findings[0].VerifyCount)
+	if f1 == f2 || findings[0].ID == findings[1].ID {
+		t.Fatalf("expected distinct finding IDs across tasks, got %s and %s", findings[0].ID, findings[1].ID)
 	}
-	if len(findings[0].EvidenceIDs) != 2 {
-		t.Fatalf("expected merged evidence_ids [tr_1, tr_2], got %v", findings[0].EvidenceIDs)
+	if findings[0].Fingerprint == "" || findings[0].Fingerprint != findings[1].Fingerprint {
+		t.Fatalf("expected matching non-empty fingerprint across same-vuln tasks, got %q vs %q", findings[0].Fingerprint, findings[1].Fingerprint)
 	}
 
 	// Simulate fresh store + backfill from persisted runners: run dry-run, apply once, apply twice -> second apply writes 0!
@@ -137,7 +138,7 @@ func TestTargetCentricBackfillIdempotentAndDeduplication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dry-run backfill: %v", err)
 	}
-	if dryStats.TargetsWritten != 2 || dryStats.FindingsWritten != 1 {
+	if dryStats.TargetsWritten != 2 || dryStats.FindingsWritten != 2 {
 		t.Fatalf("unexpected dry-run stats: %+v", dryStats)
 	}
 	if list, _ := freshStore.ListTargets(ctx); len(list) != 0 {
@@ -148,7 +149,7 @@ func TestTargetCentricBackfillIdempotentAndDeduplication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply backfill #1: %v", err)
 	}
-	if run1.TargetsWritten != 2 || run1.TaskTargetsWritten != 3 || run1.FindingsWritten != 1 {
+	if run1.TargetsWritten != 2 || run1.TaskTargetsWritten != 3 || run1.FindingsWritten != 2 {
 		t.Fatalf("unexpected apply #1 stats: %+v", run1)
 	}
 
@@ -160,7 +161,7 @@ func TestTargetCentricBackfillIdempotentAndDeduplication(t *testing.T) {
 		t.Fatalf("expected strictly idempotent 0 writes on second backfill, got %+v", run2)
 	}
 	afterFindings, _ := freshStore.ListCentralFindings(ctx, db.FindingQuery{MainDomain: "acme.example"})
-	if len(afterFindings) != 1 || afterFindings[0].VerifyCount != 2 {
-		t.Fatalf("expected verify_count=2 preserved after idempotent re-run, got %+v", afterFindings)
+	if len(afterFindings) != 2 {
+		t.Fatalf("expected 2 findings preserved after idempotent re-run, got %+v", afterFindings)
 	}
 }

@@ -199,3 +199,84 @@ func TestPGSQLQueriesMatchSchemaTables(t *testing.T) {
 		}
 	}
 }
+
+func TestMemGraphStoreLosslessAssetMerge(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemGraphStore()
+
+	t1 := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
+
+	if err := store.UpsertAssetNode(ctx, AssetNode{
+		ID:        "url_reg",
+		ProjectID: "proj_1",
+		NodeType:  NodeTypeURL,
+		Name:      "POST /api/auth/register",
+		Metadata: map[string]any{
+			"url":               "https://www.acme.example/api/auth/register",
+			"auth_method":       "sms",
+			"observed_defenses": []string{"turnstile", "ip_rate_limit"},
+			"http_status":       200,
+		},
+		CreatedAt: t1,
+	}); err != nil {
+		t.Fatalf("UpsertAssetNode #1: %v", err)
+	}
+
+	// Second write on same URL with sparse metadata, empty observed_defenses, and auth_method="unknown"
+	// MUST NOT wipe old observed_defenses or downgrade auth_method / name.
+	if err := store.UpsertAssetNode(ctx, AssetNode{
+		ID:        "url_reg",
+		ProjectID: "proj_1",
+		NodeType:  "",
+		Name:      "",
+		Metadata: map[string]any{
+			"url":               "https://www.acme.example/api/auth/register",
+			"auth_method":       "unknown",
+			"observed_defenses": []string{},
+			"waf_vendor":        "cloudflare",
+		},
+		CreatedAt: t2,
+	}); err != nil {
+		t.Fatalf("UpsertAssetNode #2: %v", err)
+	}
+
+	// Third write adds a new defense control -> should union & deduplicate.
+	if err := store.UpsertAssetNode(ctx, AssetNode{
+		ID:        "url_reg",
+		ProjectID: "proj_1",
+		NodeType:  NodeTypeURL,
+		Name:      "POST /api/auth/register",
+		Metadata: map[string]any{
+			"observed_defenses": []string{"device_fp", "turnstile"},
+		},
+		CreatedAt: t2,
+	}); err != nil {
+		t.Fatalf("UpsertAssetNode #3: %v", err)
+	}
+
+	ag, err := store.GetAssetGraph(ctx, "proj_1")
+	if err != nil {
+		t.Fatalf("GetAssetGraph: %v", err)
+	}
+	if len(ag.Nodes) != 1 {
+		t.Fatalf("expected 1 merged node, got %d", len(ag.Nodes))
+	}
+	n := ag.Nodes[0]
+	if n.Name != "POST /api/auth/register" || n.NodeType != NodeTypeURL {
+		t.Fatalf("expected scalar fields preserved, got name=%q type=%q", n.Name, n.NodeType)
+	}
+	if n.Metadata["auth_method"] != "sms" {
+		t.Fatalf("expected auth_method=sms preserved against unknown, got %v", n.Metadata["auth_method"])
+	}
+	if n.Metadata["waf_vendor"] != "cloudflare" {
+		t.Fatalf("expected new key waf_vendor=cloudflare merged, got %v", n.Metadata["waf_vendor"])
+	}
+	defs := toStringSlice(n.Metadata["observed_defenses"])
+	if len(defs) != 3 || defs[0] != "device_fp" || defs[1] != "ip_rate_limit" || defs[2] != "turnstile" {
+		t.Fatalf("expected unioned observed_defenses [device_fp ip_rate_limit turnstile], got %v", defs)
+	}
+	if !n.FirstSeenAt.Equal(t1) || !n.LastSeenAt.Equal(t2) {
+		t.Fatalf("expected first_seen_at=%v last_seen_at=%v, got first=%v last=%v", t1, t2, n.FirstSeenAt, n.LastSeenAt)
+	}
+}

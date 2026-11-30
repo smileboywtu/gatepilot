@@ -122,7 +122,7 @@ func (m *Manager) RunTargetCentricBackfill(ctx context.Context, opts BackfillOpt
 		}
 		if existingFindings, err := m.store.ListCentralFindings(ctx, db.FindingQuery{}); err == nil {
 			for _, f := range existingFindings {
-				simFindings[f.Fingerprint] = true
+				simFindings[f.ID] = true
 			}
 		}
 	}
@@ -245,11 +245,11 @@ func (m *Manager) RunTargetCentricBackfill(ctx context.Context, opts BackfillOpt
 				continue
 			}
 			if opts.DryRun {
-				if simFindings[cf.Fingerprint] {
+				if simFindings[cf.ID] {
 					stats.FindingsSkipped++
 				} else {
 					stats.FindingsWritten++
-					simFindings[cf.Fingerprint] = true
+					simFindings[cf.ID] = true
 					stats.HistoryWritten++
 				}
 				continue

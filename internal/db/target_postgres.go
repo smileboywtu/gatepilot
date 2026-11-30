@@ -393,104 +393,44 @@ func (s *PostgresStore) UpsertCentralFinding(ctx context.Context, f CentralFindi
 		}
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	evIDsJSON, _ := json.Marshal(f.EvidenceIDs)
+	evJSON, _ := json.Marshal(f.Evidence)
+	var tgtArg any
+	if strings.TrimSpace(f.TargetID) != "" {
+		tgtArg = strings.TrimSpace(f.TargetID)
+	}
+
+	tag, err := s.pool.Exec(ctx, `
+		INSERT INTO findings (
+			id, project_id, run_id, playbook_id, entry_point, auth_method,
+			severity, title, remediation, evidence_ids, retest_status, created_at,
+			target_id, main_domain, host, path, param_name, vuln_type, fingerprint,
+			status, summary, first_seen_at, last_seen_at, verify_count,
+			source_task_id, last_task_id, evidence, asset_id, retest_note, retested_at
+		) VALUES (
+			$1,$2,$3,$4,$5,$6,
+			$7,$8,$9,$10,$11,$12,
+			$13,$14,$15,$16,$17,$18,$19,
+			$20,$21,$22,$23,$24,
+			$25,$26,$27,$28,$29,$30
+		)
+		ON CONFLICT (id) DO NOTHING
+	`, f.ID, f.ProjectID, f.RunID, f.VulnType, f.EntryPoint, f.AuthMethod,
+		f.Severity, f.Title, f.Remediation, evIDsJSON, f.RetestStatus, f.CreatedAt,
+		tgtArg, f.MainDomain, f.Host, f.Path, f.ParamName, f.VulnType, f.Fingerprint,
+		f.Status, f.Summary, f.FirstSeenAt, f.LastSeenAt, f.VerifyCount,
+		f.SourceTaskID, f.LastTaskID, evJSON, f.AssetID, f.RetestNote, f.RetestedAt)
 	if err != nil {
 		return CentralFinding{}, false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var existing CentralFinding
-	var evIDsRaw, evRaw []byte
-	var targetIDPtr *string
-	err = tx.QueryRow(ctx, `
-		SELECT id, project_id, run_id, target_id, main_domain, host, path, param_name, vuln_type,
-		       fingerprint, status, retest_status, severity, title, entry_point, auth_method,
-		       summary, remediation, asset_id, source_task_id, last_task_id, verify_count,
-		       evidence_ids, evidence, retest_note, first_seen_at, last_seen_at, retested_at, created_at
-		FROM findings
-		WHERE fingerprint = $1
-		FOR UPDATE
-	`, f.Fingerprint).Scan(
-		&existing.ID, &existing.ProjectID, &existing.RunID, &targetIDPtr,
-		&existing.MainDomain, &existing.Host, &existing.Path, &existing.ParamName, &existing.VulnType,
-		&existing.Fingerprint, &existing.Status, &existing.RetestStatus, &existing.Severity,
-		&existing.Title, &existing.EntryPoint, &existing.AuthMethod, &existing.Summary,
-		&existing.Remediation, &existing.AssetID, &existing.SourceTaskID, &existing.LastTaskID,
-		&existing.VerifyCount, &evIDsRaw, &evRaw, &existing.RetestNote,
-		&existing.FirstSeenAt, &existing.LastSeenAt, &existing.RetestedAt, &existing.CreatedAt,
-	)
-
-	if errors.Is(err, pgx.ErrNoRows) {
-		evIDsJSON, _ := json.Marshal(f.EvidenceIDs)
-		evJSON, _ := json.Marshal(f.Evidence)
-		var tgtArg any
-		if strings.TrimSpace(f.TargetID) != "" {
-			tgtArg = strings.TrimSpace(f.TargetID)
-		}
-		_, err = tx.Exec(ctx, `
-			INSERT INTO findings (
-				id, project_id, run_id, playbook_id, entry_point, auth_method,
-				severity, title, remediation, evidence_ids, retest_status, created_at,
-				target_id, main_domain, host, path, param_name, vuln_type, fingerprint,
-				status, summary, first_seen_at, last_seen_at, verify_count,
-				source_task_id, last_task_id, evidence, asset_id, retest_note, retested_at
-			) VALUES (
-				$1,$2,$3,$4,$5,$6,
-				$7,$8,$9,$10,$11,$12,
-				$13,$14,$15,$16,$17,$18,$19,
-				$20,$21,$22,$23,$24,
-				$25,$26,$27,$28,$29,$30
-			)
-		`, f.ID, f.ProjectID, f.RunID, f.VulnType, f.EntryPoint, f.AuthMethod,
-			f.Severity, f.Title, f.Remediation, evIDsJSON, f.RetestStatus, f.CreatedAt,
-			tgtArg, f.MainDomain, f.Host, f.Path, f.ParamName, f.VulnType, f.Fingerprint,
-			f.Status, f.Summary, f.FirstSeenAt, f.LastSeenAt, f.VerifyCount,
-			f.SourceTaskID, f.LastTaskID, evJSON, f.AssetID, f.RetestNote, f.RetestedAt)
-		if err != nil {
-			return CentralFinding{}, false, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return CentralFinding{}, false, err
-		}
+	if tag.RowsAffected() > 0 {
 		return f, true, nil
 	}
+	existing, err := s.GetCentralFindingByID(ctx, f.ID)
 	if err != nil {
-		return CentralFinding{}, false, err
+		return f, false, nil
 	}
-
-	if targetIDPtr != nil {
-		existing.TargetID = *targetIDPtr
-	}
-	_ = json.Unmarshal(evIDsRaw, &existing.EvidenceIDs)
-	_ = json.Unmarshal(evRaw, &existing.Evidence)
-
-	merged := mergeCentralFinding(existing, f)
-	evIDsJSON, _ := json.Marshal(merged.EvidenceIDs)
-	evJSON, _ := json.Marshal(merged.Evidence)
-	var tgtArg any
-	if strings.TrimSpace(merged.TargetID) != "" {
-		tgtArg = strings.TrimSpace(merged.TargetID)
-	}
-	_, err = tx.Exec(ctx, `
-		UPDATE findings
-		SET target_id = $2, main_domain = $3, severity = $4, title = $5,
-		    summary = $6, remediation = $7, evidence_ids = $8, evidence = $9,
-		    first_seen_at = $10, last_seen_at = $11, verify_count = $12,
-		    last_task_id = $13, status = $14, retest_status = $15,
-		    retest_note = $16, retested_at = $17, asset_id = $18
-		WHERE id = $1
-	`, merged.ID, tgtArg, merged.MainDomain, merged.Severity, merged.Title,
-		merged.Summary, merged.Remediation, evIDsJSON, evJSON,
-		merged.FirstSeenAt, merged.LastSeenAt, merged.VerifyCount,
-		merged.LastTaskID, merged.Status, merged.RetestStatus,
-		merged.RetestNote, merged.RetestedAt, merged.AssetID)
-	if err != nil {
-		return CentralFinding{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return CentralFinding{}, false, err
-	}
-	return merged, false, nil
+	return existing, false, nil
 }
 
 func (s *PostgresStore) GetCentralFindingByID(ctx context.Context, id string) (CentralFinding, error) {
@@ -710,97 +650,4 @@ func (s *PostgresStore) ListFindingStatusHistory(ctx context.Context, findingID 
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-// mergeCentralFinding merges an incoming observation into an existing fingerprinted finding idempotently.
-func mergeCentralFinding(existing, incoming CentralFinding) CentralFinding {
-	merged := existing
-	if merged.TargetID == "" && incoming.TargetID != "" {
-		merged.TargetID = incoming.TargetID
-	}
-	if merged.MainDomain == "" && incoming.MainDomain != "" {
-		merged.MainDomain = incoming.MainDomain
-	}
-	if merged.AssetID == "" && incoming.AssetID != "" {
-		merged.AssetID = incoming.AssetID
-	}
-	if SeverityRank(incoming.Severity) > SeverityRank(merged.Severity) {
-		merged.Severity = incoming.Severity
-	}
-	if len(strings.TrimSpace(incoming.Summary)) > len(strings.TrimSpace(merged.Summary)) {
-		merged.Summary = strings.TrimSpace(incoming.Summary)
-	}
-	if len(strings.TrimSpace(incoming.Remediation)) > len(strings.TrimSpace(merged.Remediation)) {
-		merged.Remediation = strings.TrimSpace(incoming.Remediation)
-	}
-	if !incoming.FirstSeenAt.IsZero() && incoming.FirstSeenAt.Before(merged.FirstSeenAt) {
-		merged.FirstSeenAt = incoming.FirstSeenAt
-	}
-	if !incoming.LastSeenAt.IsZero() && incoming.LastSeenAt.After(merged.LastSeenAt) {
-		merged.LastSeenAt = incoming.LastSeenAt
-	}
-	merged.EvidenceIDs = MergeUniqueStrings(merged.EvidenceIDs, incoming.EvidenceIDs)
-	merged.Evidence = mergeFindingEvidence(merged.Evidence, incoming.Evidence)
-
-	// Only increment verify_count when observed by a distinct task (keeps backfill strictly idempotent).
-	incomingTask := strings.TrimSpace(incoming.LastTaskID)
-	if incomingTask != "" && incomingTask != merged.LastTaskID && incomingTask != merged.SourceTaskID {
-		alreadyRecorded := false
-		for _, ev := range existing.Evidence {
-			if ev.TaskID == incomingTask {
-				alreadyRecorded = true
-				break
-			}
-		}
-		if !alreadyRecorded {
-			merged.VerifyCount++
-		}
-		if !incoming.LastSeenAt.Before(existing.LastSeenAt) {
-			merged.LastTaskID = incomingTask
-		}
-	}
-	// Preserve explicit retest status updates if newer.
-	if incoming.RetestedAt != nil && (merged.RetestedAt == nil || incoming.RetestedAt.After(*merged.RetestedAt)) {
-		merged.Status = incoming.Status
-		merged.RetestStatus = incoming.Status
-		merged.RetestNote = incoming.RetestNote
-		merged.RetestedAt = incoming.RetestedAt
-	}
-	return merged
-}
-
-func mergeFindingEvidence(existing, incoming []FindingEvidenceItem) []FindingEvidenceItem {
-	byTask := make(map[string]FindingEvidenceItem, len(existing)+len(incoming))
-	order := make([]string, 0, len(existing)+len(incoming))
-	add := func(item FindingEvidenceItem) {
-		key := strings.TrimSpace(item.TaskID)
-		if key == "" {
-			key = "default"
-		}
-		if cur, ok := byTask[key]; ok {
-			cur.TrafficIDs = MergeUniqueStrings(cur.TrafficIDs, item.TrafficIDs)
-			if len(item.Summary) > len(cur.Summary) {
-				cur.Summary = item.Summary
-			}
-			if item.RecordedAt.After(cur.RecordedAt) {
-				cur.RecordedAt = item.RecordedAt
-			}
-			byTask[key] = cur
-			return
-		}
-		item.TrafficIDs = MergeUniqueStrings(nil, item.TrafficIDs)
-		byTask[key] = item
-		order = append(order, key)
-	}
-	for _, it := range existing {
-		add(it)
-	}
-	for _, it := range incoming {
-		add(it)
-	}
-	out := make([]FindingEvidenceItem, 0, len(order))
-	for _, k := range order {
-		out = append(out, byTask[k])
-	}
-	return out
 }
