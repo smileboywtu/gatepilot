@@ -23,6 +23,41 @@
   --gp-card-shadow: 0 1px 2px rgba(9, 9, 11, 0.05);
   --gp-scroll-track: #f4f4f5;
   --gp-scroll-thumb: #a1a1aa;
+
+  /* 探索图 / 资产拓扑图统一边色、线宽、透明度与节点描边 Token（全量对比度 ≥ 4.3:1） */
+  --gp-graph-bg: #f3f4f6;
+  --gp-graph-surface: #ffffff;
+  --gp-graph-grid-dot: #cbd5e1;
+  --gp-graph-label-bg: rgba(255, 255, 255, 0.94);
+  --gp-graph-handle-bg: #3f3f46;
+  --gp-graph-handle-border: #ffffff;
+  --gp-graph-edge-company: #18181b;
+  --gp-graph-edge-domain: #2563eb;
+  --gp-graph-edge-url: #0f766e;
+  --gp-graph-edge-defense: #7c3aed;
+  --gp-graph-edge-default: #52525b;
+  --gp-graph-edge-hint: #7c3aed;
+  --gp-graph-edge-tested: #047857;
+  --gp-graph-edge-untested: #64748b;
+  --gp-graph-edge-finding: #dc2626;
+  --gp-graph-edge-prove: #b45309;
+  --gp-graph-edge-running: #18181b;
+  --gp-graph-edge-dimmed: #a1a1aa;
+  --gp-graph-edge-opacity: 0.94;
+  --gp-graph-edge-dim-opacity: 0.2;
+  --gp-graph-width-company: 2.6;
+  --gp-graph-width-domain: 2;
+  --gp-graph-width-url: 1.8;
+  --gp-graph-width-defense: 1.8;
+  --gp-graph-width-default: 1.8;
+  --gp-graph-width-emphasis: 2.4;
+  --gp-graph-node-stroke: #71717a;
+  --gp-graph-node-stroke-company: #18181b;
+  --gp-graph-node-stroke-domain: #2563eb;
+  --gp-graph-node-stroke-tested: #047857;
+  --gp-graph-node-stroke-untested: #64748b;
+  --gp-graph-node-stroke-finding: #dc2626;
+  --gp-graph-node-stroke-defense: #7c3aed;
 }
 
 :root[data-theme="stripe-indigo"] {
@@ -44,6 +79,41 @@
   --gp-card-shadow: 0 1px 3px rgba(10, 37, 64, 0.06);
   --gp-scroll-track: #edf2f7;
   --gp-scroll-thumb: #b4c2d1;
+
+  /* 探索图 / 资产拓扑图统一边色、线宽、透明度与节点描边 Token（全量对比度 ≥ 3.8:1） */
+  --gp-graph-bg: #f5f7fa;
+  --gp-graph-surface: #ffffff;
+  --gp-graph-grid-dot: #c3cedb;
+  --gp-graph-label-bg: rgba(255, 255, 255, 0.94);
+  --gp-graph-handle-bg: #304254;
+  --gp-graph-handle-border: #ffffff;
+  --gp-graph-edge-company: #0a2540;
+  --gp-graph-edge-domain: #4f46e5;
+  --gp-graph-edge-url: #0284c7;
+  --gp-graph-edge-defense: #7c3aed;
+  --gp-graph-edge-default: #425466;
+  --gp-graph-edge-hint: #7c3aed;
+  --gp-graph-edge-tested: #047857;
+  --gp-graph-edge-untested: #52667a;
+  --gp-graph-edge-finding: #dc2626;
+  --gp-graph-edge-prove: #b45309;
+  --gp-graph-edge-running: #4f46e5;
+  --gp-graph-edge-dimmed: #9fb0c3;
+  --gp-graph-edge-opacity: 0.94;
+  --gp-graph-edge-dim-opacity: 0.2;
+  --gp-graph-width-company: 2.6;
+  --gp-graph-width-domain: 2;
+  --gp-graph-width-url: 1.8;
+  --gp-graph-width-defense: 1.8;
+  --gp-graph-width-default: 1.8;
+  --gp-graph-width-emphasis: 2.4;
+  --gp-graph-node-stroke: #52667a;
+  --gp-graph-node-stroke-company: #0a2540;
+  --gp-graph-node-stroke-domain: #4f46e5;
+  --gp-graph-node-stroke-tested: #047857;
+  --gp-graph-node-stroke-untested: #52667a;
+  --gp-graph-node-stroke-finding: #dc2626;
+  --gp-graph-node-stroke-defense: #7c3aed;
 }
 
 :root[data-theme="graphite-dark"] {
@@ -65,6 +135,41 @@
   --gp-card-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
   --gp-scroll-track: #14171d;
   --gp-scroll-thumb: #3a4252;
+
+  /* 探索图 / 资产拓扑图统一边色、线宽、透明度与节点描边 Token（暗底高对比 ≥ 6.2:1） */
+  --gp-graph-bg: #0e1015;
+  --gp-graph-surface: #171a21;
+  --gp-graph-grid-dot: #3a4252;
+  --gp-graph-label-bg: rgba(23, 26, 33, 0.92);
+  --gp-graph-handle-bg: #d4d4d8;
+  --gp-graph-handle-border: #171a21;
+  --gp-graph-edge-company: #e4e4e7;
+  --gp-graph-edge-domain: #60a5fa;
+  --gp-graph-edge-url: #2dd4bf;
+  --gp-graph-edge-defense: #c084fc;
+  --gp-graph-edge-default: #9ca3af;
+  --gp-graph-edge-hint: #a78bfa;
+  --gp-graph-edge-tested: #34d399;
+  --gp-graph-edge-untested: #94a3b8;
+  --gp-graph-edge-finding: #f87171;
+  --gp-graph-edge-prove: #fbbf24;
+  --gp-graph-edge-running: #f4f4f5;
+  --gp-graph-edge-dimmed: #52525b;
+  --gp-graph-edge-opacity: 0.94;
+  --gp-graph-edge-dim-opacity: 0.22;
+  --gp-graph-width-company: 2.6;
+  --gp-graph-width-domain: 2;
+  --gp-graph-width-url: 1.8;
+  --gp-graph-width-defense: 1.8;
+  --gp-graph-width-default: 1.8;
+  --gp-graph-width-emphasis: 2.4;
+  --gp-graph-node-stroke: #71717a;
+  --gp-graph-node-stroke-company: #e4e4e7;
+  --gp-graph-node-stroke-domain: #60a5fa;
+  --gp-graph-node-stroke-tested: #34d399;
+  --gp-graph-node-stroke-untested: #94a3b8;
+  --gp-graph-node-stroke-finding: #f87171;
+  --gp-graph-node-stroke-defense: #c084fc;
 }
 
 :root[data-theme="nord-slate"] {
@@ -86,6 +191,41 @@
   --gp-card-shadow: 0 1px 3px rgba(15, 20, 30, 0.38);
   --gp-scroll-track: #222937;
   --gp-scroll-thumb: #4c5a72;
+
+  /* 探索图 / 资产拓扑图统一边色、线宽、透明度与节点描边 Token（Nord 暗底高对比 ≥ 4.9:1） */
+  --gp-graph-bg: #1e2430;
+  --gp-graph-surface: #262e3d;
+  --gp-graph-grid-dot: #4c5a72;
+  --gp-graph-label-bg: rgba(38, 46, 61, 0.92);
+  --gp-graph-handle-bg: #d8dee9;
+  --gp-graph-handle-border: #262e3d;
+  --gp-graph-edge-company: #eceff4;
+  --gp-graph-edge-domain: #88c0d0;
+  --gp-graph-edge-url: #8fbcbb;
+  --gp-graph-edge-defense: #c8a2c8;
+  --gp-graph-edge-default: #a5b4cb;
+  --gp-graph-edge-hint: #c4b5fd;
+  --gp-graph-edge-tested: #a3be8c;
+  --gp-graph-edge-untested: #9fb0c7;
+  --gp-graph-edge-finding: #f87171;
+  --gp-graph-edge-prove: #ebcb8b;
+  --gp-graph-edge-running: #88c0d0;
+  --gp-graph-edge-dimmed: #5b6880;
+  --gp-graph-edge-opacity: 0.94;
+  --gp-graph-edge-dim-opacity: 0.22;
+  --gp-graph-width-company: 2.6;
+  --gp-graph-width-domain: 2;
+  --gp-graph-width-url: 1.8;
+  --gp-graph-width-defense: 1.8;
+  --gp-graph-width-default: 1.8;
+  --gp-graph-width-emphasis: 2.4;
+  --gp-graph-node-stroke: #7b88a1;
+  --gp-graph-node-stroke-company: #eceff4;
+  --gp-graph-node-stroke-domain: #88c0d0;
+  --gp-graph-node-stroke-tested: #a3be8c;
+  --gp-graph-node-stroke-untested: #9fb0c7;
+  --gp-graph-node-stroke-finding: #f87171;
+  --gp-graph-node-stroke-defense: #c8a2c8;
 }
 
 /* --------------------------------------------------------------------------
@@ -316,6 +456,16 @@ h3 {
   .vue-flow__edge-text {
     fill: var(--gp-ink-muted) !important;
   }
+}
+
+/* 探索图连线平滑过渡与暗/亮主题通用句柄与控制条 Token 绑定 */
+.vue-flow__edge-path {
+  transition: stroke 140ms ease, stroke-width 140ms ease, opacity 140ms ease;
+}
+
+.vue-flow__handle {
+  background-color: var(--gp-graph-handle-bg) !important;
+  border-color: var(--gp-graph-handle-border) !important;
 }
 
 /* --------------------------------------------------------------------------

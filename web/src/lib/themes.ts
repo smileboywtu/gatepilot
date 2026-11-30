@@ -10,6 +10,42 @@ export interface SemanticTone {
   text: string
 }
 
+export interface GraphThemeTokens {
+  bg: string
+  surface: string
+  gridDot: string
+  labelBg: string
+  handleBg: string
+  handleBorder: string
+  edgeCompany: string
+  edgeDomain: string
+  edgeUrl: string
+  edgeDefense: string
+  edgeDefault: string
+  edgeHint: string
+  edgeTested: string
+  edgeUntested: string
+  edgeFinding: string
+  edgeProve: string
+  edgeRunning: string
+  edgeDimmed: string
+  edgeOpacity: number
+  edgeDimOpacity: number
+  widthCompany: number
+  widthDomain: number
+  widthUrl: number
+  widthDefense: number
+  widthDefault: number
+  widthEmphasis: number
+  nodeStroke: string
+  nodeStrokeCompany: string
+  nodeStrokeDomain: string
+  nodeStrokeTested: string
+  nodeStrokeUntested: string
+  nodeStrokeFinding: string
+  nodeStrokeDefense: string
+}
+
 export interface ThemePreset {
   id: ThemeId
   name: string
@@ -19,6 +55,8 @@ export interface ThemePreset {
   swatches: [string, string, string]
   /** 探索图与播报板统一的 6 语义色板（起点/目标/意图/事实/提示/缺陷） */
   semantic: Record<SemanticKind, SemanticTone>
+  /** 探索图与资产拓扑图的集中式连线/描边回退 Token（运行时优先读取 themes.css 中的 --gp-graph-* CSS 变量） */
+  graph: GraphThemeTokens
   /** ECharts / VueFlow 等 JS 渲染图表的集中式色板 */
   chart: {
     bg: string
@@ -89,6 +127,41 @@ export const THEME_PRESETS: ThemePreset[] = [
     isDark: false,
     swatches: ['#F3F4F6', '#FFFFFF', '#09090B'],
     semantic: LIGHT_SEMANTIC,
+    graph: {
+      bg: '#F3F4F6',
+      surface: '#FFFFFF',
+      gridDot: '#CBD5E1',
+      labelBg: 'rgba(255, 255, 255, 0.94)',
+      handleBg: '#3F3F46',
+      handleBorder: '#FFFFFF',
+      edgeCompany: '#18181B',
+      edgeDomain: '#2563EB',
+      edgeUrl: '#0F766E',
+      edgeDefense: '#7C3AED',
+      edgeDefault: '#52525B',
+      edgeHint: '#7C3AED',
+      edgeTested: '#047857',
+      edgeUntested: '#64748B',
+      edgeFinding: '#DC2626',
+      edgeProve: '#B45309',
+      edgeRunning: '#18181B',
+      edgeDimmed: '#A1A1AA',
+      edgeOpacity: 0.94,
+      edgeDimOpacity: 0.2,
+      widthCompany: 2.6,
+      widthDomain: 2,
+      widthUrl: 1.8,
+      widthDefense: 1.8,
+      widthDefault: 1.8,
+      widthEmphasis: 2.4,
+      nodeStroke: '#71717A',
+      nodeStrokeCompany: '#18181B',
+      nodeStrokeDomain: '#2563EB',
+      nodeStrokeTested: '#047857',
+      nodeStrokeUntested: '#64748B',
+      nodeStrokeFinding: '#DC2626',
+      nodeStrokeDefense: '#7C3AED',
+    },
     chart: {
       bg: '#F3F4F6',
       surface: '#FFFFFF',
@@ -115,6 +188,41 @@ export const THEME_PRESETS: ThemePreset[] = [
     isDark: false,
     swatches: ['#F5F7FA', '#FFFFFF', '#4F46E5'],
     semantic: LIGHT_SEMANTIC,
+    graph: {
+      bg: '#F5F7FA',
+      surface: '#FFFFFF',
+      gridDot: '#C3CEDB',
+      labelBg: 'rgba(255, 255, 255, 0.94)',
+      handleBg: '#304254',
+      handleBorder: '#FFFFFF',
+      edgeCompany: '#0A2540',
+      edgeDomain: '#4F46E5',
+      edgeUrl: '#0284C7',
+      edgeDefense: '#7C3AED',
+      edgeDefault: '#425466',
+      edgeHint: '#7C3AED',
+      edgeTested: '#047857',
+      edgeUntested: '#52667A',
+      edgeFinding: '#DC2626',
+      edgeProve: '#B45309',
+      edgeRunning: '#4F46E5',
+      edgeDimmed: '#9FB0C3',
+      edgeOpacity: 0.94,
+      edgeDimOpacity: 0.2,
+      widthCompany: 2.6,
+      widthDomain: 2,
+      widthUrl: 1.8,
+      widthDefense: 1.8,
+      widthDefault: 1.8,
+      widthEmphasis: 2.4,
+      nodeStroke: '#52667A',
+      nodeStrokeCompany: '#0A2540',
+      nodeStrokeDomain: '#4F46E5',
+      nodeStrokeTested: '#047857',
+      nodeStrokeUntested: '#52667A',
+      nodeStrokeFinding: '#DC2626',
+      nodeStrokeDefense: '#7C3AED',
+    },
     chart: {
       bg: '#F5F7FA',
       surface: '#FFFFFF',
@@ -141,6 +249,41 @@ export const THEME_PRESETS: ThemePreset[] = [
     isDark: true,
     swatches: ['#0E1015', '#171A21', '#F4F4F5'],
     semantic: DARK_SEMANTIC,
+    graph: {
+      bg: '#0E1015',
+      surface: '#171A21',
+      gridDot: '#3A4252',
+      labelBg: 'rgba(23, 26, 33, 0.92)',
+      handleBg: '#D4D4D8',
+      handleBorder: '#171A21',
+      edgeCompany: '#E4E4E7',
+      edgeDomain: '#60A5FA',
+      edgeUrl: '#2DD4BF',
+      edgeDefense: '#C084FC',
+      edgeDefault: '#9CA3AF',
+      edgeHint: '#A78BFA',
+      edgeTested: '#34D399',
+      edgeUntested: '#94A3B8',
+      edgeFinding: '#F87171',
+      edgeProve: '#FBBF24',
+      edgeRunning: '#F4F4F5',
+      edgeDimmed: '#52525B',
+      edgeOpacity: 0.94,
+      edgeDimOpacity: 0.22,
+      widthCompany: 2.6,
+      widthDomain: 2,
+      widthUrl: 1.8,
+      widthDefense: 1.8,
+      widthDefault: 1.8,
+      widthEmphasis: 2.4,
+      nodeStroke: '#71717A',
+      nodeStrokeCompany: '#E4E4E7',
+      nodeStrokeDomain: '#60A5FA',
+      nodeStrokeTested: '#34D399',
+      nodeStrokeUntested: '#94A3B8',
+      nodeStrokeFinding: '#F87171',
+      nodeStrokeDefense: '#C084FC',
+    },
     chart: {
       bg: '#0E1015',
       surface: '#171A21',
@@ -167,6 +310,41 @@ export const THEME_PRESETS: ThemePreset[] = [
     isDark: true,
     swatches: ['#1E2430', '#262E3D', '#88C0D0'],
     semantic: DARK_SEMANTIC,
+    graph: {
+      bg: '#1E2430',
+      surface: '#262E3D',
+      gridDot: '#4C5A72',
+      labelBg: 'rgba(38, 46, 61, 0.92)',
+      handleBg: '#D8DEE9',
+      handleBorder: '#262E3D',
+      edgeCompany: '#ECEFF4',
+      edgeDomain: '#88C0D0',
+      edgeUrl: '#8FBCBB',
+      edgeDefense: '#C8A2C8',
+      edgeDefault: '#A5B4CB',
+      edgeHint: '#C4B5FD',
+      edgeTested: '#A3BE8C',
+      edgeUntested: '#9FB0C7',
+      edgeFinding: '#F87171',
+      edgeProve: '#EBCB8B',
+      edgeRunning: '#88C0D0',
+      edgeDimmed: '#5B6880',
+      edgeOpacity: 0.94,
+      edgeDimOpacity: 0.22,
+      widthCompany: 2.6,
+      widthDomain: 2,
+      widthUrl: 1.8,
+      widthDefense: 1.8,
+      widthDefault: 1.8,
+      widthEmphasis: 2.4,
+      nodeStroke: '#7B88A1',
+      nodeStrokeCompany: '#ECEFF4',
+      nodeStrokeDomain: '#88C0D0',
+      nodeStrokeTested: '#A3BE8C',
+      nodeStrokeUntested: '#9FB0C7',
+      nodeStrokeFinding: '#F87171',
+      nodeStrokeDefense: '#C8A2C8',
+    },
     chart: {
       bg: '#1E2430',
       surface: '#262E3D',
@@ -215,13 +393,64 @@ export function initTheme() {
   applyTheme(activeThemeId.value)
 }
 
+/** 从 themes.css 动态读取当前主题的 --gp-graph-* Token（Canvas / SVG marker 均无硬编码） */
+export function readGraphThemeTokens(preset: ThemePreset): GraphThemeTokens {
+  const fb = preset.graph
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return fb
+  }
+  const style = window.getComputedStyle(document.documentElement)
+  const str = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback
+  const num = (name: string, fallback: number) => {
+    const raw = Number.parseFloat(style.getPropertyValue(name).trim())
+    return Number.isFinite(raw) ? raw : fallback
+  }
+  return {
+    bg: str('--gp-graph-bg', fb.bg),
+    surface: str('--gp-graph-surface', fb.surface),
+    gridDot: str('--gp-graph-grid-dot', fb.gridDot),
+    labelBg: str('--gp-graph-label-bg', fb.labelBg),
+    handleBg: str('--gp-graph-handle-bg', fb.handleBg),
+    handleBorder: str('--gp-graph-handle-border', fb.handleBorder),
+    edgeCompany: str('--gp-graph-edge-company', fb.edgeCompany),
+    edgeDomain: str('--gp-graph-edge-domain', fb.edgeDomain),
+    edgeUrl: str('--gp-graph-edge-url', fb.edgeUrl),
+    edgeDefense: str('--gp-graph-edge-defense', fb.edgeDefense),
+    edgeDefault: str('--gp-graph-edge-default', fb.edgeDefault),
+    edgeHint: str('--gp-graph-edge-hint', fb.edgeHint),
+    edgeTested: str('--gp-graph-edge-tested', fb.edgeTested),
+    edgeUntested: str('--gp-graph-edge-untested', fb.edgeUntested),
+    edgeFinding: str('--gp-graph-edge-finding', fb.edgeFinding),
+    edgeProve: str('--gp-graph-edge-prove', fb.edgeProve),
+    edgeRunning: str('--gp-graph-edge-running', fb.edgeRunning),
+    edgeDimmed: str('--gp-graph-edge-dimmed', fb.edgeDimmed),
+    edgeOpacity: num('--gp-graph-edge-opacity', fb.edgeOpacity),
+    edgeDimOpacity: num('--gp-graph-edge-dim-opacity', fb.edgeDimOpacity),
+    widthCompany: num('--gp-graph-width-company', fb.widthCompany),
+    widthDomain: num('--gp-graph-width-domain', fb.widthDomain),
+    widthUrl: num('--gp-graph-width-url', fb.widthUrl),
+    widthDefense: num('--gp-graph-width-defense', fb.widthDefense),
+    widthDefault: num('--gp-graph-width-default', fb.widthDefault),
+    widthEmphasis: num('--gp-graph-width-emphasis', fb.widthEmphasis),
+    nodeStroke: str('--gp-graph-node-stroke', fb.nodeStroke),
+    nodeStrokeCompany: str('--gp-graph-node-stroke-company', fb.nodeStrokeCompany),
+    nodeStrokeDomain: str('--gp-graph-node-stroke-domain', fb.nodeStrokeDomain),
+    nodeStrokeTested: str('--gp-graph-node-stroke-tested', fb.nodeStrokeTested),
+    nodeStrokeUntested: str('--gp-graph-node-stroke-untested', fb.nodeStrokeUntested),
+    nodeStrokeFinding: str('--gp-graph-node-stroke-finding', fb.nodeStrokeFinding),
+    nodeStrokeDefense: str('--gp-graph-node-stroke-defense', fb.nodeStrokeDefense),
+  }
+}
+
 export function useTheme() {
   const currentTheme = computed<ThemePreset>(
     () => THEME_PRESETS.find((p) => p.id === activeThemeId.value) ?? THEME_PRESETS[0],
   )
+  const graphTokens = computed<GraphThemeTokens>(() => readGraphThemeTokens(currentTheme.value))
   return {
     themeId: activeThemeId,
     currentTheme,
+    graphTokens,
     presets: THEME_PRESETS,
     setTheme: applyTheme,
   }
