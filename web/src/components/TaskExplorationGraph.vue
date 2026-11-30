@@ -168,13 +168,18 @@ const prunedGraph = computed(() => {
   }
 
   for (const e of props.edges) {
-    if (keptIds.has(e.source) && keptIds.has(e.target)) {
-      addEdge(e.source, e.target, e.relation || e.label || '', e.id)
+    if (!keptIds.has(e.source) || !keptIds.has(e.target)) continue
+    const rel = String(e.relation || e.label || '').toLowerCase().trim()
+    const targetNode = nodeById.get(e.target)
+    const targetKind = targetNode ? normalizeNodeKind(targetNode) : ''
+    // 裁剪指向目标的回边（如 proves / 探索产出回指 goal），保持严格单向无环 DAG，避免飞线回绕
+    if (rel === 'proves' || (targetKind === 'goal' && e.source !== ROOT_ID)) {
+      continue
     }
+    addEdge(e.source, e.target, e.relation || e.label || '', e.id)
   }
 
   // 为孤立节点挂接清晰的上游因果父节点（优先 metadata.intent_id，其次 root）
-  const firstFindingId = keptNodes.find((n) => n.kind === 'finding')?.id
   for (const item of keptNodes) {
     if (item.id === ROOT_ID) continue
     if ((incomingCount.get(item.id) || 0) > 0) continue
@@ -184,8 +189,6 @@ const prunedGraph = computed(() => {
 
     if ((item.kind === 'fact' || item.kind === 'finding') && intentRef && keptIds.has(intentRef)) {
       addEdge(intentRef, item.id, 'yields')
-    } else if (item.kind === 'goal' && firstFindingId) {
-      addEdge(firstFindingId, item.id, 'proves')
     } else {
       addEdge(ROOT_ID, item.id, item.kind === 'hint' ? 'starts' : 'spawns')
     }
