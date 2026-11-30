@@ -6,7 +6,6 @@ import { Controls } from '@vue-flow/controls'
 import {
   AlertTriangle,
   ArrowLeft,
-  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -36,7 +35,6 @@ import {
   Sparkles,
   Square,
   Tag,
-  Target,
   Terminal,
   Wrench,
   X,
@@ -51,7 +49,7 @@ import TrafficReplayDrawer from '@/components/TrafficReplayDrawer.vue'
 import TaskSideQuestionDrawer from '@/components/TaskSideQuestionDrawer.vue'
 import TaskGoalsConstraintsPanel from '@/components/TaskGoalsConstraintsPanel.vue'
 import TaskApprovalsPanel from '@/components/TaskApprovalsPanel.vue'
-import TaskMainAgentChat from '@/components/TaskMainAgentChat.vue'
+import TaskAgentsConsole from '@/components/TaskAgentsConsole.vue'
 import {
   getAssetGraph,
   getLLMUsage,
@@ -125,7 +123,7 @@ const emit = defineEmits<{
   back: []
 }>()
 
-const activeTab = ref<WorkbenchTab>(props.initialTab || 'mainagent')
+const activeTab = ref<WorkbenchTab>(props.initialTab || 'goals')
 const loading = ref(false)
 const actionBusy = ref(false)
 const errorMsg = ref('')
@@ -213,20 +211,15 @@ const curatedBroadcasts = computed(() =>
   broadcasts.value.filter((b) => !b.category || ALLOWED_BROADCAST_CATEGORIES.has(b.category)),
 )
 
-// 执行过程只保留 Planner 思考 + 工具执行（合并为单条，展示入参与返回结果），去除已在播报板展示的冗余条目
-const executionActivities = computed(() =>
-  activities.value.filter((act) => act.type === 'planner_think' || act.type === 'worker_tool_result'),
-)
-
 const tabs = computed<TabItem[]>(() => [
+  { id: 'goals', label: '任务总览', badge: goals.value.length + constraints.value.length },
   {
     id: 'mainagent',
-    label: '主控指挥',
+    label: 'Agent 指挥台',
     badge: chatMessages.value.length,
   },
-  { id: 'goals', label: '任务总览', badge: goals.value.length + constraints.value.length },
   { id: 'broadcast', label: '播报板', badge: curatedBroadcasts.value.length },
-  { id: 'execution', label: '执行过程', badge: executionActivities.value.length },
+  { id: 'execution', label: '工具执行', badge: toolExecutionList.value.length },
   {
     id: 'approvals',
     label: '拦截审批',
@@ -237,13 +230,6 @@ const tabs = computed<TabItem[]>(() => [
   { id: 'findings', label: '发现复测', badge: findings.value.length },
   { id: 'traffic', label: '流量录制', badge: trafficRecords.value.length },
 ])
-
-const primaryObjectiveText = computed(() => {
-  const primaryGoal = goals.value.find((g) => g.is_primary)
-  return primaryGoal?.text || task.value?.primary_objective || '围绕目标系统注册入口开展木桶短板串联突破评估'
-})
-
-const recentBroadcasts = computed(() => curatedBroadcasts.value.slice(0, 5))
 
 const shortTargetUrl = computed(() => {
   const raw = task.value?.target_url || ''
@@ -426,11 +412,6 @@ function getToolDurationMs(act: ActivityEvent): number | null {
 function isToolOk(act: ActivityEvent): boolean {
   if (typeof act.metadata?.ok === 'boolean') return act.metadata.ok
   return true
-}
-
-function getPlannerThinkSummary(act: ActivityEvent): string {
-  const text = (act.summary || act.detail || act.title || '').replace(/\s+/g, ' ').trim()
-  return text.length > 110 ? `${text.slice(0, 110)}…` : text || '（空思考内容）'
 }
 
 const selectedExecutionIndex = computed(() => {
@@ -906,7 +887,9 @@ async function loadAll() {
         listLLMProfiles().catch(() => ({ profiles: [], routing: { default_chain: [], planner_profile_id: '', worker_profile_id: '', retester_profile_id: '' } })),
         getLLMUsage().catch(() => null),
       ])
-    task.value = detail.task
+    if (JSON.stringify(detail.task) !== JSON.stringify(task.value)) {
+      task.value = detail.task
+    }
     todos.value = detail.todos || []
     intents.value = detail.intents || []
     activities.value = detail.activities || []
@@ -981,7 +964,9 @@ async function refreshTaskSummary() {
       getTask(props.taskId),
       getLLMUsage().catch(() => llmUsage.value),
     ])
-    task.value = detail.task
+    if (JSON.stringify(detail.task) !== JSON.stringify(task.value)) {
+      task.value = detail.task
+    }
     if (detail.todos) {
       const nextTodos = detail.todos
       if (JSON.stringify(nextTodos) !== JSON.stringify(todos.value)) {
@@ -1687,39 +1672,14 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <!-- 页签 4：执行过程（分列表紧凑表格 + 分页 + 右侧详情抽屉，避免长文本平铺卡顿） -->
+    <!-- 页签 4：工具执行（紧凑按行表格 + 分页 + 右侧详情抽屉，列顺序：时间/角色/工具/状态/耗时/输入/结果） -->
     <Card v-if="activeTab === 'execution'" class="space-y-3.5">
-      <!-- 顶部子列表切换 + 筛选栏 -->
+      <!-- 顶部筛选栏 -->
       <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1E293B] pb-3">
-        <div class="inline-flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#020617] p-1">
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-            :class="
-              executionSubTab === 'tools'
-                ? 'bg-cyan-500/20 text-cyan-200 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            "
-            @click="executionSubTab = 'tools'"
-          >
-            <Wrench class="h-3.5 w-3.5" />
-            <span>工具执行列表</span>
-            <Badge variant="slate" class="font-mono-code text-[10px]">{{ toolExecutionList.length }}</Badge>
-          </button>
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-            :class="
-              executionSubTab === 'planner'
-                ? 'bg-purple-500/20 text-purple-200 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
-            "
-            @click="executionSubTab = 'planner'"
-          >
-            <Brain class="h-3.5 w-3.5" />
-            <span>Planner 思考</span>
-            <Badge variant="slate" class="font-mono-code text-[10px]">{{ plannerThinkList.length }}</Badge>
-          </button>
+        <div class="flex items-center gap-2">
+          <Wrench class="h-4 w-4 text-cyan-400" />
+          <h2 class="text-sm font-semibold text-slate-100">工具执行列表</h2>
+          <Badge variant="slate" class="font-mono-code text-[10px]">{{ filteredToolExecutions.length }} / {{ toolExecutionList.length }}</Badge>
         </div>
 
         <div class="flex flex-wrap items-center gap-2 text-xs">
@@ -1728,35 +1688,33 @@ onBeforeUnmount(() => {
             <input
               v-model="executionSearch"
               type="text"
-              :placeholder="executionSubTab === 'tools' ? '搜索工具、参数或返回...' : '搜索 Planner 思考内容...'"
+              placeholder="搜索工具、参数或返回..."
               class="h-7 w-48 rounded-lg border border-[#1E293B] bg-[#020617] pl-8 pr-2.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-cyan-500/60 focus:outline-none"
             />
           </div>
 
-          <template v-if="executionSubTab === 'tools'">
-            <select
-              v-model="workerFilter"
-              class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
-            >
-              <option value="all">全部角色</option>
-              <option v-for="w in availableWorkers" :key="w" :value="w">{{ w }}</option>
-            </select>
-            <select
-              v-model="toolFilter"
-              class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
-            >
-              <option value="all">全部工具</option>
-              <option v-for="t in availableTools" :key="t" :value="t">{{ t }}</option>
-            </select>
-            <select
-              v-model="toolStatusFilter"
-              class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
-            >
-              <option value="all">全部状态</option>
-              <option value="ok">成功</option>
-              <option value="error">失败</option>
-            </select>
-          </template>
+          <select
+            v-model="workerFilter"
+            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+          >
+            <option value="all">全部角色</option>
+            <option v-for="w in availableWorkers" :key="w" :value="w">{{ w }}</option>
+          </select>
+          <select
+            v-model="toolFilter"
+            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+          >
+            <option value="all">全部工具</option>
+            <option v-for="t in availableTools" :key="t" :value="t">{{ t }}</option>
+          </select>
+          <select
+            v-model="toolStatusFilter"
+            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+          >
+            <option value="all">全部状态</option>
+            <option value="ok">成功</option>
+            <option value="error">失败</option>
+          </select>
 
           <select
             v-model.number="executionPageSize"
@@ -1772,24 +1730,23 @@ onBeforeUnmount(() => {
       <!-- 空状态 -->
       <div v-if="!paginatedExecutions.length" class="flex flex-col items-center justify-center py-12 text-center">
         <Terminal class="mb-3 h-8 w-8 text-slate-600" />
-        <div class="text-sm font-medium text-slate-300">
-          {{ executionSubTab === 'tools' ? '暂无工具执行记录' : '暂无 Planner 思考记录' }}
-        </div>
+        <div class="text-sm font-medium text-slate-300">暂无工具执行记录</div>
         <p class="mt-1 max-w-md text-xs text-slate-500">
-          采用紧凑按行概览 + 分页渲染，点击任意行在右侧抽屉查看完整参数、返回结果或思考正文。
+          按行紧凑展示工具执行概览，点击任意行在右侧抽屉查看完整格式化入参与返回结果。
         </p>
       </div>
 
-      <!-- 子列表 1：工具执行紧凑表格 -->
-      <Table v-else-if="executionSubTab === 'tools'">
+      <!-- 工具执行紧凑表格：时间 | 角色 | 工具 | 状态 | 耗时 | 输入参数 | 返回结果 -->
+      <Table v-else>
         <thead class="bg-[#0F172A] text-[11px] text-slate-400">
           <tr class="border-b border-[#1E293B]">
-            <th class="w-16 px-3 py-2 font-medium">状态</th>
-            <th class="w-44 px-3 py-2 font-medium">工具名</th>
+            <th class="w-24 px-3 py-2 font-medium">时间</th>
             <th class="w-24 px-3 py-2 font-medium">角色</th>
-            <th class="px-3 py-2 font-medium">参数概览</th>
+            <th class="w-40 px-3 py-2 font-medium">工具</th>
+            <th class="w-16 px-3 py-2 font-medium">状态</th>
             <th class="w-20 px-3 py-2 text-right font-medium">耗时</th>
-            <th class="w-24 px-3 py-2 text-right font-medium">时间</th>
+            <th class="px-3 py-2 font-medium">输入参数</th>
+            <th class="px-3 py-2 font-medium">返回结果</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-[#1E293B]/80 bg-[#020617]/75 text-xs">
@@ -1800,6 +1757,17 @@ onBeforeUnmount(() => {
             :class="selectedExecution?.id === act.id && 'bg-cyan-500/15'"
             @click="openExecutionDetail(act)"
           >
+            <td class="px-3 py-2 font-mono-code text-[11px] text-slate-400">
+              {{ formatTime(act.created_at) }}
+            </td>
+            <td class="px-3 py-2 font-mono-code text-[11px] text-slate-300">
+              {{ act.worker || act.actor || '—' }}
+            </td>
+            <td class="px-3 py-2">
+              <span class="inline-block max-w-[155px] truncate rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono-code text-[11px] text-amber-300">
+                {{ getToolName(act) || 'unknown' }}
+              </span>
+            </td>
             <td class="px-3 py-2">
               <span
                 class="inline-flex items-center gap-1.5 font-mono-code text-[11px]"
@@ -1812,54 +1780,18 @@ onBeforeUnmount(() => {
                 {{ isToolOk(act) ? '成功' : '失败' }}
               </span>
             </td>
-            <td class="px-3 py-2">
-              <span class="inline-block max-w-[165px] truncate rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono-code text-[11px] text-amber-300">
-                {{ getToolName(act) || 'unknown' }}
-              </span>
-            </td>
-            <td class="px-3 py-2 font-mono-code text-[11px] text-slate-300">
-              {{ act.worker || act.actor || '—' }}
+            <td class="px-3 py-2 text-right font-mono-code text-[11px] text-slate-400">
+              {{ getToolDurationMs(act) !== null ? `${getToolDurationMs(act)} ms` : '—' }}
             </td>
             <td class="max-w-0 px-3 py-2">
               <div class="truncate font-mono-code text-[11px] text-slate-300" :title="getToolArgsSummary(act)">
                 {{ getToolArgsSummary(act) }}
               </div>
             </td>
-            <td class="px-3 py-2 text-right font-mono-code text-[11px] text-slate-400">
-              {{ getToolDurationMs(act) !== null ? `${getToolDurationMs(act)} ms` : '—' }}
-            </td>
-            <td class="px-3 py-2 text-right font-mono-code text-[11px] text-slate-500">
-              {{ formatTime(act.created_at) }}
-            </td>
-          </tr>
-        </tbody>
-      </Table>
-
-      <!-- 子列表 2：Planner 思考紧凑表格 -->
-      <Table v-else>
-        <thead class="bg-[#0F172A] text-[11px] text-slate-400">
-          <tr class="border-b border-[#1E293B]">
-            <th class="w-28 px-3 py-2 font-medium">角色</th>
-            <th class="px-3 py-2 font-medium">思考概览（点击查看完整正文）</th>
-            <th class="w-24 px-3 py-2 text-right font-medium">时间</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-[#1E293B]/80 bg-[#020617]/75 text-xs">
-          <tr
-            v-for="act in paginatedExecutions"
-            :key="act.id"
-            class="cursor-pointer transition-colors hover:bg-purple-500/8"
-            :class="selectedExecution?.id === act.id && 'bg-purple-500/15'"
-            @click="openExecutionDetail(act)"
-          >
-            <td class="px-3 py-2">
-              <Badge variant="cyan" class="text-[10px]">Planner</Badge>
-            </td>
             <td class="max-w-0 px-3 py-2">
-              <div class="truncate text-xs text-slate-200">{{ getPlannerThinkSummary(act) }}</div>
-            </td>
-            <td class="px-3 py-2 text-right font-mono-code text-[11px] text-slate-500">
-              {{ formatTime(act.created_at) }}
+              <div class="truncate font-mono-code text-[11px] text-slate-400" :title="getToolResultPreview(act)">
+                {{ getToolResultPreview(act).replace(/\s+/g, ' ').slice(0, 80) || '—' }}
+              </div>
             </td>
           </tr>
         </tbody>
@@ -1874,7 +1806,7 @@ onBeforeUnmount(() => {
           共 <strong class="font-mono-code text-slate-200">{{ activeExecutionList.length }}</strong> 条记录，
           第 <strong class="font-mono-code text-slate-200">{{ Math.min(executionPage, executionTotalPages) }}</strong> /
           <strong class="font-mono-code text-slate-200">{{ executionTotalPages }}</strong> 页
-          （点击任意行在右侧抽屉查看完整详情）
+          （点击任意行在右侧抽屉查看完整入参与返回结果）
         </span>
         <div class="flex items-center gap-1.5">
           <Button
@@ -2294,126 +2226,20 @@ onBeforeUnmount(() => {
       </Table>
     </div>
 
-    <!-- 页签 1：主控指挥（默认首 Tab：左侧指挥台 + 右侧 320px 实时态势栏） -->
-    <div v-if="activeTab === 'mainagent'" class="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_320px]">
-      <TaskMainAgentChat
+    <!-- 页签 2：Agent 指挥台（ARTEX 风格：主控可交互 + Planner 轮次轨迹 + 各 Worker 独立轨迹） -->
+    <div v-if="activeTab === 'mainagent'">
+      <TaskAgentsConsole
         :task-id="props.taskId"
-        :messages="chatMessages"
+        :task="task"
+        :chat-messages="chatMessages"
+        :activities="activities"
+        :intents="intents"
         @updated="handleMainAgentUpdated"
         @open-side-question="sideQuestionOpen = true"
+        @inspect-execution="openExecutionDetail"
         @feedback="(msg) => { errorMsg = ''; feedbackMsg = msg }"
         @error="(msg) => { feedbackMsg = ''; errorMsg = msg }"
       />
-
-      <!-- 右侧 320px 紧凑实时态势栏 -->
-      <div class="space-y-3">
-        <!-- 红队主目标 -->
-        <Card class="space-y-2.5 p-3.5">
-          <div class="flex items-center justify-between gap-2">
-            <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-              <Target class="h-3.5 w-3.5 text-cyan-400" />
-              <span>红队主目标</span>
-            </span>
-            <button
-              type="button"
-              class="text-[11px] text-cyan-400 transition-colors hover:text-cyan-300 hover:underline cursor-pointer"
-              @click="activeTab = 'goals'"
-            >
-              任务总览 →
-            </button>
-          </div>
-          <p class="rounded-lg border border-cyan-500/20 bg-cyan-500/[0.06] px-2.5 py-2 text-[11px] leading-relaxed text-slate-200">
-            {{ primaryObjectiveText }}
-          </p>
-
-          <!-- 核心实时指标 -->
-          <div class="grid grid-cols-2 gap-2 pt-1">
-            <div class="rounded-lg border border-[#1E293B] bg-[#020617]/80 px-2.5 py-2">
-              <div class="flex items-center gap-1 text-[10px] text-slate-400">
-                <Cpu class="h-3 w-3 text-cyan-400" />
-                <span>活跃 Worker</span>
-              </div>
-              <div class="mt-1 font-mono-code text-base font-bold text-cyan-300 tabular-nums">
-                {{ activeWorkers.length }}
-                <span class="text-[11px] font-normal text-slate-500">/ {{ task?.worker_concurrency ?? 5 }}</span>
-              </div>
-            </div>
-            <button
-              type="button"
-              class="rounded-lg border border-[#1E293B] bg-[#020617]/80 px-2.5 py-2 text-left transition-colors hover:border-red-500/40 cursor-pointer"
-              @click="activeTab = 'findings'"
-            >
-              <div class="flex items-center gap-1 text-[10px] text-slate-400">
-                <ShieldAlert class="h-3 w-3 text-red-400" />
-                <span>已确认短板</span>
-              </div>
-              <div class="mt-1 font-mono-code text-base font-bold text-red-300 tabular-nums">
-                {{ findings.length || task?.findings_count || 0 }}
-              </div>
-            </button>
-          </div>
-
-          <div v-if="activeWorkers.length" class="flex flex-wrap gap-1 pt-0.5">
-            <Badge v-for="w in activeWorkers" :key="w" variant="cyan" class="font-mono-code text-[10px]">
-              <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
-              <span>{{ w }}</span>
-            </Badge>
-          </div>
-        </Card>
-
-        <!-- 最近 5 条战况播报 -->
-        <Card class="space-y-2.5 p-3.5">
-          <div class="flex items-center justify-between gap-2 border-b border-[#1E293B] pb-2">
-            <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-              <Radio class="h-3.5 w-3.5 text-cyan-400" />
-              <span>最近播报</span>
-              <Badge variant="slate" class="font-mono-code text-[10px]">{{ broadcasts.length }}</Badge>
-            </span>
-            <button
-              type="button"
-              class="text-[11px] text-cyan-400 transition-colors hover:text-cyan-300 hover:underline cursor-pointer"
-              @click="activeTab = 'broadcast'"
-            >
-              查看全部 →
-            </button>
-          </div>
-
-          <div v-if="!recentBroadcasts.length" class="py-6 text-center text-[11px] text-slate-500">
-            任务运行后，最新战况播报将实时推送至此。
-          </div>
-
-          <div v-else class="space-y-2">
-            <div
-              v-for="item in recentBroadcasts"
-              :key="item.id"
-              class="rounded-lg border px-2.5 py-2 transition-colors"
-              :class="[
-                BROADCAST_LEVEL_META[item.level]?.border ?? 'border-[#1E293B]',
-                BROADCAST_LEVEL_META[item.level]?.bg ?? 'bg-[#020617]/75',
-              ]"
-            >
-              <div class="flex items-center justify-between gap-1.5">
-                <div class="flex min-w-0 items-center gap-1.5">
-                  <span
-                    class="h-1.5 w-1.5 shrink-0 rounded-full"
-                    :class="BROADCAST_LEVEL_META[item.level]?.dot ?? 'bg-cyan-400'"
-                  />
-                  <span class="truncate text-[10px] font-medium text-slate-400">
-                    {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
-                  </span>
-                </div>
-                <span class="shrink-0 font-mono-code text-[10px] text-slate-500">{{ formatTime(item.created_at) }}</span>
-              </div>
-              <div class="mt-1 line-clamp-2 text-[11px] font-medium leading-snug text-slate-100">
-                {{ item.title }}
-              </div>
-              <p v-if="item.detail" class="mt-0.5 line-clamp-2 text-[10px] leading-relaxed text-slate-400">
-                {{ item.detail }}
-              </p>
-            </div>
-          </div>
-        </Card>
-      </div>
     </div>
 
     <TrafficReplayDrawer

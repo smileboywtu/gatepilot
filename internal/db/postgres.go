@@ -46,12 +46,20 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, string(sqlBytes)); err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS gatepilot_kv_state (
 			key TEXT PRIMARY KEY,
 			value BYTEA NOT NULL,
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		)
+	`); err != nil {
+		return err
+	}
+	// Ensure the default "global" project row exists so asset_nodes/asset_edges FK constraints always succeed.
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO projects (id, name, description, authorized, allowed_hosts, allowed_paths)
+		VALUES ('global', '全局资产库', 'GatePilot 默认全局项目', TRUE, '[]'::jsonb, '[]'::jsonb)
+		ON CONFLICT (id) DO NOTHING
 	`)
 	return err
 }

@@ -366,6 +366,7 @@ func (m *Manager) loadPersistedState() {
 			chatHistory:          slices.Clone(pt.ChatHistory),
 			approvals:            slices.Clone(pt.Approvals),
 			approvedSimilarRules: make(map[string]bool),
+			assetNodes:           make(map[string]graph.AssetNode),
 			goalProven:           make(map[string]bool),
 			activeWorks:          make(map[string]*activeWorkHandle),
 			plannerDebounce:      m.plannerDebounce,
@@ -382,7 +383,33 @@ func (m *Manager) loadPersistedState() {
 		m.tasks[t.ID] = runner
 		m.taskOrder = append(m.taskOrder, t.ID)
 	}
+	restoredRunners := make([]*TaskRunner, 0, len(m.taskOrder))
+	for _, id := range m.taskOrder {
+		if r, ok := m.tasks[id]; ok {
+			restoredRunners = append(restoredRunners, r)
+		}
+	}
 	m.mu.Unlock()
+
+	// Backfill seed assets (company -> domain -> target_url) for restored tasks if missing in graphStore.
+	if m.graphStore != nil && len(restoredRunners) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		for _, r := range restoredRunners {
+			r.mu.RLock()
+			t := r.task
+			r.mu.RUnlock()
+			if strings.TrimSpace(t.TargetURL) == "" {
+				continue
+			}
+			nodes, edges, _ := graph.BuildThreeTierAssets(graph.HierarchyInput{
+				ProjectID: t.ProjectID,
+				Company:   t.Company,
+				RawURL:    t.TargetURL,
+			})
+			r.upsertAssetBatch(ctx, nodes, edges)
+		}
+		cancel()
+	}
 
 	m.persistMu.Lock()
 	m.lastSavedBytes = raw

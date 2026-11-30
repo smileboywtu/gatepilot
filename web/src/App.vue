@@ -52,7 +52,7 @@ type NavView =
 
 const activeView = ref<NavView>('dashboard')
 const activeTaskId = ref<string | null>(null)
-const activeTaskInitialTab = ref<'mainagent' | 'broadcast' | 'approvals'>('mainagent')
+const activeTaskInitialTab = ref<'goals' | 'mainagent' | 'broadcast' | 'approvals'>('goals')
 const createModalOpen = ref(false)
 const createModalDraft = ref<CreateTaskDraft | null>(null)
 
@@ -97,10 +97,10 @@ const navGroups: Array<{
 function navigateTo(view: NavView) {
   activeView.value = view
   activeTaskId.value = null
-  activeTaskInitialTab.value = 'mainagent'
+  activeTaskInitialTab.value = 'goals'
 }
 
-function openTask(taskId: string, initialTab: 'mainagent' | 'broadcast' | 'approvals' = 'mainagent') {
+function openTask(taskId: string, initialTab: 'goals' | 'mainagent' | 'broadcast' | 'approvals' = 'goals') {
   activeTaskInitialTab.value = initialTab
   activeView.value = 'tasks'
   activeTaskId.value = taskId
@@ -343,7 +343,7 @@ onBeforeUnmount(() => {
           @back="
             () => {
               activeTaskId = null
-              activeTaskInitialTab = 'mainagent'
+              activeTaskInitialTab = 'goals'
             }
           "
         />

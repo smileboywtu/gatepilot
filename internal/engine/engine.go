@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"net/url"
@@ -2265,10 +2266,14 @@ func (r *TaskRunner) upsertAssetBatch(ctx context.Context, nodes []graph.AssetNo
 	r.mu.Unlock()
 
 	for _, n := range nodes {
-		_ = r.manager.graphStore.UpsertAssetNode(ctx, n)
+		if err := r.manager.graphStore.UpsertAssetNode(ctx, n); err != nil {
+			log.Printf("graphStore: UpsertAssetNode(%s) failed: %v", n.ID, err)
+		}
 	}
 	for _, e := range edges {
-		_ = r.manager.graphStore.UpsertAssetEdge(ctx, e)
+		if err := r.manager.graphStore.UpsertAssetEdge(ctx, e); err != nil {
+			log.Printf("graphStore: UpsertAssetEdge(%s) failed: %v", e.ID, err)
+		}
 	}
 }
 
