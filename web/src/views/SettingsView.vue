@@ -39,7 +39,7 @@ const feedbackMsg = ref('')
 // 基础运行参数保留回传，避免 PUT 覆盖为空
 const baseRuntimeSettings = ref({
   default_worker_concurrency: 5,
-  default_timeout_minutes: 30,
+  default_timeout_minutes: 0,
   wrapup_grace_seconds: 15,
 })
 
@@ -110,7 +110,7 @@ async function loadSettings() {
     const data = await getSystemSettings()
     baseRuntimeSettings.value = {
       default_worker_concurrency: data.default_worker_concurrency ?? 5,
-      default_timeout_minutes: data.default_timeout_minutes ?? 30,
+      default_timeout_minutes: data.default_timeout_minutes ?? 0,
       wrapup_grace_seconds: data.wrapup_grace_seconds ?? 15,
     }
     requestProxyUrl.value = data.request_proxy_url || ''

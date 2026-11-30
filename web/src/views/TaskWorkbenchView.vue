@@ -8,7 +8,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   ChevronDown,
-  Circle,
   Clock,
   Cpu,
   Download,
@@ -19,8 +18,6 @@ import {
   Globe,
   Info,
   Link2,
-  ListTodo,
-  Loader2,
   MessageCircleQuestion,
   Network,
   Pause,
@@ -49,11 +46,13 @@ import TaskApprovalsPanel from '@/components/TaskApprovalsPanel.vue'
 import TaskMainAgentChat from '@/components/TaskMainAgentChat.vue'
 import {
   getAssetGraph,
+  getLLMUsage,
   getTask,
   getTaskFindings,
   getTaskGoals,
   getTaskGraph,
   getTaskReport,
+  listLLMProfiles,
   listTaskApprovals,
   listTaskChat,
   listTraffic,
@@ -68,13 +67,11 @@ import {
 import {
   BROADCAST_CATEGORY_META,
   BROADCAST_LEVEL_META,
-  EVENT_TYPE_META,
   INTERCEPT_MODE_META,
   RETEST_STATUS_META,
   SEVERITY_META,
   TASK_STATUS_META,
   TERMINAL_REASON_META,
-  TODO_STATUS_META,
 } from '@/api/fallbackData'
 import { downloadTextFile, formatTime } from '@/lib/utils'
 import type {
@@ -90,6 +87,8 @@ import type {
   GoalItem,
   Intent,
   InterceptMode,
+  LLMProfile,
+  LLMUsageResponse,
   Task,
   TaskGraphResponse,
   TestTemplate,
@@ -141,6 +140,8 @@ const trafficRecords = ref<TrafficRecord[]>([])
 // 两层目标与红线约束、高危拦截审批、MainAgent 主控对话
 const goals = ref<GoalItem[]>([])
 const constraints = ref<ConstraintItem[]>([])
+const llmProfiles = ref<LLMProfile[]>([])
+const llmUsage = ref<LLMUsageResponse | null>(null)
 const approvals = ref<ApprovalRecord[]>([])
 const interceptMode = ref<InterceptMode>('off')
 const updatingIntercept = ref(false)
@@ -178,25 +179,45 @@ const todoProgress = computed(() => {
   return { total, done, inProgress, pending, blocked, percent: Math.round((done / total) * 100) }
 })
 
+// 仅保留高价值里程碑节点播报：目标、意图、人工提示、关键事实/资产、短板发现、高危审批、关键状态
+const ALLOWED_BROADCAST_CATEGORIES = new Set([
+  'goal',
+  'intent',
+  'planner',
+  'human',
+  'fact',
+  'asset',
+  'finding',
+  'approval',
+  'intercept',
+  'lifecycle',
+  'wrapup',
+  'llm_failover',
+])
+
+const curatedBroadcasts = computed(() =>
+  broadcasts.value.filter((b) => !b.category || ALLOWED_BROADCAST_CATEGORIES.has(b.category)),
+)
+
+// 执行过程只保留 Planner 思考 + 工具执行（合并为单条，展示入参与返回结果），去除已在播报板展示的冗余条目
+const executionActivities = computed(() =>
+  activities.value.filter((act) => act.type === 'planner_think' || act.type === 'worker_tool_result'),
+)
+
 const tabs = computed<TabItem[]>(() => [
   {
     id: 'mainagent',
     label: '主控指挥',
     badge: chatMessages.value.length,
   },
-  { id: 'broadcast', label: '播报板', badge: broadcasts.value.length },
-  { id: 'goals', label: '目标约束', badge: goals.value.length + constraints.value.length },
+  { id: 'goals', label: '任务总览', badge: goals.value.length + constraints.value.length },
+  { id: 'broadcast', label: '播报板', badge: curatedBroadcasts.value.length },
+  { id: 'execution', label: '执行过程', badge: executionActivities.value.length },
   {
     id: 'approvals',
     label: '拦截审批',
     badge: pendingApprovalsCount.value > 0 ? pendingApprovalsCount.value : approvals.value.length,
     badgeAlert: pendingApprovalsCount.value > 0,
-  },
-  { id: 'execution', label: '执行过程', badge: activities.value.length },
-  {
-    id: 'todos',
-    label: '规划清单',
-    badge: todoProgress.value.total ? `${todoProgress.value.done}/${todoProgress.value.total}` : 0,
   },
   { id: 'graph', label: '探索链路', badge: graphData.value.nodes.length },
   { id: 'findings', label: '发现复测', badge: findings.value.length },
@@ -208,7 +229,7 @@ const primaryObjectiveText = computed(() => {
   return primaryGoal?.text || task.value?.primary_objective || '围绕目标系统注册入口开展木桶短板串联突破评估'
 })
 
-const recentBroadcasts = computed(() => broadcasts.value.slice(0, 5))
+const recentBroadcasts = computed(() => curatedBroadcasts.value.slice(0, 5))
 
 const shortTargetUrl = computed(() => {
   const raw = task.value?.target_url || ''
@@ -231,7 +252,10 @@ const elapsedLabel = computed(() => {
   const mins = Math.floor(diffSec / 60)
   const secs = diffSec % 60
   const elapsedStr = mins > 0 ? `${mins}m${secs.toString().padStart(2, '0')}s` : `${secs}s`
-  return `${elapsedStr}/${t.timeout_minutes ?? 30}m`
+  const pausedSuffix = t.status === 'paused' ? '（已暂停）' : ''
+  return (t.timeout_minutes ?? 0) > 0
+    ? `${elapsedStr}/${t.timeout_minutes}m${pausedSuffix}`
+    : `${elapsedStr} · 不限时${pausedSuffix}`
 })
 
 const activeWorkers = computed(() => {
@@ -254,13 +278,13 @@ const llmFailoverCount = computed(
 )
 
 const filteredBroadcasts = computed(() => {
-  if (broadcastLevelFilter.value === 'all') return broadcasts.value
-  return broadcasts.value.filter((b) => b.level === broadcastLevelFilter.value)
+  if (broadcastLevelFilter.value === 'all') return curatedBroadcasts.value
+  return curatedBroadcasts.value.filter((b) => b.level === broadcastLevelFilter.value)
 })
 
 const availableWorkers = computed(() => {
   const set = new Set<string>()
-  for (const act of activities.value) {
+  for (const act of executionActivities.value) {
     const w = act.worker || act.actor
     if (w) set.add(w)
   }
@@ -269,23 +293,53 @@ const availableWorkers = computed(() => {
 
 const availableTools = computed(() => {
   const set = new Set<string>()
-  for (const act of activities.value) {
-    if (act.tool_name) set.add(act.tool_name)
+  for (const act of executionActivities.value) {
+    const t = act.tool_name || (typeof act.metadata?.tool === 'string' ? act.metadata.tool : '')
+    if (t) set.add(t)
   }
   return Array.from(set)
 })
 
 const filteredActivities = computed(() =>
-  activities.value.filter((act) => {
+  executionActivities.value.filter((act) => {
     if (typeFilter.value !== 'all' && act.type !== typeFilter.value) return false
     if (workerFilter.value !== 'all') {
       const w = act.worker || act.actor || ''
       if (w !== workerFilter.value) return false
     }
-    if (toolFilter.value !== 'all' && act.tool_name !== toolFilter.value) return false
+    if (toolFilter.value !== 'all') {
+      const t = act.tool_name || (typeof act.metadata?.tool === 'string' ? act.metadata.tool : '')
+      if (t !== toolFilter.value) return false
+    }
     return true
   }),
 )
+
+function getToolName(act: ActivityEvent): string {
+  return act.tool_name || (typeof act.metadata?.tool === 'string' ? act.metadata.tool : '')
+}
+
+function getToolArguments(act: ActivityEvent): string {
+  const raw = act.metadata?.arguments
+  if (!raw) return ''
+  return typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2)
+}
+
+function getToolResultPreview(act: ActivityEvent): string {
+  const raw = act.metadata?.result_preview
+  if (typeof raw === 'string' && raw.trim()) return raw
+  return act.summary || act.detail || ''
+}
+
+function getToolDurationMs(act: ActivityEvent): number | null {
+  const v = act.metadata?.duration_ms
+  return typeof v === 'number' && v >= 0 ? v : null
+}
+
+function isToolOk(act: ActivityEvent): boolean {
+  if (typeof act.metadata?.ok === 'boolean') return act.metadata.ok
+  return true
+}
 
 function parseBroadcastFromEvent(event: ActivityEvent): BroadcastItem | null {
   if (event.type !== 'broadcast') return null
@@ -714,16 +768,19 @@ async function loadAll() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const [detail, graph, findingList, traffic, goalsRes, approvalsRes, chatList, globalAssets] = await Promise.all([
-      getTask(props.taskId),
-      getTaskGraph(props.taskId).catch(() => ({ nodes: [], edges: [], anchors: [] })),
-      getTaskFindings(props.taskId).catch(() => []),
-      listTraffic(props.taskId).catch(() => []),
-      getTaskGoals(props.taskId).catch(() => ({ goals: [], constraints: [] })),
-      listTaskApprovals(props.taskId).catch(() => ({ approvals: [], intercept_mode: 'off' as InterceptMode })),
-      listTaskChat(props.taskId).catch(() => []),
-      getAssetGraph().catch(() => ({ nodes: [], edges: [] })),
-    ])
+    const [detail, graph, findingList, traffic, goalsRes, approvalsRes, chatList, globalAssets, poolRes, usageRes] =
+      await Promise.all([
+        getTask(props.taskId),
+        getTaskGraph(props.taskId).catch(() => ({ nodes: [], edges: [], anchors: [] })),
+        getTaskFindings(props.taskId).catch(() => []),
+        listTraffic(props.taskId).catch(() => []),
+        getTaskGoals(props.taskId).catch(() => ({ goals: [], constraints: [] })),
+        listTaskApprovals(props.taskId).catch(() => ({ approvals: [], intercept_mode: 'off' as InterceptMode })),
+        listTaskChat(props.taskId).catch(() => []),
+        getAssetGraph().catch(() => ({ nodes: [], edges: [] })),
+        listLLMProfiles().catch(() => ({ profiles: [], routing: { default_chain: [], planner_profile_id: '', worker_profile_id: '', retester_profile_id: '' } })),
+        getLLMUsage().catch(() => null),
+      ])
     task.value = detail.task
     todos.value = detail.todos || []
     intents.value = detail.intents || []
@@ -741,6 +798,8 @@ async function loadAll() {
     chatMessages.value = chatList
     assetGraphNodes.value = globalAssets.nodes
     assetGraphEdges.value = globalAssets.edges
+    llmProfiles.value = poolRes.profiles || []
+    llmUsage.value = usageRes
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '加载任务详情失败'
   } finally {
@@ -1023,8 +1082,13 @@ onBeforeUnmount(() => {
           <span class="text-slate-600">·</span>
           <span class="text-amber-300" title="已耗时 / 超时上限">{{ elapsedLabel }}</span>
           <span class="text-slate-600">·</span>
-          <span title="已用请求 / 请求预算">
-            <strong class="text-slate-100">{{ task.requests_used ?? 0 }}</strong>/{{ task.max_requests ?? 80 }}
+          <span title="已发送染色请求数">
+            <template v-if="(task.max_requests ?? 0) > 0">
+              <strong class="text-slate-100">{{ task.requests_used ?? 0 }}</strong>/{{ task.max_requests }}
+            </template>
+            <template v-else>
+              已发 <strong class="text-slate-100">{{ task.requests_used ?? 0 }}</strong> 次
+            </template>
           </span>
         </div>
 
@@ -1338,13 +1402,17 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 页签 2：目标与约束（两层红队目标 + 操作红线约束） -->
+    <!-- 页签 2：任务总览（LLM/Token 消耗 + 两层红队目标 + 规划进度 + 操作红线约束） -->
     <div v-if="activeTab === 'goals'">
       <TaskGoalsConstraintsPanel
         :task-id="props.taskId"
+        :task="task"
         :primary-objective-fallback="task?.primary_objective"
         :goals="goals"
         :constraints="constraints"
+        :todos="todos"
+        :llm-profiles="llmProfiles"
+        :llm-usage="llmUsage"
         @refresh="refreshGoalsAndConstraints"
         @feedback="(msg) => { errorMsg = ''; feedbackMsg = msg }"
         @error="(msg) => { feedbackMsg = ''; errorMsg = msg }"
@@ -1363,20 +1431,15 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <!-- 页签 4：执行过程（底层 Planner 思考与 Worker 工具明细流） -->
+    <!-- 页签 4：执行过程（仅保留 Planner 思考 + 工具执行单条合并列表） -->
     <Card v-if="activeTab === 'execution'" class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] pb-3">
         <div class="flex flex-wrap items-center gap-1.5">
           <button
             v-for="item in [
-              { id: 'all', label: '全部事件' },
+              { id: 'all', label: '全部执行' },
               { id: 'planner_think', label: 'Planner 思考' },
-              { id: 'todo_updated', label: '清单变更' },
-              { id: 'intent_dispatched', label: '意图派发' },
-              { id: 'worker_tool_call', label: '工具调用' },
-              { id: 'worker_tool_result', label: '工具返回' },
-              { id: 'finding_created', label: '发现短板' },
-              { id: 'human_hint', label: '人工介入' },
+              { id: 'worker_tool_result', label: '工具执行' },
             ]"
             :key="item.id"
             type="button"
@@ -1412,9 +1475,9 @@ onBeforeUnmount(() => {
 
       <div v-if="!filteredActivities.length" class="flex flex-col items-center justify-center py-14 text-center">
         <Terminal class="mb-3 h-9 w-9 text-slate-600" />
-        <div class="text-sm font-medium text-slate-300">等待实时执行事件</div>
+        <div class="text-sm font-medium text-slate-300">等待 Planner 思考与工具执行记录</div>
         <p class="mt-1 max-w-md text-xs text-slate-500">
-          任务运行期间，Planner 规划思考、Intent 派发、Worker 工具调用（如 fetch_page_and_js / http_probe / mail_wait_code）将按时间流实时推送到此处。
+          此处仅聚焦底层 Planner 规划思考与 Worker 工具执行（含入参、耗时与返回结果）；目标、意图、提示、事实与短板请在「播报板」查看。
         </p>
       </div>
 
@@ -1426,120 +1489,52 @@ onBeforeUnmount(() => {
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
-              <Badge :variant="EVENT_TYPE_META[act.type]?.badge ?? 'slate'">
-                {{ EVENT_TYPE_META[act.type]?.label ?? act.type }}
+              <Badge :variant="act.type === 'planner_think' ? 'cyan' : isToolOk(act) ? 'emerald' : 'coral'">
+                {{ act.type === 'planner_think' ? 'Planner 思考' : '工具执行' }}
               </Badge>
               <Badge v-if="act.worker || act.actor" variant="outline" class="font-mono-code text-[10px]">
                 {{ act.worker || act.actor }}
               </Badge>
               <span
-                v-if="act.tool_name"
+                v-if="getToolName(act)"
                 class="rounded border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 font-mono-code text-[11px] text-amber-300"
               >
-                {{ act.tool_name }}
+                {{ getToolName(act) }}
               </span>
-              <span class="text-xs font-semibold text-slate-100">{{ act.title }}</span>
+              <Badge
+                v-if="act.type === 'worker_tool_result' && getToolDurationMs(act) !== null"
+                variant="slate"
+                class="font-mono-code text-[10px]"
+              >
+                {{ getToolDurationMs(act) }} ms
+              </Badge>
+              <span v-if="act.type === 'planner_think'" class="text-xs font-semibold text-slate-100">{{ act.title }}</span>
             </div>
             <span class="font-mono-code text-[11px] text-slate-500">{{ formatTime(act.created_at) }}</span>
           </div>
-          <p v-if="act.summary || act.detail" class="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-300">
+
+          <!-- Planner 思考内容 -->
+          <p
+            v-if="act.type === 'planner_think' && (act.summary || act.detail)"
+            class="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-300"
+          >
             {{ act.summary || act.detail }}
           </p>
-        </div>
-      </div>
-    </Card>
 
-    <!-- 页签 3：规划清单（独立 TodoList Tab） -->
-    <Card v-if="activeTab === 'todos'" class="space-y-5">
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] pb-3.5">
-        <div class="flex items-center gap-2.5">
-          <ListTodo class="h-4 w-4 text-cyan-400" />
-          <div>
-            <h2 class="text-sm font-semibold text-slate-100">AI 跨轮共享规划清单（TodoList）</h2>
-            <p class="text-[11px] text-slate-400">
-              Planner 自动维护的全局探索待办与依赖关系，所有并发 Worker 共享最新状态
-            </p>
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-2 text-xs">
-          <Badge variant="emerald">已完成 {{ todoProgress.done }}</Badge>
-          <Badge variant="cyan">探索中 {{ todoProgress.inProgress }}</Badge>
-          <Badge variant="slate">待执行 {{ todoProgress.pending }}</Badge>
-          <Badge v-if="todoProgress.blocked > 0" variant="amber">受阻 {{ todoProgress.blocked }}</Badge>
-          <Badge variant="outline" class="font-mono-code">{{ todoProgress.percent }}%</Badge>
-        </div>
-      </div>
-
-      <!-- 总进度条 -->
-      <div class="h-2 overflow-hidden rounded-full bg-[#1E293B]">
-        <div
-          class="h-full rounded-full bg-gradient-to-r from-[#06B6D4] to-[#10B981] transition-all duration-300"
-          :style="{ width: `${todoProgress.percent}%` }"
-        />
-      </div>
-
-      <div v-if="!todos.length" class="py-12 text-center text-xs text-slate-500">
-        Planner 启动后将自动拆解跨轮共享规划清单并实时同步进度。
-      </div>
-
-      <div v-else class="space-y-2.5">
-        <div
-          v-for="(todo, idx) in todos"
-          :key="todo.id"
-          class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#020617]/80 px-4 py-3.5 transition-colors hover:border-slate-700"
-        >
-          <div class="flex min-w-0 flex-1 items-start gap-3">
-            <CheckCircle2
-              v-if="todo.status === 'done'"
-              class="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
-            />
-            <Loader2
-              v-else-if="todo.status === 'in_progress'"
-              class="mt-0.5 h-4 w-4 shrink-0 animate-spin text-cyan-400"
-            />
-            <AlertTriangle
-              v-else-if="todo.status === 'blocked'"
-              class="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
-            />
-            <Circle v-else class="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
-
-            <div class="min-w-0 flex-1 space-y-1.5">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="font-mono-code text-[11px] text-slate-500">#{{ idx + 1 }}</span>
-                <span
-                  class="text-xs font-semibold"
-                  :class="todo.status === 'done' ? 'text-slate-400 line-through' : 'text-slate-100'"
-                >
-                  {{ todo.title }}
-                </span>
-                <Badge :variant="TODO_STATUS_META[todo.status]?.badge ?? 'slate'" class="text-[10px]">
-                  {{ TODO_STATUS_META[todo.status]?.label ?? todo.status }}
-                </Badge>
-                <Badge v-if="todo.priority !== undefined" variant="slate" class="font-mono-code text-[10px]">
-                  P{{ todo.priority }}
-                </Badge>
-              </div>
-
-              <p v-if="todo.note" class="text-xs leading-relaxed text-slate-400">{{ todo.note }}</p>
-
-              <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                <span v-if="todo.worker" class="rounded bg-[#0F172A] px-2 py-0.5 font-mono-code text-cyan-300">
-                  执行者：{{ todo.worker }}
-                </span>
-                <span v-if="todo.intent_id" class="rounded bg-[#0F172A] px-2 py-0.5 font-mono-code text-slate-300">
-                  关联意图：{{ todo.intent_id }}
-                </span>
-                <span v-if="todo.depends_on?.length" class="rounded bg-[#0F172A] px-2 py-0.5 font-mono-code text-amber-300">
-                  依赖：{{ todo.depends_on.join(', ') }}
-                </span>
-              </div>
+          <!-- 工具执行：合并展示调用参数与返回结果 -->
+          <div v-else-if="act.type === 'worker_tool_result'" class="mt-2.5 grid grid-cols-1 gap-2 lg:grid-cols-2">
+            <div v-if="getToolArguments(act)" class="rounded-lg border border-[#1E293B] bg-[#0F172A]/70 p-2.5">
+              <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-cyan-400">调用参数</div>
+              <pre class="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono-code text-[11px] leading-relaxed text-slate-300">{{ getToolArguments(act) }}</pre>
+            </div>
+            <div
+              class="rounded-lg border border-[#1E293B] bg-[#0F172A]/70 p-2.5"
+              :class="!getToolArguments(act) && 'lg:col-span-2'"
+            >
+              <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">返回结果</div>
+              <pre class="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono-code text-[11px] leading-relaxed text-slate-300">{{ getToolResultPreview(act) || '（无输出内容）' }}</pre>
             </div>
           </div>
-
-          <span v-if="todo.updated_at" class="shrink-0 font-mono-code text-[11px] text-slate-500">
-            <Clock class="mr-1 inline h-3 w-3" />
-            {{ formatTime(todo.updated_at) }}
-          </span>
         </div>
       </div>
     </Card>
@@ -1962,7 +1957,7 @@ onBeforeUnmount(() => {
               class="text-[11px] text-cyan-400 transition-colors hover:text-cyan-300 hover:underline cursor-pointer"
               @click="activeTab = 'goals'"
             >
-              目标约束 →
+              任务总览 →
             </button>
           </div>
           <p class="rounded-lg border border-cyan-500/20 bg-cyan-500/[0.06] px-2.5 py-2 text-[11px] leading-relaxed text-slate-200">

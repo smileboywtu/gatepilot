@@ -261,19 +261,23 @@ defineExpose({ refresh: () => loadTasks(false) })
             </span>
           </td>
           <td class="px-4 py-3.5">
-            <div class="w-28 space-y-1">
+            <div v-if="(task.max_requests ?? 0) > 0" class="w-28 space-y-1">
               <div class="flex justify-between font-mono-code text-[11px] text-slate-300">
                 <span>{{ task.requests_used ?? 0 }}</span>
-                <span class="text-slate-500">/ {{ task.max_requests ?? 80 }}</span>
+                <span class="text-slate-500">/ {{ task.max_requests }}</span>
               </div>
               <div class="h-1.5 overflow-hidden rounded-full bg-[#1E293B]">
                 <div
                   class="h-full rounded-full bg-gradient-to-r from-[#06B6D4] to-[#10B981]"
                   :style="{
-                    width: `${Math.min(100, Math.round(((task.requests_used ?? 0) / Math.max(1, task.max_requests ?? 80)) * 100))}%`,
+                    width: `${Math.min(100, Math.round(((task.requests_used ?? 0) / Math.max(1, task.max_requests)) * 100))}%`,
                   }"
                 />
               </div>
+            </div>
+            <div v-else class="flex items-center gap-1.5 font-mono-code text-xs text-slate-200">
+              <span>{{ task.requests_used ?? 0 }}</span>
+              <span class="text-[10px] text-slate-500">次 · 不限</span>
             </div>
           </td>
           <td class="px-4 py-3.5 font-mono-code text-[11px] text-slate-400">

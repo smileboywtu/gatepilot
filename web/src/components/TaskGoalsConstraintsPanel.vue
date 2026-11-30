@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
+  Activity,
   Ban,
+  Bot,
   Check,
   CheckCircle2,
   Edit3,
+  ListChecks,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -23,14 +26,26 @@ import {
   deleteTaskGoal,
   updateTaskGoal,
 } from '@/api/client'
-import { DEFAULT_PRIMARY_OBJECTIVE } from '@/api/fallbackData'
-import type { ConstraintItem, ConstraintType, GoalItem } from '@/api/types'
+import { DEFAULT_PRIMARY_OBJECTIVE, TODO_STATUS_META } from '@/api/fallbackData'
+import type {
+  ConstraintItem,
+  ConstraintType,
+  GoalItem,
+  LLMProfile,
+  LLMUsageResponse,
+  Task,
+  TodoItem,
+} from '@/api/types'
 
 const props = defineProps<{
   taskId: string
+  task?: Task | null
   primaryObjectiveFallback?: string
   goals: GoalItem[]
   constraints: ConstraintItem[]
+  todos?: TodoItem[]
+  llmProfiles?: LLMProfile[]
+  llmUsage?: LLMUsageResponse | null
 }>()
 
 const emit = defineEmits<{
@@ -38,6 +53,70 @@ const emit = defineEmits<{
   feedback: [message: string]
   error: [message: string]
 }>()
+
+function formatTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
+  return String(n)
+}
+
+function getConstraintText(item: ConstraintItem): string {
+  return (item.rule || item.description || '').trim() || '（未填写具体约束规则）'
+}
+
+function getConstraintKind(item: ConstraintItem): 'deny' | 'allow' | 'system' {
+  const t = (item.type || '').toLowerCase().trim()
+  if (t === 'deny') return 'deny'
+  if (t === 'allow') return 'allow'
+  return 'system'
+}
+
+function getConstraintSourceLabel(item: ConstraintItem): string {
+  const raw = (item.source || item.severity || '').toLowerCase().trim()
+  if (!raw || raw === 'builtin' || raw === 'hard' || raw === 'safety') return '内置安全基线'
+  if (raw === 'decomposer') return '目标拆解器'
+  if (raw === 'runtime' || raw === 'planner') return 'Planner 动态补充'
+  if (raw === 'human' || raw === 'manual' || raw === 'user') return '人工添加'
+  return item.source || item.severity || ''
+}
+
+const profileMap = computed(() => {
+  const m = new Map<string, LLMProfile>()
+  for (const p of props.llmProfiles || []) {
+    m.set(p.id, p)
+  }
+  return m
+})
+
+const taskChainProfiles = computed(() => {
+  const ids = props.task?.llm_chain || []
+  return ids.map((id) => ({
+    id,
+    profile: profileMap.value.get(id) || null,
+  }))
+})
+
+const roleBindings = computed(() => {
+  const t = props.task
+  if (!t) return []
+  const items: Array<{ role: string; profileId: string; profile: LLMProfile | null }> = []
+  if (t.planner_profile_id) {
+    items.push({ role: 'Planner', profileId: t.planner_profile_id, profile: profileMap.value.get(t.planner_profile_id) || null })
+  }
+  if (t.worker_profile_id) {
+    items.push({ role: 'Worker', profileId: t.worker_profile_id, profile: profileMap.value.get(t.worker_profile_id) || null })
+  }
+  if (t.retester_profile_id) {
+    items.push({ role: 'Retester', profileId: t.retester_profile_id, profile: profileMap.value.get(t.retester_profile_id) || null })
+  }
+  return items
+})
+
+const todoList = computed(() => props.todos || [])
+const todoDoneCount = computed(() => todoList.value.filter((t) => t.status === 'done').length)
+const todoPercent = computed(() =>
+  todoList.value.length ? Math.round((todoDoneCount.value / todoList.value.length) * 100) : 0,
+)
 
 function isPrimaryGoal(g: GoalItem): boolean {
   return Boolean(g.is_primary || g.metadata?.is_primary === true)
@@ -228,6 +307,120 @@ async function handleDeleteConstraint(item: ConstraintItem) {
 
 <template>
   <div class="space-y-4">
+    <!-- 顶部总览区：任务 LLM 配置情况 + Token 消耗统计 -->
+    <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <!-- 左侧：任务 LLM 链路与角色模型 -->
+      <Card class="space-y-3 lg:col-span-6">
+        <div class="flex items-center justify-between gap-2 border-b border-[#1E293B] pb-2.5">
+          <div class="flex items-center gap-2">
+            <Bot class="h-4 w-4 text-cyan-400" />
+            <h3 class="text-sm font-semibold text-slate-100">任务 LLM 模型配置</h3>
+          </div>
+          <Badge variant="slate" class="font-mono-code text-[10px]">
+            {{ taskChainProfiles.length > 0 ? `已绑 ${taskChainProfiles.length} 个模型` : '沿用全局激活模型' }}
+          </Badge>
+        </div>
+
+        <div v-if="taskChainProfiles.length" class="space-y-2">
+          <div class="text-[11px] font-medium text-slate-400">任务优先级与容灾链</div>
+          <div class="flex flex-wrap gap-2">
+            <div
+              v-for="(item, idx) in taskChainProfiles"
+              :key="item.id"
+              class="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs"
+              :class="
+                idx === 0
+                  ? 'border-cyan-500/45 bg-cyan-500/10 text-cyan-100'
+                  : 'border-[#1E293B] bg-[#020617]/80 text-slate-300'
+              "
+            >
+              <span class="font-mono-code text-[10px] text-cyan-400">#{{ idx + 1 }}</span>
+              <span class="font-medium">{{ item.profile?.name || item.id }}</span>
+              <span v-if="item.profile?.model" class="font-mono-code text-[10px] text-slate-400">
+                ({{ item.profile.model }})
+              </span>
+              <span
+                v-if="item.profile"
+                class="h-1.5 w-1.5 rounded-full"
+                :class="item.profile.healthy === false ? 'bg-amber-400' : 'bg-emerald-400'"
+                :title="item.profile.healthy === false ? '冷却中' : '健康'"
+              />
+            </div>
+          </div>
+        </div>
+        <div v-else class="rounded-lg border border-dashed border-[#1E293B] bg-[#020617]/50 px-3 py-2 text-xs text-slate-400">
+          未指定专属模型链，当前任务自动使用「LLM 配置」中的默认激活模型与全局容灾链。
+        </div>
+
+        <div v-if="roleBindings.length" class="space-y-1.5 border-t border-[#1E293B] pt-2.5">
+          <div class="text-[11px] font-medium text-slate-400">角色专属模型覆写</div>
+          <div class="flex flex-wrap gap-2">
+            <Badge
+              v-for="rb in roleBindings"
+              :key="rb.role"
+              variant="purple"
+              class="font-mono-code text-[10px]"
+            >
+              {{ rb.role }} → {{ rb.profile?.name || rb.profileId }}
+            </Badge>
+          </div>
+        </div>
+      </Card>
+
+      <!-- 右侧：Token 消耗与调用统计 -->
+      <Card class="space-y-3 lg:col-span-6">
+        <div class="flex items-center justify-between gap-2 border-b border-[#1E293B] pb-2.5">
+          <div class="flex items-center gap-2">
+            <Activity class="h-4 w-4 text-purple-400" />
+            <h3 class="text-sm font-semibold text-slate-100">LLM Token 消耗统计</h3>
+          </div>
+          <span class="font-mono-code text-[11px] text-slate-400">
+            调用 {{ llmUsage?.total.requests ?? 0 }} 次
+            <span v-if="(llmUsage?.total.failed_requests ?? 0) > 0" class="text-red-400">
+              (失败 {{ llmUsage?.total.failed_requests }})
+            </span>
+          </span>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2">
+          <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 px-2.5 py-2">
+            <div class="text-[10px] text-slate-400">总 Token</div>
+            <div class="mt-0.5 font-mono-code text-base font-bold text-purple-300">
+              {{ formatTokens(llmUsage?.total.total_tokens ?? 0) }}
+            </div>
+          </div>
+          <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 px-2.5 py-2">
+            <div class="text-[10px] text-slate-400">输入 Prompt</div>
+            <div class="mt-0.5 font-mono-code text-base font-bold text-emerald-300">
+              {{ formatTokens(llmUsage?.total.prompt_tokens ?? 0) }}
+            </div>
+          </div>
+          <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 px-2.5 py-2">
+            <div class="text-[10px] text-slate-400">输出 Completion</div>
+            <div class="mt-0.5 font-mono-code text-base font-bold text-amber-300">
+              {{ formatTokens(llmUsage?.total.completion_tokens ?? 0) }}
+            </div>
+          </div>
+        </div>
+
+        <div v-if="llmUsage?.by_model?.length" class="space-y-1 border-t border-[#1E293B] pt-2">
+          <div
+            v-for="row in llmUsage.by_model.slice(0, 4)"
+            :key="`${row.profile_id}-${row.model}`"
+            class="flex items-center justify-between gap-2 text-[11px]"
+          >
+            <span class="truncate text-slate-300">
+              {{ row.profile_name || row.profile_id }}
+              <span class="font-mono-code text-[10px] text-slate-500">({{ row.model }})</span>
+            </span>
+            <span class="shrink-0 font-mono-code text-slate-400">
+              {{ row.requests }} 次 · <strong class="text-purple-300">{{ formatTokens(row.total_tokens) }}</strong>
+            </span>
+          </div>
+        </div>
+      </Card>
+    </div>
+
     <!-- 顶部卡片：顶层突破目标（红队主目标） -->
     <Card class="border-cyan-500/35 bg-gradient-to-r from-cyan-500/10 via-[#0F172A] to-purple-500/10 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 pb-3">
@@ -432,9 +625,48 @@ async function handleDeleteConstraint(item: ConstraintItem) {
             </div>
           </div>
         </div>
+
+        <!-- 合并自原「规划清单」：Planner 维护的实时执行步骤与状态 -->
+        <div v-if="todoList.length" class="space-y-2.5 border-t border-[#1E293B] pt-4">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <ListChecks class="h-4 w-4 text-emerald-400" />
+              <span class="text-xs font-semibold text-slate-200">执行规划进度</span>
+            </div>
+            <span class="font-mono-code text-[11px] text-slate-400">
+              已完成 {{ todoDoneCount }} / {{ todoList.length }}（{{ todoPercent }}%）
+            </span>
+          </div>
+          <div class="h-1.5 overflow-hidden rounded-full bg-[#1E293B]">
+            <div
+              class="h-full rounded-full bg-gradient-to-r from-[#06B6D4] to-[#10B981] transition-all"
+              :style="{ width: `${todoPercent}%` }"
+            />
+          </div>
+          <div class="space-y-1.5">
+            <div
+              v-for="todo in todoList"
+              :key="todo.id"
+              class="flex items-start justify-between gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/65 px-2.5 py-2 text-xs"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <Badge :variant="TODO_STATUS_META[todo.status]?.badge ?? 'slate'" class="text-[10px]">
+                    {{ TODO_STATUS_META[todo.status]?.label ?? todo.status }}
+                  </Badge>
+                  <span class="font-medium text-slate-200">{{ todo.title }}</span>
+                  <Badge v-if="todo.worker" variant="outline" class="font-mono-code text-[10px]">
+                    {{ todo.worker }}
+                  </Badge>
+                </div>
+                <p v-if="todo.note" class="mt-1 text-[11px] text-slate-400">{{ todo.note }}</p>
+              </div>
+            </div>
+          </div>
+        </div>
       </Card>
 
-      <!-- 右侧：操作红线约束（allow / deny） -->
+      <!-- 右侧：操作红线约束（allow / deny / 系统基线） -->
       <Card class="space-y-4 lg:col-span-5">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
           <div class="flex items-center gap-2">
@@ -442,7 +674,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
             <div>
               <h3 class="text-sm font-semibold text-slate-100">操作红线约束（allow / deny）</h3>
               <p class="text-[11px] text-slate-400">
-                由 Round-0 目标拆解器自动提取或人工维护，直接联动高危拦截与托管审查
+                实时注入 Planner 与 Worker 提示词并联动高危拦截；支持人工增删
               </p>
             </div>
           </div>
@@ -516,23 +748,42 @@ async function handleDeleteConstraint(item: ConstraintItem) {
             :key="item.id"
             class="flex items-start justify-between gap-2.5 rounded-xl border p-3"
             :class="
-              item.type === 'deny'
+              getConstraintKind(item) === 'deny'
                 ? 'border-red-500/35 bg-red-500/8'
-                : 'border-emerald-500/30 bg-emerald-500/8'
+                : getConstraintKind(item) === 'allow'
+                  ? 'border-emerald-500/30 bg-emerald-500/8'
+                  : 'border-cyan-500/30 bg-cyan-500/6'
             "
           >
-            <div class="min-w-0 flex-1 space-y-1">
+            <div class="min-w-0 flex-1 space-y-1.5">
               <div class="flex flex-wrap items-center gap-1.5">
-                <Badge :variant="item.type === 'deny' ? 'coral' : 'emerald'" class="text-[10px]">
-                  <Ban v-if="item.type === 'deny'" class="h-3 w-3" />
+                <Badge
+                  :variant="
+                    getConstraintKind(item) === 'deny'
+                      ? 'coral'
+                      : getConstraintKind(item) === 'allow'
+                        ? 'emerald'
+                        : 'cyan'
+                  "
+                  class="text-[10px]"
+                >
+                  <Ban v-if="getConstraintKind(item) === 'deny'" class="h-3 w-3" />
                   <ShieldCheck v-else class="h-3 w-3" />
-                  <span>{{ item.type === 'deny' ? '禁止 (deny)' : '允许 (allow)' }}</span>
+                  <span>
+                    {{
+                      getConstraintKind(item) === 'deny'
+                        ? '禁止红线 (deny)'
+                        : getConstraintKind(item) === 'allow'
+                          ? '允许范围 (allow)'
+                          : '系统安全基线'
+                    }}
+                  </span>
                 </Badge>
-                <Badge v-if="item.source" variant="slate" class="text-[10px]">
-                  {{ item.source }}
+                <Badge v-if="getConstraintSourceLabel(item)" variant="slate" class="text-[10px]">
+                  {{ getConstraintSourceLabel(item) }}
                 </Badge>
               </div>
-              <p class="text-xs leading-relaxed text-slate-200">{{ item.description }}</p>
+              <p class="text-xs leading-relaxed text-slate-100">{{ getConstraintText(item) }}</p>
             </div>
             <Button
               variant="ghost"

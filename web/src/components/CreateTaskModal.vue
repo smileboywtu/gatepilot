@@ -57,7 +57,7 @@ const llmProfiles = ref<LLMProfile[]>([])
 const activeProfileId = ref<string>('')
 const globalSettings = ref<SystemSettings>({
   default_worker_concurrency: 5,
-  default_timeout_minutes: 30,
+  default_timeout_minutes: 0,
   wrapup_grace_seconds: 15,
 })
 
@@ -91,20 +91,20 @@ const showAdvanced = ref(false)
 const defaultInterceptMode = ref<InterceptMode>('off')
 const interceptMode = ref<InterceptMode>('off')
 const workerConcurrency = ref<number>(5)
-const timeoutMinutes = ref<number>(30)
+const timeoutMinutes = ref<number>(0)
 
 // Guardrails & Traffic Dyeing (inside Advanced Bar)
 const allowedHostsText = ref('')
 const hostsManuallyEdited = ref(false)
 const maxQps = ref(5)
-const maxRequests = ref(80)
+const maxRequests = ref(0)
 const dyeHeader = ref('X-GatePilot-Dye')
 const dyeValue = ref('gatepilot-oss-eval')
 
 const submitting = ref(false)
 const errorMsg = ref('')
 
-const TIMEOUT_QUICK = [10, 30, 60, 120]
+const TIMEOUT_QUICK = [0, 30, 60, 120]
 
 const INTERCEPT_OPTIONS: Array<{
   value: InterceptMode
@@ -197,7 +197,7 @@ function resetFormToDefaults(defaultActiveId: string) {
   showAdvanced.value = false
   interceptMode.value = defaultInterceptMode.value
   workerConcurrency.value = globalSettings.value.default_worker_concurrency || 5
-  timeoutMinutes.value = globalSettings.value.default_timeout_minutes || 30
+  timeoutMinutes.value = Math.max(0, Number(globalSettings.value.default_timeout_minutes) || 0)
   taskLlmChain.value = defaultActiveId ? [defaultActiveId] : []
   addChainProfileId.value = ''
   plannerProfileId.value = ''
@@ -206,7 +206,7 @@ function resetFormToDefaults(defaultActiveId: string) {
   allowedHostsText.value = ''
   hostsManuallyEdited.value = false
   maxQps.value = 5
-  maxRequests.value = 80
+  maxRequests.value = 0
   dyeHeader.value = 'X-GatePilot-Dye'
   dyeValue.value = 'gatepilot-oss-eval'
 }
@@ -261,14 +261,14 @@ function applyInitialDraft(draft: CreateTaskDraft, validProfileIds: Set<string>,
   if (draft.worker_concurrency) {
     workerConcurrency.value = Math.min(8, Math.max(1, draft.worker_concurrency))
   }
-  if (draft.timeout_minutes) {
-    timeoutMinutes.value = Math.min(240, Math.max(1, draft.timeout_minutes))
+  if (typeof draft.timeout_minutes === 'number') {
+    timeoutMinutes.value = Math.min(240, Math.max(0, draft.timeout_minutes))
   }
   if (draft.max_qps) {
     maxQps.value = Math.max(1, draft.max_qps)
   }
-  if (draft.max_requests) {
-    maxRequests.value = Math.max(10, draft.max_requests)
+  if (typeof draft.max_requests === 'number') {
+    maxRequests.value = Math.max(0, draft.max_requests)
   }
   if (draft.dye_header) {
     dyeHeader.value = draft.dye_header
@@ -305,7 +305,7 @@ watch(
       })),
       getSystemSettings().catch(() => ({
         default_worker_concurrency: 5,
-        default_timeout_minutes: 30,
+        default_timeout_minutes: 0,
         wrapup_grace_seconds: 15,
       })),
       getInterceptConfig().catch(() => null),
@@ -419,11 +419,11 @@ async function handleSubmit() {
       har_or_curl: harOrCurl.value.trim() || undefined,
       allowed_hosts: parsedHosts.length ? parsedHosts : [extractHost(normalizedUrl)],
       max_qps: Number(maxQps.value) || 5,
-      max_requests: Number(maxRequests.value) || 80,
+      max_requests: Math.max(0, Number(maxRequests.value) || 0),
       dye_header: dyeHeader.value.trim() || 'X-GatePilot-Dye',
       dye_value: dyeValue.value.trim() || 'gatepilot-oss-eval',
       worker_concurrency: Math.min(8, Math.max(1, Number(workerConcurrency.value) || 5)),
-      timeout_minutes: Math.min(240, Math.max(1, Number(timeoutMinutes.value) || 30)),
+      timeout_minutes: Math.min(240, Math.max(0, Number(timeoutMinutes.value) || 0)),
       llm_chain: taskLlmChain.value.length ? taskLlmChain.value : undefined,
       planner_profile_id: plannerProfileId.value || undefined,
       worker_profile_id: workerProfileId.value || undefined,
@@ -842,9 +842,9 @@ async function handleSubmit() {
               <div class="flex items-center justify-between text-xs">
                 <span class="flex items-center gap-1.5 font-medium text-slate-200">
                   <Clock class="h-3.5 w-3.5 text-amber-400" />
-                  <span>任务总超时（分钟）</span>
+                  <span>任务总超时（0 = 不限时）</span>
                 </span>
-                <span class="font-mono-code text-amber-300">{{ timeoutMinutes }}m</span>
+                <span class="font-mono-code text-amber-300">{{ timeoutMinutes > 0 ? `${timeoutMinutes}m` : '不限时' }}</span>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
                 <button
@@ -859,13 +859,13 @@ async function handleSubmit() {
                   "
                   @click="timeoutMinutes = m"
                 >
-                  {{ m }}m
+                  {{ m === 0 ? '不限时' : `${m}m` }}
                 </button>
                 <Input
                   :model-value="String(timeoutMinutes)"
                   type="number"
                   class="w-20 font-mono-code"
-                  @update:model-value="(v) => (timeoutMinutes = Math.min(240, Math.max(1, Number(v) || 30)))"
+                  @update:model-value="(v) => (timeoutMinutes = Math.min(240, Math.max(0, Number(v) || 0)))"
                 />
               </div>
             </div>
@@ -925,7 +925,7 @@ async function handleSubmit() {
                 <span>安全护栏与流量染色</span>
               </span>
               <Badge variant="slate" class="font-mono-code text-[10px]">
-                QPS ≤ {{ maxQps }} · 预算 {{ maxRequests }} 次
+                QPS ≤ {{ maxQps }} · {{ maxRequests > 0 ? `上限 ${maxRequests} 次` : '请求不限' }}
               </Badge>
             </div>
             <div>
@@ -947,12 +947,12 @@ async function handleSubmit() {
                 />
               </div>
               <div>
-                <label class="mb-1 block text-[11px] text-slate-300">最大请求预算</label>
+                <label class="mb-1 block text-[11px] text-slate-300">最大请求数（0 = 不限）</label>
                 <Input
                   :model-value="String(maxRequests)"
                   type="number"
                   class="font-mono-code"
-                  @update:model-value="(v) => (maxRequests = Math.max(10, Number(v) || 80))"
+                  @update:model-value="(v) => (maxRequests = Math.max(0, Number(v) || 0))"
                 />
               </div>
               <div>

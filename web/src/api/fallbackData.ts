@@ -169,15 +169,18 @@ export const BROADCAST_LEVEL_META: Record<
 }
 
 export const BROADCAST_CATEGORY_META: Record<BroadcastCategory, string> = {
-  lifecycle: '任务生命周期',
-  planner: '主控规划',
+  goal: '目标',
+  intent: '意图',
+  fact: '关键事实',
   asset: '资产发现',
   finding: '短板确认',
-  llm_failover: 'LLM 故障转移',
-  wrapup: '优雅收尾',
-  human: '主控指挥',
+  human: '人工提示',
   approval: '高危拦截',
   intercept: '高危拦截',
+  lifecycle: '任务状态',
+  planner: '意图规划',
+  llm_failover: 'LLM 容灾',
+  wrapup: '优雅收尾',
 }
 
 export const INTERCEPT_MODE_META: Record<

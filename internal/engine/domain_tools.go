@@ -1039,6 +1039,7 @@ func (r *TaskRunner) applySetConstraints(rawArgs string) string {
 
 	r.mu.Lock()
 	taskID := r.task.ID
+	addedSummaries := make([]string, 0, len(args.Constraints))
 	for _, c := range args.Constraints {
 		desc := strings.TrimSpace(c.Description)
 		if desc == "" {
@@ -1048,6 +1049,17 @@ func (r *TaskRunner) applySetConstraints(rawArgs string) string {
 		if typ != "allow" && typ != "deny" {
 			typ = "deny"
 		}
+		// Deduplicate similar constraints so Planner never appends duplicate rules across rounds.
+		dup := false
+		for _, existing := range r.task.Constraints {
+			if strings.EqualFold(existing.Type, typ) && strings.EqualFold(strings.TrimSpace(existing.Rule), desc) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
 		cid := newID("c")
 		r.task.Constraints = append(r.task.Constraints, agent.Constraint{
 			ID:       cid,
@@ -1056,12 +1068,22 @@ func (r *TaskRunner) applySetConstraints(rawArgs string) string {
 			Severity: "runtime",
 		})
 		addedIDs = append(addedIDs, cid)
+		label := "禁止"
+		if typ == "allow" {
+			label = "允许"
+		}
+		addedSummaries = append(addedSummaries, fmt.Sprintf("[%s] %s", label, desc))
 	}
 	totalConstraints := len(r.task.Constraints)
 	r.mu.Unlock()
 
 	if len(addedIDs) == 0 {
-		return `{"ok":false,"error":"at least one constraint with non-empty description is required"}`
+		return mustJSONString(map[string]any{
+			"ok":                true,
+			"added_count":       0,
+			"total_constraints": totalConstraints,
+			"note":              "constraints already exist",
+		})
 	}
 
 	r.manager.publish(ActivityEvent{
@@ -1073,7 +1095,7 @@ func (r *TaskRunner) applySetConstraints(rawArgs string) string {
 		Data:      map[string]any{"constraint_ids": addedIDs, "total_constraints": totalConstraints},
 		Timestamp: now,
 	})
-	r.emitBroadcast("info", "planner", fmt.Sprintf("动态更新运行约束（+%d）", len(addedIDs)), fmt.Sprintf("已注入后续 Planner 与 Worker 提示词，当前共 %d 条约束", totalConstraints), "planner")
+	r.emitBroadcast("info", "goal", fmt.Sprintf("新增运行约束（+%d）", len(addedIDs)), strings.Join(addedSummaries, "；"), "planner")
 
 	return mustJSONString(map[string]any{
 		"ok":                true,

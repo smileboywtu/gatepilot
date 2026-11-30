@@ -646,8 +646,10 @@ export type ConstraintType = 'allow' | 'deny'
 export interface ConstraintItem {
   id: string
   task_id?: string
-  type: ConstraintType
-  description: string
+  type?: ConstraintType | string
+  rule?: string
+  description?: string
+  severity?: string
   source?: string
   created_at?: string
 }

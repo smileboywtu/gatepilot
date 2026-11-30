@@ -392,7 +392,11 @@ func (r *TaskRunner) formatMainAgentContext() string {
 	fmt.Fprintf(&b, "- 任务 ID: %s（状态: %s，高危拦截模式: %s）\n", r.task.ID, r.task.Status, r.task.InterceptMode)
 	fmt.Fprintf(&b, "- 目标 URL: %s\n", r.task.TargetURL)
 	fmt.Fprintf(&b, "- 核心红队主目标: %s\n", r.task.PrimaryObjective)
-	fmt.Fprintf(&b, "- 请求预算: %d / %d，已发现缺陷: %d\n", r.task.RequestsUsed, r.task.MaxRequests, len(r.findings))
+	if r.task.MaxRequests > 0 {
+		fmt.Fprintf(&b, "- 请求消耗: %d / %d，已发现缺陷: %d\n", r.task.RequestsUsed, r.task.MaxRequests, len(r.findings))
+	} else {
+		fmt.Fprintf(&b, "- 请求消耗: %d 次（不限上限），已发现缺陷: %d\n", r.task.RequestsUsed, len(r.findings))
+	}
 
 	b.WriteString("\n【当前目标列表 (Goals)】\n")
 	for _, g := range r.task.Goals {

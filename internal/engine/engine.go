@@ -27,9 +27,9 @@ import (
 
 const (
 	defaultWorkerCount           = 5
-	defaultMaxRequests           = 80
+	defaultMaxRequests           = 0 // 0 = unlimited (no artificial request cap unless user sets one)
 	defaultMaxQPS                = 8.0
-	defaultWorkerTimeoutSeconds  = 300
+	defaultWorkerTimeoutSeconds  = 0 // 0 = unlimited per-intent wall-clock duration
 	defaultWorkerSettlementGrace = 30 * time.Second
 	safetyMaxWorkerTurns         = 100
 	safetyMaxPlannerRounds       = 100
@@ -355,8 +355,8 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		allowedHosts = []string{parsed.Host}
 	}
 	maxReq := req.MaxRequests
-	if maxReq <= 0 {
-		maxReq = defaultMaxRequests
+	if maxReq < 0 {
+		maxReq = 0
 	}
 	maxQPS := req.MaxQPS
 	if maxQPS <= 0 {
@@ -378,11 +378,11 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 	}
 
 	timeoutMin := req.TimeoutMinutes
-	if timeoutMin <= 0 {
+	if timeoutMin == 0 {
 		timeoutMin = settings.DefaultTimeoutMinutes
 	}
-	if timeoutMin < 1 {
-		timeoutMin = 1
+	if timeoutMin < 0 {
+		timeoutMin = 0
 	}
 	if timeoutMin > 240 {
 		timeoutMin = 240
@@ -400,10 +400,10 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 	}
 
 	workerTimeoutSec := req.WorkerTimeoutSeconds
-	if workerTimeoutSec <= 0 {
-		workerTimeoutSec = defaultWorkerTimeoutSeconds
+	if workerTimeoutSec < 0 {
+		workerTimeoutSec = 0
 	}
-	if workerTimeoutSec < 10 {
+	if workerTimeoutSec > 0 && workerTimeoutSec < 10 {
 		workerTimeoutSec = 10
 	}
 	if workerTimeoutSec > 3600 {
@@ -1322,8 +1322,10 @@ type TaskRunner struct {
 
 	activeWorkers       int
 	paused              bool
+	pausedAt            time.Time
 	wrappingUp          bool
 	resumeCh            chan struct{}
+	pauseStateCh        chan struct{}
 	deadlineCancel      context.CancelFunc
 	plannerCancel       context.CancelFunc
 	workerCancel        context.CancelFunc
@@ -1360,10 +1362,10 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 
 	settings := r.manager.GetSettings()
 	timeoutDur := r.timeoutOverride
-	if timeoutDur <= 0 {
+	if timeoutDur <= 0 && r.task.TimeoutMinutes > 0 {
 		timeoutDur = time.Duration(r.task.TimeoutMinutes) * time.Minute
 	}
-	if timeoutDur <= 0 {
+	if timeoutDur <= 0 && r.task.TimeoutMinutes == 0 && settings.DefaultTimeoutMinutes > 0 {
 		timeoutDur = time.Duration(settings.DefaultTimeoutMinutes) * time.Minute
 	}
 	graceDur := r.wrapupGraceOverride
@@ -1375,19 +1377,25 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	}
 
 	now := time.Now().UTC()
-	deadline := now.Add(timeoutDur)
 	r.task.Status = TaskStatusRunning
 	r.task.Error = ""
 	r.task.TerminalReason = ""
 	r.task.WrapupSummary = ""
 	r.task.StartedAt = &now
-	r.task.DeadlineAt = &deadline
+	if timeoutDur > 0 {
+		deadline := now.Add(timeoutDur)
+		r.task.DeadlineAt = &deadline
+	} else {
+		r.task.DeadlineAt = nil
+	}
 	r.task.FinishedAt = nil
 	r.paused = false
+	r.pausedAt = time.Time{}
 	r.wrappingUp = false
 	r.wrapupOnce = sync.Once{}
 	r.wrapupGraceDur = graceDur
 	r.resumeCh = nil
+	r.pauseStateCh = make(chan struct{}, 4)
 	r.llmClient = llmClient
 
 	r.guard = guardrails.New(guardrails.Policy{
@@ -1472,7 +1480,11 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 		Data:      map[string]any{"status": TaskStatusRunning},
 		Timestamp: now,
 	})
-	r.emitBroadcast("info", "lifecycle", "自主探索任务已启动", fmt.Sprintf("目标：%s，并发 Worker：%d，超时上限：%d 分钟", targetURL, workerCount, timeoutMin), "engine")
+	timeoutLabel := "不限时"
+	if timeoutMin > 0 {
+		timeoutLabel = fmt.Sprintf("%d 分钟", timeoutMin)
+	}
+	r.emitBroadcast("info", "lifecycle", "自主探索任务已启动", fmt.Sprintf("目标：%s，并发 Worker：%d，超时上限：%s", targetURL, workerCount, timeoutLabel), "engine")
 
 	// Round-0 Goal & Constraint Decomposer: runs before Round 1 Planner wakes when user provided
 	// a custom PrimaryObjective or non-empty Note.
@@ -1481,11 +1493,15 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	r.mu.RLock()
 	goalsCount = len(r.task.Goals)
 	r.mu.RUnlock()
-	r.emitBroadcast("info", "lifecycle", fmt.Sprintf("测试目标已就绪（共 %d 项）", goalsCount), "Planner 已开始基于双图谱制定探索计划", "planner")
+	r.emitBroadcast("info", "goal", fmt.Sprintf("测试目标已就绪（共 %d 项）", goalsCount), "Planner 已开始基于双图谱制定探索计划", "planner")
 
-	r.wg.Add(3 + workerCount)
+	if timeoutDur > 0 {
+		r.wg.Add(3 + workerCount)
+		go r.deadlineWatcher(deadlineCtx, timeoutDur)
+	} else {
+		r.wg.Add(2 + workerCount)
+	}
 	r.workersWG.Add(workerCount)
-	go r.deadlineWatcher(deadlineCtx, timeoutDur)
 	go r.plannerScheduler(plannerCtx)
 	go r.plannerLoop(plannerCtx)
 	for i := 1; i <= workerCount; i++ {
@@ -1501,20 +1517,64 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	return nil
 }
 
-func (r *TaskRunner) deadlineWatcher(ctx context.Context, timeoutDur time.Duration) {
+func (r *TaskRunner) deadlineWatcher(ctx context.Context, _ time.Duration) {
 	defer r.wg.Done()
-	timer := time.NewTimer(timeoutDur)
-	defer timer.Stop()
+	for {
+		r.mu.RLock()
+		paused := r.paused
+		resumeCh := r.resumeCh
+		pauseStateCh := r.pauseStateCh
+		var deadline time.Time
+		if r.task.DeadlineAt != nil {
+			deadline = *r.task.DeadlineAt
+		}
+		r.mu.RUnlock()
 
-	select {
-	case <-ctx.Done():
-		return
-	case <-timer.C:
-		r.triggerGracefulWrapup(
-			TerminalReasonTimeoutWrapup,
-			"任务到达超时上限，进入优雅收尾阶段",
-			fmt.Sprintf("已停止派发新意图，等待在途 Worker 完成当前步骤（最长宽限 %d 秒）", int(r.wrapupGraceDur.Seconds())),
-		)
+		if paused && resumeCh != nil {
+			// Freeze total task timeout while paused; resume() shifts DeadlineAt forward by paused duration.
+			select {
+			case <-ctx.Done():
+				return
+			case <-resumeCh:
+				continue
+			}
+		}
+		if deadline.IsZero() {
+			return
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			r.triggerGracefulWrapup(
+				TerminalReasonTimeoutWrapup,
+				"任务到达超时上限，进入优雅收尾阶段",
+				fmt.Sprintf("已停止派发新意图，等待在途 Worker 完成当前步骤（最长宽限 %d 秒）", int(r.wrapupGraceDur.Seconds())),
+			)
+			return
+		}
+
+		timer := time.NewTimer(remaining)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-pauseStateCh:
+			timer.Stop()
+			continue
+		case <-timer.C:
+			// Re-check pause state under lock before triggering wrap-up to avoid race with concurrent pause().
+			r.mu.RLock()
+			stillPaused := r.paused
+			r.mu.RUnlock()
+			if stillPaused {
+				continue
+			}
+			r.triggerGracefulWrapup(
+				TerminalReasonTimeoutWrapup,
+				"任务到达超时上限，进入优雅收尾阶段",
+				fmt.Sprintf("已停止派发新意图，等待在途 Worker 完成当前步骤（最长宽限 %d 秒）", int(r.wrapupGraceDur.Seconds())),
+			)
+			return
+		}
 	}
 }
 
@@ -1767,6 +1827,10 @@ func (r *TaskRunner) isToolReadOnly(tc agent.ToolCall) bool {
 }
 
 func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.ChatRequest) (agent.ChatResponse, error) {
+	// Block autonomous Planner/Worker/Goals LLM calls immediately while the task is paused.
+	if role != agent.RoleMainAgent && !r.waitIfPaused(ctx) {
+		return agent.ChatResponse{}, context.Canceled
+	}
 	r.mu.RLock()
 	override := r.llmClient
 	taskChain := slices.Clone(r.task.LLMChain)
@@ -1844,11 +1908,20 @@ func (r *TaskRunner) pause() error {
 		return ErrTaskNotRunning
 	}
 	r.paused = true
+	r.pausedAt = time.Now().UTC()
 	r.resumeCh = make(chan struct{})
 	r.task.Status = TaskStatusPaused
+	pauseStateCh := r.pauseStateCh
 	taskID := r.task.ID
 	r.mu.Unlock()
+	if pauseStateCh != nil {
+		select {
+		case pauseStateCh <- struct{}{}:
+		default:
+		}
+	}
 
+	r.emitBroadcast("warn", "lifecycle", "任务已暂停", "已挂起全部 Planner 与 Worker 调度及工具执行，点击恢复后继续", "engine")
 	r.manager.publish(ActivityEvent{
 		ID:        newID("evt"),
 		TaskID:    taskID,
@@ -1867,14 +1940,30 @@ func (r *TaskRunner) resume() error {
 		r.mu.Unlock()
 		return ErrTaskNotPaused
 	}
+	now := time.Now().UTC()
+	if !r.pausedAt.IsZero() && r.task.DeadlineAt != nil {
+		pausedDur := now.Sub(r.pausedAt)
+		if pausedDur > 0 {
+			shifted := r.task.DeadlineAt.Add(pausedDur)
+			r.task.DeadlineAt = &shifted
+		}
+	}
 	r.paused = false
+	r.pausedAt = time.Time{}
 	if r.resumeCh != nil {
 		close(r.resumeCh)
 		r.resumeCh = nil
 	}
 	r.task.Status = TaskStatusRunning
+	pauseStateCh := r.pauseStateCh
 	taskID := r.task.ID
 	r.mu.Unlock()
+	if pauseStateCh != nil {
+		select {
+		case pauseStateCh <- struct{}{}:
+		default:
+		}
+	}
 
 	r.manager.publish(ActivityEvent{
 		ID:        newID("evt"),
@@ -2355,6 +2444,7 @@ func (r *TaskRunner) RecordFact(_ context.Context, input agent.FactInput) (strin
 		Data:      map[string]any{"node_id": factID, "node_type": NodeTypeFact, "traffic_id": input.TrafficID},
 		Timestamp: now,
 	})
+	r.emitBroadcast("info", "fact", fmt.Sprintf("关键事实：%s", input.Summary), input.Detail, "worker")
 	r.emitTrigger(TriggerEvent{
 		Kind:     TriggerAsset,
 		IntentID: input.IntentID,
@@ -2573,7 +2663,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 
 		// Sync request count from guard.
 		r.syncRequestsUsed()
-		if r.guard != nil && r.guard.Used() >= r.task.MaxRequests {
+		if r.task.MaxRequests > 0 && r.guard != nil && r.guard.Used() >= r.task.MaxRequests {
 			go r.triggerGracefulWrapup(
 				TerminalReasonBudgetExhausted,
 				"请求预算已耗尽，进入优雅收尾阶段",
@@ -2605,6 +2695,9 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 
 		// Allow multi-turn tool calls within a Planner round when inspection tools are invoked.
 		for subTurn := 1; subTurn <= 6; subTurn++ {
+			if !r.waitIfPaused(ctx) || r.isWrappingUp() {
+				return
+			}
 			resp, err := r.chatForRole(ctx, agent.RolePlanner, agent.ChatRequest{
 				SystemPrompt: sysPrompt,
 				Messages:     messages,
@@ -2655,6 +2748,10 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 
 			outcomes := agent.ExecuteToolCallsBatch(ctx, resp.ToolCalls, r.isToolReadOnly, func(callCtx context.Context, tc agent.ToolCall) plannerToolOutcome {
 				var out plannerToolOutcome
+				if !r.waitIfPaused(callCtx) {
+					out.toolOut = `{"ok":false,"error":"task paused or cancelled"}`
+					return out
+				}
 				switch tc.Name {
 				case "update_todos", "update_todo_list":
 					r.manager.tools.IncrementCallCount("update_todos")
@@ -2962,7 +3059,7 @@ func (r *TaskRunner) applyDispatchIntent(ctx context.Context, rawArgs string) (b
 		Data:      map[string]any{"intent_id": intentID, "goal_id": intent.GoalID, "parent_node_id": parentID, "asset_ids": cleanedAssets, "priority": intent.Priority},
 		Timestamp: now,
 	})
-	r.emitBroadcast("info", "planner", fmt.Sprintf("派发意图：%s", intent.Title), intent.Instruction, "planner")
+	r.emitBroadcast("info", "intent", fmt.Sprintf("派发意图：%s", intent.Title), intent.Instruction, "planner")
 	return true, mustJSONString(map[string]any{
 		"ok":        true,
 		"intent_id": intentID,
@@ -3391,10 +3488,9 @@ func (r *TaskRunner) computeIntentBudget() time.Duration {
 		r.mu.RLock()
 		sec := r.task.WorkerTimeoutSeconds
 		r.mu.RUnlock()
-		if sec <= 0 {
-			sec = defaultWorkerTimeoutSeconds
+		if sec > 0 {
+			workerTimeout = time.Duration(sec) * time.Second
 		}
-		workerTimeout = time.Duration(sec) * time.Second
 	}
 
 	effectiveBudget := workerTimeout
@@ -3403,12 +3499,10 @@ func (r *TaskRunner) computeIntentBudget() time.Duration {
 	r.mu.RUnlock()
 	if deadlineAt != nil {
 		remaining := time.Until(*deadlineAt)
-		if remaining < effectiveBudget {
-			if remaining <= 0 {
-				effectiveBudget = time.Millisecond
-			} else {
-				effectiveBudget = remaining
-			}
+		if remaining <= 0 {
+			effectiveBudget = time.Millisecond
+		} else if effectiveBudget <= 0 || remaining < effectiveBudget {
+			effectiveBudget = remaining
 		}
 	}
 	return effectiveBudget
@@ -3419,8 +3513,16 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 
 	// killCtx is cancelled only by pool shutdown or Planner kill_work.
 	killCtx, killCancel := context.WithCancel(poolCtx)
-	// intentCtx enforces the per-intent effective wall-clock budget (min(workerTimeout, taskDeadline - now)).
-	intentCtx, intentCancel := context.WithTimeout(killCtx, effectiveBudget)
+	// intentCtx enforces the per-intent effective wall-clock budget only when configured (> 0).
+	var (
+		intentCtx    context.Context
+		intentCancel context.CancelFunc
+	)
+	if effectiveBudget > 0 {
+		intentCtx, intentCancel = context.WithTimeout(killCtx, effectiveBudget)
+	} else {
+		intentCtx, intentCancel = context.WithCancel(killCtx)
+	}
 	handle := &activeWorkHandle{
 		intentID:  intent.ID,
 		workerID:  workerID,
@@ -3559,8 +3661,8 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 		})
 
 		toolResults := agent.ExecuteToolCallsBatch(intentCtx, resp.ToolCalls, r.isToolReadOnly, func(callCtx context.Context, tc agent.ToolCall) string {
-			if callCtx.Err() != nil {
-				return `{"status":"aborted","error":"工具执行已中止或被拒绝"}`
+			if !r.waitIfPaused(callCtx) || callCtx.Err() != nil {
+				return `{"status":"aborted","error":"工具执行已暂停、中止或被拒绝"}`
 			}
 			handle.setLastToolCall(fmt.Sprintf("%s(%s)", tc.Name, truncateSnippet(tc.Arguments, 120)))
 
@@ -3575,7 +3677,10 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 				Timestamp: time.Now().UTC(),
 			})
 
+			callStarted := time.Now()
 			toolResult, toolErr := r.toolbox.Execute(withWorkerID(callCtx, workerID), intent.ID, tc.Name, tc.Arguments)
+			durationMs := time.Since(callStarted).Milliseconds()
+			okFlag := toolErr == nil
 			if toolErr != nil {
 				toolResult = fmt.Sprintf(`{"error":%q}`, toolErr.Error())
 			}
@@ -3590,13 +3695,19 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 			})
 
 			r.manager.publish(ActivityEvent{
-				ID:        newID("evt"),
-				TaskID:    r.task.ID,
-				Type:      EventWorkerToolResult,
-				Actor:     workerID,
-				IntentID:  intent.ID,
-				Message:   fmt.Sprintf("工具 %s 执行完成", tc.Name),
-				Data:      map[string]any{"tool": tc.Name, "result_preview": truncateSnippet(toolResult, 400)},
+				ID:       newID("evt"),
+				TaskID:   r.task.ID,
+				Type:     EventWorkerToolResult,
+				Actor:    workerID,
+				IntentID: intent.ID,
+				Message:  fmt.Sprintf("执行工具 %s", tc.Name),
+				Data: map[string]any{
+					"tool":           tc.Name,
+					"arguments":      truncateSnippet(tc.Arguments, 1200),
+					"result_preview": truncateSnippet(toolResult, 1200),
+					"duration_ms":    durationMs,
+					"ok":             okFlag,
+				},
 				Timestamp: time.Now().UTC(),
 			})
 
@@ -4227,7 +4338,11 @@ func (r *TaskRunner) buildDualGraphDigest(triggers []TriggerEvent) string {
 		used = r.guard.Used()
 	}
 	queued := r.frontier.QueuedCount(context.Background(), r.task.ID)
-	fmt.Fprintf(&b, "请求预算: %d / %d，活跃 Worker: %d，队列中 Intent: %d\n\n", used, r.task.MaxRequests, r.activeWorkers, queued)
+	budgetLabel := "不限"
+	if r.task.MaxRequests > 0 {
+		budgetLabel = fmt.Sprintf("%d", r.task.MaxRequests)
+	}
+	fmt.Fprintf(&b, "已发请求: %d / %s，活跃 Worker: %d，队列中 Intent: %d\n\n", used, budgetLabel, r.activeWorkers, queued)
 
 	if len(triggers) > 0 {
 		b.WriteString("## 本轮唤醒触发事件 (Wake-up Triggers)\n")

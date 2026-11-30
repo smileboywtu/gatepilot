@@ -709,8 +709,12 @@ func formatTimeoutDuration(d time.Duration) string {
 	return fmt.Sprintf("%dms", d.Milliseconds())
 }
 
-// interceptToolCall is the ToolBox PreExecuteHook enforcing Manual Approval and Agent Custody.
+// interceptToolCall is the ToolBox PreExecuteHook enforcing Pause gate, Manual Approval, and Agent Custody.
 func (r *TaskRunner) interceptToolCall(ctx context.Context, intentID, toolName, rawArgs string) error {
+	if !r.waitIfPaused(ctx) {
+		return errors.New("task paused or cancelled")
+	}
+
 	r.mu.RLock()
 	mode := r.task.InterceptMode
 	constraints := slices.Clone(r.task.Constraints)

@@ -334,7 +334,6 @@ func (c *GraphCompactor) runCompaction(ctx context.Context, runner *TaskRunner, 
 
 	if committedDigests > 0 {
 		detail := fmt.Sprintf("模式=%s，第 %d 轮：新增 %d 个摘要节点，覆盖 %d 个已收敛冷节点", mode, snapshotRound, committedDigests, foldedNodesTotal)
-		runner.emitBroadcast("info", "planner", "探索图冷节点折叠完成", detail, "compactor")
 		if runner.manager != nil {
 			runner.manager.publish(ActivityEvent{
 				ID:        newID("evt"),

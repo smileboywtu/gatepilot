@@ -174,7 +174,11 @@ func formatSideQASnapshot(snap sideQASnapshot) string {
 		fmt.Fprintf(&b, "（结束原因：%s）", t.TerminalReason)
 	}
 	b.WriteString("\n")
-	fmt.Fprintf(&b, "- 请求预算：已使用 %d / %d 次，防御评分 %d/100\n", t.RequestsUsed, t.MaxRequests, t.Score)
+	if t.MaxRequests > 0 {
+		fmt.Fprintf(&b, "- 请求消耗：已发送 %d / %d 次，防御评分 %d/100\n", t.RequestsUsed, t.MaxRequests, t.Score)
+	} else {
+		fmt.Fprintf(&b, "- 请求消耗：已发送 %d 次（不限上限），防御评分 %d/100\n", t.RequestsUsed, t.Score)
+	}
 	if t.WrapupSummary != "" {
 		fmt.Fprintf(&b, "- 收口摘要：%s\n", t.WrapupSummary)
 	}

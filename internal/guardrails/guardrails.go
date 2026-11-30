@@ -66,9 +66,10 @@ type Guard struct {
 }
 
 // New creates a new Guard instance for the given Policy.
+// MaxRequests <= 0 means unlimited request budget (only constrained by QPS/scope/stop-loss).
 func New(policy Policy) *Guard {
-	if policy.MaxRequests <= 0 {
-		policy.MaxRequests = 100
+	if policy.MaxRequests < 0 {
+		policy.MaxRequests = 0
 	}
 	if policy.MaxQPS <= 0 {
 		policy.MaxQPS = 10
@@ -113,7 +114,7 @@ func (g *Guard) CheckAndConsume(ctx context.Context, req *http.Request) error {
 		g.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrStopLossTriggered, reason)
 	}
-	if g.used >= g.policy.MaxRequests {
+	if g.policy.MaxRequests > 0 && g.used >= g.policy.MaxRequests {
 		g.mu.Unlock()
 		return fmt.Errorf("%w (%d/%d)", ErrBudgetExceeded, g.used, g.policy.MaxRequests)
 	}

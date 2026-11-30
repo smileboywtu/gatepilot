@@ -206,17 +206,12 @@ func TestMinorCompactionAndDigestOverview(t *testing.T) {
 		}
 	}
 
-	// Verify BroadcastItem emitted.
+	// Compaction is internal graph maintenance and should not spam user-facing broadcasts.
 	broadcasts := runner.snapshotBroadcasts()
-	foundBroadcast := false
 	for _, b := range broadcasts {
 		if strings.Contains(b.Title, "探索图冷节点折叠完成") {
-			foundBroadcast = true
-			break
+			t.Fatalf("expected internal compaction not to spam broadcasts, got %+v", broadcasts)
 		}
-	}
-	if !foundBroadcast {
-		t.Fatalf("expected broadcast '探索图冷节点折叠完成', got %+v", broadcasts)
 	}
 
 	// Verify buildDualGraphDigest renders active digests & hot finding, while omitting covered raw cold facts.
