@@ -92,6 +92,8 @@ const defaultInterceptMode = ref<InterceptMode>('off')
 const interceptMode = ref<InterceptMode>('off')
 const workerConcurrency = ref<number>(5)
 const timeoutMinutes = ref<number>(0)
+const plannerIntervalMinutes = ref<number>(10)
+const PLANNER_INTERVAL_QUICK = [10, 15, 20, 30]
 
 // Guardrails & Traffic Dyeing (inside Advanced Bar)
 const allowedHostsText = ref('')
@@ -198,6 +200,7 @@ function resetFormToDefaults(defaultActiveId: string) {
   interceptMode.value = defaultInterceptMode.value
   workerConcurrency.value = globalSettings.value.default_worker_concurrency || 5
   timeoutMinutes.value = Math.max(0, Number(globalSettings.value.default_timeout_minutes) || 0)
+  plannerIntervalMinutes.value = 10
   taskLlmChain.value = defaultActiveId ? [defaultActiveId] : []
   addChainProfileId.value = ''
   plannerProfileId.value = ''
@@ -263,6 +266,9 @@ function applyInitialDraft(draft: CreateTaskDraft, validProfileIds: Set<string>,
   }
   if (typeof draft.timeout_minutes === 'number') {
     timeoutMinutes.value = Math.min(240, Math.max(0, draft.timeout_minutes))
+  }
+  if (typeof draft.planner_interval_seconds === 'number' && draft.planner_interval_seconds > 0) {
+    plannerIntervalMinutes.value = Math.min(120, Math.max(10, Math.round(draft.planner_interval_seconds / 60)))
   }
   if (draft.max_qps) {
     maxQps.value = Math.max(1, draft.max_qps)
@@ -424,6 +430,7 @@ async function handleSubmit() {
       dye_value: dyeValue.value.trim() || 'gatepilot-oss-eval',
       worker_concurrency: Math.min(8, Math.max(1, Number(workerConcurrency.value) || 5)),
       timeout_minutes: Math.min(240, Math.max(0, Number(timeoutMinutes.value) || 0)),
+      planner_interval_seconds: Math.max(600, Math.round((Number(plannerIntervalMinutes.value) || 10) * 60)),
       llm_chain: taskLlmChain.value.length ? taskLlmChain.value : undefined,
       planner_profile_id: plannerProfileId.value || undefined,
       worker_profile_id: workerProfileId.value || undefined,
@@ -877,6 +884,40 @@ async function handleSubmit() {
                   @update:model-value="(v) => (timeoutMinutes = Math.min(240, Math.max(0, Number(v) || 0)))"
                 />
               </div>
+            </div>
+          </div>
+
+          <!-- 1b. Planner 定时巡检周期（最低 10 分钟） -->
+          <div class="space-y-2 rounded-lg border border-neutral-200 bg-white p-3">
+            <div class="flex items-center justify-between text-xs">
+              <span class="flex items-center gap-1.5 font-medium text-neutral-700">
+                <Clock class="h-3.5 w-3.5 text-neutral-700" />
+                <span>Planner 定时巡检周期（最低 10 分钟）</span>
+              </span>
+              <span class="font-mono-code font-medium text-neutral-950">{{ plannerIntervalMinutes }}m</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                v-for="m in PLANNER_INTERVAL_QUICK"
+                :key="m"
+                type="button"
+                class="rounded-md border px-2 py-1 font-mono-code text-xs transition-colors cursor-pointer"
+                :class="
+                  plannerIntervalMinutes === m
+                    ? 'border-neutral-950 bg-neutral-950 text-white'
+                    : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-neutral-400 hover:text-neutral-950'
+                "
+                @click="plannerIntervalMinutes = m"
+              >
+                {{ m }}m
+              </button>
+              <Input
+                :model-value="String(plannerIntervalMinutes)"
+                type="number"
+                class="w-20 font-mono-code"
+                @update:model-value="(v) => (plannerIntervalMinutes = Math.min(120, Math.max(10, Number(v) || 10)))"
+              />
+              <span class="text-xs text-neutral-500">仅用于长时兜底巡检；Worker 结束或发现危急缺陷时仍会自动唤醒</span>
             </div>
           </div>
 

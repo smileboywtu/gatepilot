@@ -35,8 +35,9 @@ const (
 	safetyMaxWorkerTurns         = 100
 	safetyMaxPlannerRounds       = 100
 	defaultGlobalProjectID       = "global"
-	defaultPlannerDebounce       = 3 * time.Second
-	defaultPlannerInterval       = 90 * time.Second
+	defaultPlannerDebounce       = 15 * time.Second
+	defaultPlannerInterval       = 10 * time.Minute
+	minPlannerIntervalSeconds    = 600 // minimum 10 minutes for periodic_check
 )
 
 var (
@@ -564,14 +565,27 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		Dye:                dye,
 	}
 
+	plannerIntervalSec := req.PlannerIntervalSeconds
+	if plannerIntervalSec > 0 && plannerIntervalSec < minPlannerIntervalSeconds {
+		plannerIntervalSec = minPlannerIntervalSeconds
+	}
+	if plannerIntervalSec <= 0 {
+		plannerIntervalSec = minPlannerIntervalSeconds
+	}
+
 	debounceDur := req.PlannerDebounceOverride
 	if debounceDur <= 0 {
 		debounceDur = m.plannerDebounce
 	}
 	intervalDur := req.PlannerIntervalOverride
 	if intervalDur <= 0 {
-		intervalDur = m.plannerInterval
+		if req.PlannerIntervalSeconds > 0 {
+			intervalDur = time.Duration(plannerIntervalSec) * time.Second
+		} else {
+			intervalDur = m.plannerInterval
+		}
 	}
+	task.PlannerIntervalSeconds = plannerIntervalSec
 
 	runner := &TaskRunner{
 		manager:              m,
@@ -2228,6 +2242,15 @@ func (r *TaskRunner) plannerScheduler(ctx context.Context) {
 				// Startup, resume, and interactive operator commands wake Planner immediately.
 				flush()
 				continue
+			case TriggerIntentDone:
+				r.mu.RLock()
+				active := r.activeWorkers
+				r.mu.RUnlock()
+				if active == 0 {
+					// All workers are idle; no concurrent sibling to coalesce with, wake Planner immediately.
+					flush()
+					continue
+				}
 			}
 			if debounceTmr == nil {
 				debounceTmr = time.NewTimer(debounceDur)
@@ -2921,12 +2944,16 @@ func (r *TaskRunner) RecordFinding(ctx context.Context, input agent.FindingInput
 		bcLevel = "critical"
 	}
 	r.emitBroadcast(bcLevel, "finding", fmt.Sprintf("确认 [%s] 缺陷：%s", strings.ToUpper(sev), input.Title), input.Summary, "worker")
-	r.emitTrigger(TriggerEvent{
-		Kind:     TriggerFinding,
-		IntentID: input.IntentID,
-		Detail:   fmt.Sprintf("[%s] %s", strings.ToUpper(sev), input.Title),
-		At:       now,
-	})
+	// Only critical findings wake Planner early; high/medium/low findings persist silently
+	// into the dual-graph and are reviewed by Planner on IntentDone or periodic_check.
+	if sev == graph.SeverityCritical {
+		r.emitTrigger(TriggerEvent{
+			Kind:     TriggerFinding,
+			IntentID: input.IntentID,
+			Detail:   fmt.Sprintf("[%s] %s", strings.ToUpper(sev), input.Title),
+			At:       now,
+		})
+	}
 	return findingID, nil
 }
 

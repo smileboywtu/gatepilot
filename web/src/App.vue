@@ -137,6 +137,7 @@ function openCloneTask(task: Task) {
     timeout_minutes: task.timeout_minutes,
     worker_timeout_seconds: task.worker_timeout_seconds,
     wrapup_grace_seconds: task.wrapup_grace_seconds,
+    planner_interval_seconds: task.planner_interval_seconds,
     llm_chain: task.llm_chain?.length ? [...task.llm_chain] : undefined,
     planner_profile_id: task.planner_profile_id,
     worker_profile_id: task.worker_profile_id,

@@ -329,9 +329,10 @@ type Task struct {
 	MaxQPS            float64              `json:"max_qps"`
 	WorkerCount          int                  `json:"worker_count"`
 	WorkerConcurrency    int                  `json:"worker_concurrency"`
-	TimeoutMinutes       int                  `json:"timeout_minutes"`
-	WorkerTimeoutSeconds int                  `json:"worker_timeout_seconds"`
-	WrapupGraceSeconds   int                  `json:"wrapup_grace_seconds,omitempty"`
+	TimeoutMinutes         int                  `json:"timeout_minutes"`
+	WorkerTimeoutSeconds   int                  `json:"worker_timeout_seconds"`
+	WrapupGraceSeconds     int                  `json:"wrapup_grace_seconds,omitempty"`
+	PlannerIntervalSeconds int                  `json:"planner_interval_seconds,omitempty"`
 	LLMChain           []string             `json:"llm_chain,omitempty"`
 	PlannerProfileID   string               `json:"planner_profile_id,omitempty"`
 	WorkerProfileID    string               `json:"worker_profile_id,omitempty"`
@@ -372,9 +373,10 @@ type CreateTaskRequest struct {
 	MaxQPS            float64              `json:"max_qps,omitempty"`
 	WorkerCount          int                  `json:"worker_count,omitempty"`
 	WorkerConcurrency    int                  `json:"worker_concurrency,omitempty"`
-	TimeoutMinutes       int                  `json:"timeout_minutes,omitempty"`
-	WorkerTimeoutSeconds int                  `json:"worker_timeout_seconds,omitempty"`
-	WrapupGraceSeconds   int                  `json:"wrapup_grace_seconds,omitempty"`
+	TimeoutMinutes         int                  `json:"timeout_minutes,omitempty"`
+	WorkerTimeoutSeconds   int                  `json:"worker_timeout_seconds,omitempty"`
+	WrapupGraceSeconds     int                  `json:"wrapup_grace_seconds,omitempty"`
+	PlannerIntervalSeconds int                  `json:"planner_interval_seconds,omitempty"`
 	LLMChain           []string             `json:"llm_chain,omitempty"`
 	PlannerProfileID   string               `json:"planner_profile_id,omitempty"`
 	WorkerProfileID    string               `json:"worker_profile_id,omitempty"`

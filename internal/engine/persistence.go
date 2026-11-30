@@ -383,7 +383,12 @@ func (m *Manager) loadPersistedState() {
 			goalProven:           make(map[string]bool),
 			activeWorks:          make(map[string]*activeWorkHandle),
 			plannerDebounce:      m.plannerDebounce,
-			plannerInterval:      m.plannerInterval,
+			plannerInterval: func() time.Duration {
+				if t.PlannerIntervalSeconds >= minPlannerIntervalSeconds {
+					return time.Duration(t.PlannerIntervalSeconds) * time.Second
+				}
+				return m.plannerInterval
+			}(),
 			triggerIn:            make(chan TriggerEvent, 256),
 			plannerTriggers:      make(chan []TriggerEvent, 16),
 			frontierWake:         make(chan struct{}, 32),

@@ -72,6 +72,7 @@ export interface Task {
   timeout_minutes?: number
   worker_timeout_seconds?: number
   wrapup_grace_seconds?: number
+  planner_interval_seconds?: number
   llm_chain?: string[]
   planner_profile_id?: string
   worker_profile_id?: string
@@ -111,6 +112,7 @@ export interface CreateTaskInput {
   timeout_minutes?: number
   worker_timeout_seconds?: number
   wrapup_grace_seconds?: number
+  planner_interval_seconds?: number
   llm_chain?: string[]
   planner_profile_id?: string
   worker_profile_id?: string
@@ -136,6 +138,7 @@ export interface CreateTaskDraft {
   timeout_minutes?: number
   worker_timeout_seconds?: number
   wrapup_grace_seconds?: number
+  planner_interval_seconds?: number
   llm_chain?: string[]
   planner_profile_id?: string
   worker_profile_id?: string
