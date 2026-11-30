@@ -24,6 +24,8 @@ import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
 import Dialog from '@/components/ui/Dialog.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
 import {
   createMCPServer,
   deleteMCPServer,
@@ -282,17 +284,16 @@ onMounted(() => {
 
 <template>
   <div class="space-y-6">
-    <!-- 顶部标题栏 -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-semibold text-slate-100">MCP 服务接入</h1>
-        <p class="mt-0.5 text-xs text-slate-400">
-          接入外部 Model Context Protocol 工具服务（支持 Streamable HTTP 与 Legacy SSE），同步后自动供红队 Worker 编排调用
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
+    <!-- 统一页头 -->
+    <PageHeader
+      title="MCP 服务接入"
+      subtitle="接入外部 Model Context Protocol 工具服务（支持 Streamable HTTP 与 Legacy SSE），同步后自动供红队 Worker 编排调用"
+    >
+      <template #badge>
         <Badge variant="emerald">已启用 {{ enabledServerCount }} / {{ servers.length }}</Badge>
-        <Badge variant="cyan">已同步工具 {{ totalToolCount }} 个</Badge>
+        <Badge variant="default">已同步工具 {{ totalToolCount }} 个</Badge>
+      </template>
+      <template #actions>
         <Button variant="outline" size="sm" :disabled="loading" @click="loadServers">
           <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
           <span>刷新</span>
@@ -301,44 +302,41 @@ onMounted(() => {
           <Plus class="h-4 w-4" />
           <span>添加 MCP 服务</span>
         </Button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 全局反馈提示 -->
     <div
       v-if="errorMsg"
-      class="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
+      class="flex items-start gap-2 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-700"
     >
-      <AlertCircle class="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+      <AlertCircle class="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
       <span>{{ errorMsg }}</span>
     </div>
     <div
       v-if="feedbackMsg"
-      class="flex items-start gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300"
+      class="flex items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs text-emerald-800"
     >
-      <CheckCircle2 class="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+      <CheckCircle2 class="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
       <span>{{ feedbackMsg }}</span>
     </div>
 
     <!-- 空状态 -->
-    <Card
+    <EmptyState
       v-if="!loading && servers.length === 0"
-      class="flex flex-col items-center justify-center space-y-3 py-14 text-center"
+      title="尚未接入任何 MCP 服务"
+      description="通过 Streamable HTTP 或 Legacy SSE 协议连接外部情报查询、指纹识别、浏览器自动化等 MCP 工具服务。"
     >
-      <div class="flex h-12 w-12 items-center justify-center rounded-2xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
-        <Plug class="h-6 w-6" />
-      </div>
-      <div class="space-y-1">
-        <h2 class="text-sm font-semibold text-slate-100">尚未接入任何 MCP 服务</h2>
-        <p class="max-w-md text-xs text-slate-400">
-          通过 Streamable HTTP 或 Legacy SSE 协议连接外部情报查询、指纹识别、浏览器自动化等 MCP 工具服务。
-        </p>
-      </div>
-      <Button variant="primary" size="sm" @click="openCreate">
-        <Plus class="h-4 w-4" />
-        <span>立即添加 MCP 服务</span>
-      </Button>
-    </Card>
+      <template #icon>
+        <Plug class="h-5 w-5" />
+      </template>
+      <template #action>
+        <Button variant="primary" size="sm" @click="openCreate">
+          <Plus class="h-4 w-4" />
+          <span>立即添加 MCP 服务</span>
+        </Button>
+      </template>
+    </EmptyState>
 
     <!-- 服务卡片网格 -->
     <div v-else class="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -346,15 +344,15 @@ onMounted(() => {
         v-for="server in servers"
         :key="server.id"
         class="flex flex-col justify-between space-y-4 transition-colors"
-        :class="!server.enabled ? 'opacity-70' : 'hover:border-cyan-500/35'"
+        :class="!server.enabled ? 'opacity-65' : 'hover:border-neutral-400'"
       >
         <div class="space-y-3">
           <!-- 头部：名称、协议徽章、健康状态与启用开关 -->
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0 space-y-1.5">
               <div class="flex flex-wrap items-center gap-2">
-                <Plug class="h-4 w-4 shrink-0 text-cyan-400" />
-                <span class="truncate text-sm font-semibold text-slate-100">{{ server.name }}</span>
+                <Plug class="h-4 w-4 shrink-0 text-neutral-700" />
+                <span class="truncate text-sm font-semibold text-neutral-950">{{ server.name }}</span>
                 <Badge :variant="server.transport === 'sse' ? 'purple' : 'cyan'" class="text-[10px]">
                   {{ transportLabel(server.transport) }}
                 </Badge>
@@ -375,8 +373,8 @@ onMounted(() => {
                 <Badge v-else variant="slate" class="text-[10px]">未同步</Badge>
               </div>
 
-              <div class="flex items-center gap-1.5 font-mono-code text-xs text-slate-400">
-                <Globe class="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              <div class="flex items-center gap-1.5 font-mono-code text-xs text-neutral-500">
+                <Globe class="h-3.5 w-3.5 shrink-0 text-neutral-400" />
                 <span class="truncate" :title="server.url">{{ server.url }}</span>
               </div>
             </div>
@@ -395,35 +393,35 @@ onMounted(() => {
                 class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer"
                 :class="
                   server.enabled
-                    ? 'border-emerald-500/60 bg-emerald-500/30'
-                    : 'border-[#334155] bg-[#020617]'
+                    ? 'border-neutral-950 bg-neutral-950'
+                    : 'border-neutral-300 bg-neutral-200'
                 "
                 @click="handleToggle(server)"
               >
                 <span
-                  class="inline-block h-3.5 w-3.5 rounded-full transition-transform"
-                  :class="server.enabled ? 'translate-x-4 bg-emerald-300' : 'translate-x-0.5 bg-slate-500'"
+                  class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform"
+                  :class="server.enabled ? 'translate-x-4' : 'translate-x-0.5'"
                 />
               </button>
             </div>
           </div>
 
           <!-- 请求头与同步元信息 -->
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/70 px-3 py-2 text-[11px] text-slate-400">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-[11px] text-neutral-600">
             <div class="flex flex-wrap items-center gap-1.5">
-              <KeyRound class="h-3.5 w-3.5 text-slate-500" />
+              <KeyRound class="h-3.5 w-3.5 text-neutral-400" />
               <template v-if="server.headers && Object.keys(server.headers).length > 0">
                 <span
                   v-for="(val, key) in server.headers"
                   :key="key"
-                  class="rounded border border-[#1E293B] bg-[#0F172A] px-1.5 py-0.5 font-mono-code text-[10px] text-slate-300"
+                  class="rounded border border-neutral-200 bg-white px-1.5 py-0.5 font-mono-code text-[10px] text-neutral-700"
                 >
                   {{ key }}: {{ val }}
                 </span>
               </template>
-              <span v-else class="text-slate-500">无自定义请求头</span>
+              <span v-else class="text-neutral-500">无自定义请求头</span>
             </div>
-            <span class="shrink-0 text-[10px] text-slate-500">
+            <span class="shrink-0 text-[10px] text-neutral-500">
               最近同步：{{ formatSyncTime(server.last_sync_at) }}
             </span>
           </div>
@@ -431,19 +429,19 @@ onMounted(() => {
           <!-- 最近错误信息 -->
           <div
             v-if="server.last_error"
-            class="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 font-mono-code text-[11px] text-red-300"
+            class="rounded-xl border border-red-300 bg-red-50 px-3 py-2 font-mono-code text-[11px] text-red-700"
           >
             最近错误：{{ server.last_error }}
           </div>
 
           <!-- 可折叠已同步工具列表 -->
-          <div class="border-t border-[#1E293B] pt-2.5">
+          <div class="border-t border-neutral-200 pt-2.5">
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-cyan-300 cursor-pointer"
+              class="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-700 hover:text-neutral-950 cursor-pointer"
               @click="toggleToolsPanel(server.id)"
             >
-              <Wrench class="h-3.5 w-3.5 text-cyan-400" />
+              <Wrench class="h-3.5 w-3.5 text-neutral-600" />
               <span>
                 {{
                   expandedToolsServer[server.id]
@@ -458,7 +456,7 @@ onMounted(() => {
             <div v-if="expandedToolsServer[server.id]" class="mt-2.5 space-y-2">
               <div
                 v-if="!server.tools || server.tools.length === 0"
-                class="rounded-lg border border-dashed border-[#1E293B] px-3 py-3 text-center text-xs text-slate-500"
+                class="rounded-xl border border-dashed border-neutral-300 bg-neutral-50 px-3 py-3 text-center text-xs text-neutral-500"
               >
                 暂未同步到远端工具，请点击下方「同步工具」获取工具清单。
               </div>
@@ -466,20 +464,20 @@ onMounted(() => {
               <div
                 v-for="tool in server.tools"
                 :key="tool.qualified_name"
-                class="space-y-1.5 rounded-lg border border-[#1E293B] bg-[#020617]/80 p-2.5"
+                class="space-y-1.5 rounded-xl border border-neutral-200 bg-neutral-50 p-2.5"
               >
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="min-w-0">
-                    <div class="truncate font-mono-code text-xs font-medium text-cyan-300">
+                    <div class="truncate font-mono-code text-xs font-medium text-neutral-950">
                       {{ tool.qualified_name }}
                     </div>
-                    <div class="font-mono-code text-[10px] text-slate-500">
+                    <div class="font-mono-code text-[10px] text-neutral-500">
                       原始工具名：{{ tool.name }}
                     </div>
                   </div>
                   <button
                     type="button"
-                    class="inline-flex items-center gap-1 rounded-md border border-[#1E293B] px-2 py-0.5 text-[10px] text-slate-400 hover:border-cyan-500/40 hover:text-cyan-300 cursor-pointer"
+                    class="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2 py-0.5 text-[10px] text-neutral-700 hover:border-neutral-900 hover:text-neutral-950 cursor-pointer"
                     @click="toggleToolSchema(`${server.id}:${tool.qualified_name}`)"
                   >
                     <Code2 class="h-3 w-3" />
@@ -489,13 +487,13 @@ onMounted(() => {
                   </button>
                 </div>
 
-                <p v-if="tool.description" class="text-[11px] leading-relaxed text-slate-400">
+                <p v-if="tool.description" class="text-[11px] leading-relaxed text-neutral-600">
                   {{ tool.description }}
                 </p>
 
                 <pre
                   v-if="expandedSchemas[`${server.id}:${tool.qualified_name}`]"
-                  class="max-h-48 overflow-auto rounded-md border border-[#1E293B] bg-[#0F172A]/80 p-2 font-mono-code text-[10px] text-slate-300"
+                  class="max-h-48 overflow-auto rounded-lg border border-neutral-200 bg-white p-2 font-mono-code text-[10px] text-neutral-800"
                 >{{ formatSchema(tool.input_schema) }}</pre>
               </div>
             </div>
@@ -503,9 +501,9 @@ onMounted(() => {
         </div>
 
         <!-- 底部操作栏 -->
-        <div class="flex flex-wrap items-center justify-end gap-1.5 border-t border-[#1E293B] pt-3">
+        <div class="flex flex-wrap items-center justify-end gap-1.5 border-t border-neutral-200 pt-3">
           <Button
-            variant="cyan"
+            variant="primary"
             size="sm"
             :disabled="syncingId === server.id"
             @click="handleSync(server)"
@@ -529,7 +527,7 @@ onMounted(() => {
           <Button
             variant="ghost"
             size="sm"
-            class="text-red-400 hover:bg-red-500/10 hover:text-red-300"
+            class="text-red-600 hover:bg-red-50 hover:text-red-700"
             :disabled="deletingId === server.id"
             @click="handleDelete(server)"
           >
@@ -551,27 +549,27 @@ onMounted(() => {
       <div class="space-y-4">
         <div
           v-if="modalError"
-          class="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300"
+          class="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
         >
           {{ modalError }}
         </div>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">
-              服务名称 <span class="text-red-400">*</span>
+            <label class="mb-1.5 block text-xs font-medium text-neutral-700">
+              服务名称 <span class="text-red-600">*</span>
             </label>
             <Input v-model="formName" placeholder="例如：威胁情报 MCP / 指纹识别服务" />
           </div>
           <div>
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">传输协议</label>
+            <label class="mb-1.5 block text-xs font-medium text-neutral-700">传输协议</label>
             <Select v-model="formTransport" :options="transportOptions" />
           </div>
         </div>
 
         <div>
-          <label class="mb-1.5 block text-xs font-medium text-slate-200">
-            服务地址 URL <span class="text-red-400">*</span>
+          <label class="mb-1.5 block text-xs font-medium text-neutral-700">
+            服务地址 URL <span class="text-red-600">*</span>
           </label>
           <Input
             v-model="formUrl"
@@ -583,15 +581,15 @@ onMounted(() => {
         <!-- 自定义请求头动态增删行 -->
         <div class="space-y-2">
           <div class="flex items-center justify-between">
-            <label class="text-xs font-medium text-slate-200">自定义请求头（可选）</label>
+            <label class="text-xs font-medium text-neutral-700">自定义请求头（可选）</label>
             <Button variant="outline" size="sm" @click="addHeaderRow">
               <Plus class="h-3.5 w-3.5" />
               <span>添加请求头</span>
             </Button>
           </div>
 
-          <div v-if="formHeaders.length === 0" class="rounded-lg border border-dashed border-[#1E293B] px-3 py-2.5 text-xs text-slate-500">
-            暂无自定义请求头，如需鉴权可点击右上角添加（如 <code class="font-mono-code text-slate-300">Authorization</code>）。
+          <div v-if="formHeaders.length === 0" class="rounded-lg border border-dashed border-neutral-300 bg-neutral-50 px-3 py-2.5 text-xs text-neutral-500">
+            暂无自定义请求头，如需鉴权可点击右上角添加（如 <code class="font-mono-code text-neutral-800">Authorization</code>）。
           </div>
 
           <div v-else class="space-y-2">
@@ -613,7 +611,7 @@ onMounted(() => {
               <Button
                 variant="ghost"
                 size="icon"
-                class="shrink-0 text-slate-400 hover:bg-red-500/10 hover:text-red-300"
+                class="shrink-0 text-neutral-500 hover:bg-red-50 hover:text-red-700"
                 title="移除此请求头"
                 @click="removeHeaderRow(idx)"
               >
@@ -621,16 +619,16 @@ onMounted(() => {
               </Button>
             </div>
           </div>
-          <p class="text-[11px] text-slate-500">
+          <p class="text-[11px] text-neutral-500">
             敏感请求头（如 Authorization、X-API-Key）在列表中自动脱敏显示；编辑时若未修改脱敏值，将保留原有密钥。
           </p>
         </div>
 
         <!-- 启用开关 -->
-        <div class="flex items-center justify-between rounded-xl border border-[#1E293B] bg-[#020617]/70 px-3.5 py-2.5">
+        <div class="flex items-center justify-between rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2.5">
           <div>
-            <div class="text-xs font-medium text-slate-200">启用该 MCP 服务</div>
-            <div class="text-[11px] text-slate-400">启用后，已同步的远端工具将自动注册到 Worker 工具集合中</div>
+            <div class="text-xs font-medium text-neutral-950">启用该 MCP 服务</div>
+            <div class="text-[11px] text-neutral-500">启用后，已同步的远端工具将自动注册到 Worker 工具集合中</div>
           </div>
           <button
             type="button"
@@ -639,14 +637,14 @@ onMounted(() => {
             class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer"
             :class="
               formEnabled
-                ? 'border-emerald-500/60 bg-emerald-500/30'
-                : 'border-[#334155] bg-[#020617]'
+                ? 'border-neutral-950 bg-neutral-950'
+                : 'border-neutral-300 bg-neutral-200'
             "
             @click="formEnabled = !formEnabled"
           >
             <span
-              class="inline-block h-3.5 w-3.5 rounded-full transition-transform"
-              :class="formEnabled ? 'translate-x-4 bg-emerald-300' : 'translate-x-0.5 bg-slate-500'"
+              class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform"
+              :class="formEnabled ? 'translate-x-4' : 'translate-x-0.5'"
             />
           </button>
         </div>

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
+import { useTheme } from '@/lib/themes'
+
+const { currentTheme } = useTheme()
 
 const props = defineProps<{
   critical: number
@@ -18,20 +21,22 @@ function renderChart() {
     instance = echarts.init(chartRef.value)
   }
 
+  const c = currentTheme.value.chart
   const total = props.critical + props.high + props.medium + props.low
 
   instance.setOption({
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'item',
-      backgroundColor: '#0F172A',
-      borderColor: '#1E293B',
-      textStyle: { color: '#F1F5F9', fontSize: 12 },
+      backgroundColor: c.tooltipBg,
+      borderColor: c.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: c.tooltipText, fontSize: 12 },
       formatter: '{b}：{c} 条（{d}%）',
     },
     legend: {
       bottom: 0,
-      textStyle: { color: '#94A3B8', fontSize: 12 },
+      textStyle: { color: c.textMuted, fontSize: 12 },
       itemWidth: 10,
       itemHeight: 10,
     },
@@ -43,7 +48,7 @@ function renderChart() {
         center: ['50%', '44%'],
         avoidLabelOverlap: true,
         itemStyle: {
-          borderColor: '#0F172A',
+          borderColor: c.surface,
           borderWidth: 2,
           borderRadius: 6,
         },
@@ -55,20 +60,20 @@ function renderChart() {
             num: {
               fontSize: 26,
               fontWeight: 700,
-              color: '#F1F5F9',
+              color: c.text,
               lineHeight: 32,
             },
             lbl: {
               fontSize: 11,
-              color: '#94A3B8',
+              color: c.textMuted,
             },
           },
         },
         data: [
-          { value: props.critical, name: '危急', itemStyle: { color: '#EF4444' } },
-          { value: props.high, name: '高危', itemStyle: { color: '#F59E0B' } },
-          { value: props.medium, name: '中危', itemStyle: { color: '#06B6D4' } },
-          { value: props.low, name: '低危', itemStyle: { color: '#10B981' } },
+          { value: props.critical, name: '危急', itemStyle: { color: c.critical } },
+          { value: props.high, name: '高危', itemStyle: { color: c.high } },
+          { value: props.medium, name: '中危', itemStyle: { color: c.medium } },
+          { value: props.low, name: '低危', itemStyle: { color: c.low } },
         ],
       },
     ],
@@ -85,7 +90,7 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.critical, props.high, props.medium, props.low],
+  () => [props.critical, props.high, props.medium, props.low, currentTheme.value.id],
   () => renderChart(),
 )
 

@@ -64,7 +64,7 @@ async function copyCurl() {
   >
     <div v-if="record" class="space-y-5">
       <!-- 顶部元数据条 -->
-      <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#0F172A] p-4">
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
         <div class="flex flex-wrap items-center gap-2">
           <Badge variant="cyan" class="font-mono-code">{{ record.method }}</Badge>
           <Badge :variant="statusVariant(record.status_code)" class="font-mono-code">
@@ -76,14 +76,14 @@ async function copyCurl() {
             <span>{{ dyeTag }}</span>
           </Badge>
           <Badge v-if="record.redacted !== false" variant="slate">
-            <Shield class="h-3 w-3 text-cyan-400" />
+            <Shield class="h-3 w-3 text-neutral-700" />
             <span>敏感字段已脱敏</span>
           </Badge>
         </div>
         <div class="flex items-center gap-2">
-          <span class="font-mono-code text-xs text-slate-400">{{ formatTime(record.created_at) }}</span>
+          <span class="font-mono-code text-xs text-neutral-500">{{ formatTime(record.created_at) }}</span>
           <Button variant="outline" size="sm" @click="copyCurl">
-            <Check v-if="copied" class="h-3.5 w-3.5 text-emerald-400" />
+            <Check v-if="copied" class="h-3.5 w-3.5 text-emerald-600" />
             <Copy v-else class="h-3.5 w-3.5" />
             <span>{{ copied ? '已复制 cURL' : '复制 cURL' }}</span>
           </Button>
@@ -92,9 +92,9 @@ async function copyCurl() {
 
       <!-- 请求详情 -->
       <section class="space-y-2.5">
-        <h3 class="text-xs font-semibold tracking-wide text-slate-300">请求详情（Request）</h3>
-        <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/80 p-4">
-          <div class="mb-2 text-[11px] font-medium text-slate-400">请求头（Headers）</div>
+        <h3 class="text-xs font-semibold tracking-wide text-neutral-900">请求详情（Request）</h3>
+        <div class="rounded-xl border border-neutral-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
+          <div class="mb-2 text-[11px] font-semibold text-neutral-500">请求头（Headers）</div>
           <div class="space-y-1 font-mono-code text-xs">
             <div
               v-for="(value, key) in record.request_headers"
@@ -103,42 +103,42 @@ async function copyCurl() {
             >
               <span
                 class="shrink-0"
-                :class="key.toLowerCase().includes('gatepilot-dye') ? 'font-semibold text-emerald-400' : 'text-cyan-400'"
+                :class="key.toLowerCase().includes('gatepilot-dye') ? 'font-semibold text-emerald-700' : 'font-medium text-neutral-900'"
               >
                 {{ key }}:
               </span>
-              <span class="text-slate-200">{{ value }}</span>
+              <span class="text-neutral-700">{{ value }}</span>
             </div>
-            <div v-if="!Object.keys(record.request_headers || {}).length" class="text-slate-500">无请求头记录</div>
+            <div v-if="!Object.keys(record.request_headers || {}).length" class="text-neutral-500">无请求头记录</div>
           </div>
 
-          <div class="mt-4 mb-2 text-[11px] font-medium text-slate-400">请求体（Body）</div>
+          <div class="mt-4 mb-2 text-[11px] font-semibold text-neutral-500">请求体（Body）</div>
           <pre
-            class="max-h-60 overflow-auto rounded-lg border border-[#1E293B] bg-[#020617] p-3 font-mono-code text-xs text-slate-200"
+            class="max-h-60 overflow-auto rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono-code text-xs text-neutral-900"
           >{{ prettyJson(record.request_body) || '（空）' }}</pre>
         </div>
       </section>
 
       <!-- 响应详情 -->
       <section class="space-y-2.5">
-        <h3 class="text-xs font-semibold tracking-wide text-slate-300">响应详情（Response）</h3>
-        <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/80 p-4">
-          <div class="mb-2 text-[11px] font-medium text-slate-400">响应头（Headers）</div>
+        <h3 class="text-xs font-semibold tracking-wide text-neutral-900">响应详情（Response）</h3>
+        <div class="rounded-xl border border-neutral-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
+          <div class="mb-2 text-[11px] font-semibold text-neutral-500">响应头（Headers）</div>
           <div class="space-y-1 font-mono-code text-xs">
             <div
               v-for="(value, key) in record.response_headers"
               :key="key"
               class="flex gap-2 break-all"
             >
-              <span class="shrink-0 text-cyan-400">{{ key }}:</span>
-              <span class="text-slate-200">{{ value }}</span>
+              <span class="shrink-0 font-medium text-neutral-900">{{ key }}:</span>
+              <span class="text-neutral-700">{{ value }}</span>
             </div>
-            <div v-if="!Object.keys(record.response_headers || {}).length" class="text-slate-500">无响应头记录</div>
+            <div v-if="!Object.keys(record.response_headers || {}).length" class="text-neutral-500">无响应头记录</div>
           </div>
 
-          <div class="mt-4 mb-2 text-[11px] font-medium text-slate-400">响应体（Body）</div>
+          <div class="mt-4 mb-2 text-[11px] font-semibold text-neutral-500">响应体（Body）</div>
           <pre
-            class="max-h-80 overflow-auto rounded-lg border border-[#1E293B] bg-[#020617] p-3 font-mono-code text-xs text-slate-200"
+            class="max-h-80 overflow-auto rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono-code text-xs text-neutral-900"
           >{{ prettyJson(record.response_body) || '（空）' }}</pre>
         </div>
       </section>

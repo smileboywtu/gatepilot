@@ -62,13 +62,13 @@ async function handleImport() {
     <div class="space-y-4">
       <div
         v-if="errorMsg"
-        class="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300"
+        class="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
       >
         {{ errorMsg }}
       </div>
 
       <div class="flex items-center justify-between">
-        <div class="inline-flex rounded-lg border border-[#1E293B] bg-[#020617] p-1">
+        <div class="inline-flex rounded-lg border border-neutral-200 bg-neutral-100 p-1">
           <button
             v-for="item in [
               { id: 'auto' as const, label: '自动识别' },
@@ -78,13 +78,17 @@ async function handleImport() {
             :key="item.id"
             type="button"
             class="rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer"
-            :class="format === item.id ? 'bg-[#1E293B] text-cyan-300' : 'text-slate-400 hover:text-slate-200'"
+            :class="format === item.id ? 'bg-neutral-950 text-white' : 'text-neutral-600 hover:text-neutral-950'"
             @click="format = item.id"
           >
             {{ item.label }}
           </button>
         </div>
-        <button type="button" class="text-xs text-cyan-400 hover:underline cursor-pointer" @click="fillSampleCurl">
+        <button
+          type="button"
+          class="text-xs font-medium text-neutral-900 underline decoration-neutral-400 underline-offset-2 hover:decoration-neutral-900 cursor-pointer"
+          @click="fillSampleCurl"
+        >
           填入 cURL 示例
         </button>
       </div>
@@ -93,7 +97,7 @@ async function handleImport() {
         v-model="content"
         rows="9"
         placeholder="在此粘贴 cURL 命令或完整 HAR JSON..."
-        class="w-full rounded-xl border border-[#1E293B] bg-[#020617] p-3.5 font-mono-code text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+        class="w-full rounded-xl border border-neutral-300 bg-white p-3.5 font-mono-code text-xs text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
       />
     </div>
 

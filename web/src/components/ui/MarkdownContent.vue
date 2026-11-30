@@ -28,9 +28,9 @@ const renderedHtml = computed(() => {
 
 <style scoped>
 .gp-markdown {
-  font-size: 0.75rem;
-  line-height: 1.65;
-  color: #e2e8f0;
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  color: var(--gp-ink-secondary, #3f3f46);
   word-break: break-word;
 }
 
@@ -47,27 +47,27 @@ const renderedHtml = computed(() => {
 .gp-markdown :deep(h3),
 .gp-markdown :deep(h4) {
   font-weight: 600;
-  color: #f8fafc;
-  margin-top: 0.85em;
+  color: var(--gp-ink, #09090b);
+  margin-top: 0.9em;
   margin-bottom: 0.4em;
-  line-height: 1.35;
+  line-height: 1.4;
 }
 
 .gp-markdown :deep(h1) {
-  font-size: 0.95rem;
-  border-bottom: 1px solid #1e293b;
+  font-size: 1rem;
+  border-bottom: 1px solid var(--gp-border, #e4e4e7);
   padding-bottom: 0.25rem;
 }
 
 .gp-markdown :deep(h2) {
-  font-size: 0.875rem;
-  color: #67e8f9;
+  font-size: 0.9rem;
+  color: var(--gp-ink, #09090b);
 }
 
 .gp-markdown :deep(h3),
 .gp-markdown :deep(h4) {
-  font-size: 0.8rem;
-  color: #cbd5e1;
+  font-size: 0.85rem;
+  color: var(--gp-ink, #09090b);
 }
 
 .gp-markdown :deep(p) {
@@ -75,7 +75,7 @@ const renderedHtml = computed(() => {
 }
 
 .gp-markdown :deep(strong) {
-  color: #f8fafc;
+  color: var(--gp-ink, #09090b);
   font-weight: 600;
 }
 
@@ -98,33 +98,33 @@ const renderedHtml = computed(() => {
 }
 
 .gp-markdown :deep(li::marker) {
-  color: #38bdf8;
+  color: var(--gp-ink-muted, #52525b);
 }
 
 .gp-markdown :deep(blockquote) {
   margin: 0.55em 0;
-  padding: 0.35rem 0.75rem;
-  border-left: 3px solid #06b6d4;
-  background: rgba(6, 182, 212, 0.08);
+  padding: 0.4rem 0.75rem;
+  border-left: 3px solid var(--gp-border-strong, #d4d4d8);
+  background: var(--gp-surface-subtle, #f4f4f5);
   border-radius: 0 0.5rem 0.5rem 0;
-  color: #cbd5e1;
+  color: var(--gp-ink-secondary, #3f3f46);
 }
 
 .gp-markdown :deep(code) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.72rem;
-  background: rgba(15, 23, 42, 0.9);
-  border: 1px solid rgba(51, 65, 85, 0.75);
-  color: #67e8f9;
+  font-size: 0.75rem;
+  background: var(--gp-surface-subtle, #f4f4f5);
+  border: 1px solid var(--gp-border, #e4e4e7);
+  color: var(--gp-ink, #09090b);
   padding: 0.1rem 0.32rem;
   border-radius: 0.3rem;
 }
 
 .gp-markdown :deep(pre) {
   margin: 0.55em 0;
-  padding: 0.65rem 0.8rem;
-  background: #020617;
-  border: 1px solid #1e293b;
+  padding: 0.7rem 0.85rem;
+  background: var(--gp-surface-subtle, #f4f4f5);
+  border: 1px solid var(--gp-border, #e4e4e7);
   border-radius: 0.6rem;
   overflow-x: auto;
 }
@@ -133,45 +133,45 @@ const renderedHtml = computed(() => {
   background: transparent;
   border: none;
   padding: 0;
-  color: #e2e8f0;
-  font-size: 0.71rem;
-  line-height: 1.55;
+  color: var(--gp-ink, #09090b);
+  font-size: 0.75rem;
+  line-height: 1.6;
 }
 
 .gp-markdown :deep(table) {
   width: 100%;
   border-collapse: collapse;
   margin: 0.6em 0;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   overflow: hidden;
   border-radius: 0.5rem;
-  border: 1px solid #1e293b;
+  border: 1px solid var(--gp-border, #e4e4e7);
 }
 
 .gp-markdown :deep(thead) {
-  background: rgba(15, 23, 42, 0.9);
+  background: var(--gp-table-head, #f4f4f5);
 }
 
 .gp-markdown :deep(th),
 .gp-markdown :deep(td) {
-  border: 1px solid #1e293b;
-  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--gp-border, #e4e4e7);
+  padding: 0.4rem 0.6rem;
   text-align: left;
 }
 
 .gp-markdown :deep(th) {
-  color: #94a3b8;
+  color: var(--gp-ink-secondary, #3f3f46);
   font-weight: 600;
 }
 
 .gp-markdown :deep(hr) {
   border: none;
-  border-top: 1px solid #1e293b;
+  border-top: 1px solid var(--gp-border, #e4e4e7);
   margin: 0.75em 0;
 }
 
 .gp-markdown :deep(a) {
-  color: #38bdf8;
+  color: var(--gp-ink, #09090b);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

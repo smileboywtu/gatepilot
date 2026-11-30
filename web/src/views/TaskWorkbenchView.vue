@@ -19,6 +19,7 @@ import {
   Globe,
   Info,
   Link2,
+  ListTodo,
   MessageCircleQuestion,
   Network,
   Pause,
@@ -41,6 +42,9 @@ import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Tabs, { type TabItem } from '@/components/ui/Tabs.vue'
 import Table from '@/components/ui/Table.vue'
+import StatCard from '@/components/ui/StatCard.vue'
+import PaginationBar from '@/components/ui/PaginationBar.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
 import TaskExplorationGraph from '@/components/TaskExplorationGraph.vue'
 import TaskAssetStarGraph from '@/components/TaskAssetStarGraph.vue'
 import TrafficReplayDrawer from '@/components/TrafficReplayDrawer.vue'
@@ -353,6 +357,33 @@ function stepBroadcastDetail(delta: -1 | 1) {
   if (idx < 0) return
   const next = filteredBroadcasts.value[idx + delta]
   if (next) selectedBroadcast.value = next
+}
+
+function getBroadcastCardClass(level: BroadcastLevel, selected: boolean): string {
+  if (selected) return 'border-neutral-950 bg-neutral-100'
+  switch (level) {
+    case 'critical':
+      return 'border-red-200 bg-red-50/45 hover:border-red-300'
+    case 'success':
+      return 'border-emerald-200 bg-emerald-50/45 hover:border-emerald-300'
+    case 'warn':
+      return 'border-amber-200 bg-amber-50/45 hover:border-amber-300'
+    default:
+      return 'border-neutral-200 bg-white hover:border-neutral-400'
+  }
+}
+
+function getBroadcastDotClass(level: BroadcastLevel): string {
+  switch (level) {
+    case 'critical':
+      return 'bg-red-600'
+    case 'success':
+      return 'bg-emerald-600'
+    case 'warn':
+      return 'bg-amber-600'
+    default:
+      return 'bg-neutral-900'
+  }
 }
 
 watch([broadcastLevelFilter, broadcastPageSize], () => {
@@ -1486,7 +1517,7 @@ onBeforeUnmount(() => {
   <div class="space-y-4">
     <!-- 严格单行紧凑顶栏（1280px+ 无需横向滚动） -->
     <div
-      class="flex items-center justify-between gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/90 px-3 py-2"
+      class="flex items-center justify-between gap-2 rounded-xl border border-neutral-200/90 bg-white px-3 py-2 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
     >
       <!-- 左侧：返回 + 任务名 + 目标 URL 简写 + 状态徽章 + 终止原因 -->
       <div class="flex min-w-0 flex-1 items-center gap-2">
@@ -1495,15 +1526,15 @@ onBeforeUnmount(() => {
           <span class="hidden md:inline">返回</span>
         </Button>
 
-        <span class="h-4 w-px shrink-0 bg-[#1E293B]" />
+        <span class="h-4 w-px shrink-0 bg-neutral-200" />
 
-        <h1 class="max-w-[160px] shrink-0 truncate text-sm font-semibold text-slate-100 xl:max-w-[210px] 2xl:max-w-[260px]" :title="task?.name">
+        <h1 class="max-w-[160px] shrink-0 truncate text-sm font-semibold text-neutral-950 xl:max-w-[210px] 2xl:max-w-[260px]" :title="task?.name">
           {{ task?.name || '加载中...' }}
         </h1>
 
         <span
           v-if="shortTargetUrl"
-          class="hidden max-w-[160px] truncate rounded bg-[#020617] px-2 py-0.5 font-mono-code text-[11px] text-cyan-400 xl:inline-block 2xl:max-w-[220px]"
+          class="hidden max-w-[160px] truncate rounded-md border border-neutral-200 bg-neutral-50 px-2 py-0.5 font-mono-code text-xs text-neutral-700 xl:inline-block 2xl:max-w-[220px]"
           :title="task?.target_url"
         >
           {{ shortTargetUrl }}
@@ -1516,11 +1547,11 @@ onBeforeUnmount(() => {
         >
           <span
             v-if="task.status === 'running'"
-            class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400"
+            class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400"
           />
           <span
             v-else-if="task.status === 'wrapping_up'"
-            class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400"
+            class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-600"
           />
           <span>{{ TASK_STATUS_META[task.status]?.label ?? task.status }}</span>
         </Badge>
@@ -1528,14 +1559,14 @@ onBeforeUnmount(() => {
         <Badge
           v-if="task?.terminal_reason"
           :variant="TERMINAL_REASON_META[task.terminal_reason]?.badge ?? 'slate'"
-          class="hidden shrink-0 whitespace-nowrap text-[10px] 2xl:inline-flex"
+          class="hidden shrink-0 whitespace-nowrap text-[11px] 2xl:inline-flex"
         >
           {{ TERMINAL_REASON_META[task.terminal_reason]?.label ?? task.terminal_reason }}
         </Badge>
 
         <span
           class="h-2 w-2 shrink-0 rounded-full"
-          :class="sseConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'"
+          :class="sseConnected ? 'bg-emerald-500 animate-pulse' : 'bg-neutral-300'"
           :title="sseConnected ? 'SSE 实时流已连接' : 'SSE 未连接'"
         />
       </div>
@@ -1546,11 +1577,11 @@ onBeforeUnmount(() => {
         <button
           v-if="pendingApprovalsCount > 0"
           type="button"
-          class="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-red-500/60 bg-red-500/20 px-2 py-1 text-[11px] font-semibold text-red-200 transition-colors hover:bg-red-500/30 cursor-pointer"
+          class="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 cursor-pointer"
           title="存在待人工审批的高危动作，点击立即前往「拦截审批」"
           @click="activeTab = 'approvals'"
         >
-          <span class="h-1.5 w-1.5 rounded-full bg-red-400" />
+          <span class="h-1.5 w-1.5 rounded-full bg-red-600" />
           <span>{{ pendingApprovalsCount }} 待审批</span>
         </button>
 
@@ -1560,7 +1591,7 @@ onBeforeUnmount(() => {
           :value="interceptMode"
           :disabled="updatingIntercept"
           title="快速切换高危动作拦截模式"
-          class="h-7 rounded-lg border border-[#1E293B] bg-[#020617]/90 px-2 text-[11px] font-medium text-slate-200 focus:border-amber-500/60 focus:outline-none cursor-pointer"
+          class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs font-medium text-neutral-900 focus:border-neutral-900 focus:outline-none cursor-pointer"
           @change="handleChangeInterceptMode(($event.target as HTMLSelectElement).value as InterceptMode)"
         >
           <option value="off">拦截：关闭</option>
@@ -1570,18 +1601,18 @@ onBeforeUnmount(() => {
 
         <div
           v-if="task"
-          class="hidden items-center gap-1.5 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2 py-1 font-mono-code text-[11px] text-slate-300 xl:inline-flex"
+          class="hidden items-center gap-1.5 rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 py-1 font-mono-code text-xs text-neutral-700 xl:inline-flex"
         >
-          <span class="text-cyan-300" title="Worker 并发数">{{ task.worker_concurrency ?? 5 }}W</span>
-          <span class="text-slate-600">·</span>
-          <span class="text-amber-300" title="已耗时 / 超时上限">{{ elapsedLabel }}</span>
-          <span class="text-slate-600">·</span>
+          <span class="font-semibold text-neutral-950" title="Worker 并发数">{{ task.worker_concurrency ?? 5 }}W</span>
+          <span class="text-neutral-300">·</span>
+          <span class="text-neutral-700" title="已耗时 / 超时上限">{{ elapsedLabel }}</span>
+          <span class="text-neutral-300">·</span>
           <span title="已发送染色请求数">
             <template v-if="(task.max_requests ?? 0) > 0">
-              <strong class="text-slate-100">{{ task.requests_used ?? 0 }}</strong>/{{ task.max_requests }}
+              <strong class="text-neutral-950">{{ task.requests_used ?? 0 }}</strong>/{{ task.max_requests }}
             </template>
             <template v-else>
-              已发 <strong class="text-slate-100">{{ task.requests_used ?? 0 }}</strong> 次
+              已发 <strong class="text-neutral-950">{{ task.requests_used ?? 0 }}</strong> 次
             </template>
           </span>
         </div>
@@ -1632,9 +1663,8 @@ onBeforeUnmount(() => {
         </Button>
 
         <Button
-          variant="cyan"
+          variant="outline"
           size="sm"
-          class="border-purple-500/50 bg-purple-500/15 text-purple-200 hover:bg-purple-500/25"
           title="打开旁路提问抽屉（只读实时态势，不打断探索执行）"
           @click="sideQuestionOpen = true"
         >
@@ -1652,26 +1682,26 @@ onBeforeUnmount(() => {
           >
             <Download class="h-3.5 w-3.5" />
             <span>导出</span>
-            <ChevronDown class="h-3 w-3 text-slate-400 transition-transform" :class="exportMenuOpen && 'rotate-180'" />
+            <ChevronDown class="h-3 w-3 text-neutral-500 transition-transform" :class="exportMenuOpen && 'rotate-180'" />
           </Button>
           <div
             v-if="exportMenuOpen"
-            class="absolute right-0 z-30 mt-1.5 w-44 overflow-hidden rounded-xl border border-[#1E293B] bg-[#0F172A] py-1 shadow-[0_16px_48px_rgba(2,6,23,0.9)]"
+            class="absolute right-0 z-30 mt-1.5 w-44 overflow-hidden rounded-xl border border-neutral-200 bg-white py-1 shadow-[0_12px_32px_rgba(9,9,11,0.12)]"
           >
             <button
               type="button"
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-200 transition-colors hover:bg-cyan-500/12 hover:text-cyan-300 cursor-pointer"
+              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-800 transition-colors hover:bg-neutral-100 hover:text-neutral-950 cursor-pointer"
               @click="handleExport('markdown')"
             >
-              <FileText class="h-3.5 w-3.5 text-cyan-400" />
+              <FileText class="h-3.5 w-3.5 text-neutral-600" />
               <span>导出 Markdown 报告</span>
             </button>
             <button
               type="button"
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-200 transition-colors hover:bg-cyan-500/12 hover:text-cyan-300 cursor-pointer"
+              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-800 transition-colors hover:bg-neutral-100 hover:text-neutral-950 cursor-pointer"
               @click="handleExport('json')"
             >
-              <FileJson class="h-3.5 w-3.5 text-emerald-400" />
+              <FileJson class="h-3.5 w-3.5 text-neutral-600" />
               <span>导出 JSON 数据</span>
             </button>
           </div>
@@ -1682,18 +1712,18 @@ onBeforeUnmount(() => {
     <!-- 错误 / 提示横幅 -->
     <div
       v-if="task?.error_message || errorMsg"
-      class="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-300"
+      class="rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-xs text-red-700"
     >
       {{ errorMsg || task?.error_message }}
     </div>
     <div
       v-if="feedbackMsg"
-      class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300"
+      class="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800"
     >
       {{ feedbackMsg }}
     </div>
 
-    <!-- 9 个清晰页签导航 -->
+    <!-- 清晰页签导航 -->
     <div class="overflow-x-auto">
       <Tabs
         :model-value="activeTab"
@@ -1702,37 +1732,37 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <!-- 页签 1：播报板（默认首 Tab） -->
+    <!-- 页签 1：播报板 -->
     <div v-if="activeTab === 'broadcast'" class="space-y-4">
       <!-- 任务收尾总结卡片 -->
       <Card
         v-if="task?.wrapup_summary"
-        class="border-amber-500/40 bg-gradient-to-r from-amber-500/10 via-[#0F172A] to-emerald-500/10"
+        class="border-neutral-300 bg-white"
       >
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 pb-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-2.5">
           <div class="flex items-center gap-2">
-            <Sparkles class="h-4 w-4 text-amber-400" />
-            <h2 class="text-sm font-semibold text-amber-200">任务收尾总结</h2>
+            <Sparkles class="h-4 w-4 text-neutral-700" />
+            <h2 class="text-sm font-semibold text-neutral-950">任务收尾总结</h2>
             <Badge v-if="task.terminal_reason" :variant="TERMINAL_REASON_META[task.terminal_reason]?.badge ?? 'amber'">
               {{ TERMINAL_REASON_META[task.terminal_reason]?.label ?? task.terminal_reason }}
             </Badge>
           </div>
-          <span v-if="task.finished_at" class="font-mono-code text-[11px] text-slate-400">
+          <span v-if="task.finished_at" class="font-mono-code text-xs text-neutral-500">
             完成于 {{ formatTime(task.finished_at) }}
           </span>
         </div>
-        <div class="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-slate-200">
+        <div class="mt-3 whitespace-pre-wrap text-xs leading-relaxed text-neutral-800">
           {{ task.wrapup_summary }}
         </div>
       </Card>
 
       <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <!-- 左侧：实时战况播报时间轴 -->
-        <Card class="space-y-4 lg:col-span-8">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
+        <Card :padded="false" class="overflow-hidden lg:col-span-8">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 px-5 py-3.5">
             <div class="flex items-center gap-2">
-              <Radio class="h-4 w-4 text-cyan-400" />
-              <h2 class="text-sm font-semibold text-slate-100">实时战况播报流</h2>
+              <Radio class="h-4 w-4 text-neutral-700" />
+              <h2 class="text-sm font-semibold text-neutral-950">实时战况播报流</h2>
             </div>
             <div class="flex flex-wrap items-center gap-1">
               <button
@@ -1745,11 +1775,11 @@ onBeforeUnmount(() => {
                 ]"
                 :key="item.id"
                 type="button"
-                class="rounded-md px-2.5 py-1 text-[11px] transition-colors cursor-pointer"
+                class="rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer"
                 :class="
                   broadcastLevelFilter === item.id
-                    ? 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                    : 'border border-transparent text-slate-400 hover:bg-[#1E293B] hover:text-slate-200'
+                    ? 'border-neutral-950 bg-neutral-950 text-white'
+                    : 'border-transparent text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
                 "
                 @click="broadcastLevelFilter = item.id"
               >
@@ -1758,176 +1788,152 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div
-            v-if="!paginatedBroadcasts.length"
-            class="flex flex-col items-center justify-center py-14 text-center"
-          >
-            <Radio class="mb-3 h-9 w-9 text-slate-600" />
-            <div class="text-sm font-medium text-slate-300">等待实时战况播报</div>
-            <p class="mt-1 max-w-md text-xs text-slate-500">
-              任务启动后，目标、意图、人工提示、关键事实与短板确认事件将按统一紧凑行展示，点击行在右侧抽屉查看完整内容。
-            </p>
-          </div>
-
-          <div v-else class="space-y-2">
-            <div
-              v-for="item in paginatedBroadcasts"
-              :key="item.id"
-              class="min-w-0 cursor-pointer overflow-hidden rounded-xl border px-3.5 py-2.5 transition-colors hover:border-cyan-500/45"
-              :class="[
-                selectedBroadcast?.id === item.id
-                  ? 'border-cyan-500/60 bg-cyan-500/12'
-                  : BROADCAST_LEVEL_META[item.level]?.border ?? 'border-[#1E293B]',
-                selectedBroadcast?.id !== item.id && (BROADCAST_LEVEL_META[item.level]?.bg ?? 'bg-[#020617]/75'),
-              ]"
-              @click="selectedBroadcast = item"
+          <div class="p-4">
+            <EmptyState
+              v-if="!paginatedBroadcasts.length"
+              title="等待实时战况播报"
+              description="任务启动后，目标、意图、人工提示、关键事实与短板确认事件将按统一紧凑行展示，点击行在右侧抽屉查看完整内容。"
             >
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex min-w-0 items-center gap-1.5">
-                  <span
-                    class="h-2 w-2 shrink-0 rounded-full"
-                    :class="BROADCAST_LEVEL_META[item.level]?.dot ?? 'bg-cyan-400'"
-                  />
-                  <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="shrink-0 text-[10px]">
-                    {{ BROADCAST_LEVEL_META[item.level]?.label ?? item.level }}
-                  </Badge>
-                  <Badge variant="slate" class="shrink-0 text-[10px]">
-                    {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
-                  </Badge>
-                  <Badge v-if="item.worker" variant="outline" class="shrink-0 font-mono-code text-[10px]">
-                    {{ item.worker }}
-                  </Badge>
-                </div>
-                <span class="shrink-0 font-mono-code text-[11px] text-slate-400">{{ formatTime(item.created_at) }}</span>
-              </div>
-              <div class="mt-1.5 truncate text-xs font-semibold text-slate-100" :title="item.title">
-                {{ item.title }}
-              </div>
-              <div
-                v-if="item.detail"
-                class="mt-0.5 truncate text-[11px] text-slate-400"
-                :title="item.detail"
-              >
-                {{ item.detail.replace(/\s+/g, ' ') }}
-              </div>
-            </div>
+              <template #icon>
+                <Radio class="h-5 w-5" />
+              </template>
+            </EmptyState>
 
-            <!-- 播报分页栏 -->
-            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E293B] pt-2.5 text-xs text-slate-400">
-              <span>
-                共 <strong class="font-mono-code text-slate-200">{{ filteredBroadcasts.length }}</strong> 条播报，
-                第 <strong class="font-mono-code text-slate-200">{{ Math.min(broadcastPage, broadcastTotalPages) }}</strong> /
-                <strong class="font-mono-code text-slate-200">{{ broadcastTotalPages }}</strong> 页
-              </span>
-              <div class="flex items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="h-7 px-2 text-xs"
-                  :disabled="broadcastPage <= 1"
-                  @click="broadcastPage = Math.max(1, broadcastPage - 1)"
+            <div v-else class="space-y-2">
+              <div
+                v-for="item in paginatedBroadcasts"
+                :key="item.id"
+                class="min-w-0 cursor-pointer overflow-hidden rounded-xl border px-3.5 py-2.5 transition-colors"
+                :class="getBroadcastCardClass(item.level, selectedBroadcast?.id === item.id)"
+                @click="selectedBroadcast = item"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex min-w-0 items-center gap-1.5">
+                    <span
+                      class="h-2 w-2 shrink-0 rounded-full"
+                      :class="getBroadcastDotClass(item.level)"
+                    />
+                    <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="shrink-0 text-[11px]">
+                      {{ BROADCAST_LEVEL_META[item.level]?.label ?? item.level }}
+                    </Badge>
+                    <Badge variant="slate" class="shrink-0 text-[11px]">
+                      {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
+                    </Badge>
+                    <Badge v-if="item.worker" variant="outline" class="shrink-0 font-mono-code text-[11px]">
+                      {{ item.worker }}
+                    </Badge>
+                  </div>
+                  <span class="shrink-0 font-mono-code text-xs text-neutral-500">{{ formatTime(item.created_at) }}</span>
+                </div>
+                <div class="mt-1.5 truncate text-xs font-semibold text-neutral-950" :title="item.title">
+                  {{ item.title }}
+                </div>
+                <div
+                  v-if="item.detail"
+                  class="mt-0.5 truncate text-xs text-neutral-600"
+                  :title="item.detail"
                 >
-                  <ChevronLeft class="h-3.5 w-3.5" />
-                  <span>上一页</span>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="h-7 px-2 text-xs"
-                  :disabled="broadcastPage >= broadcastTotalPages"
-                  @click="broadcastPage = Math.min(broadcastTotalPages, broadcastPage + 1)"
-                >
-                  <span>下一页</span>
-                  <ChevronRight class="h-3.5 w-3.5" />
-                </Button>
+                  {{ item.detail.replace(/\s+/g, ' ') }}
+                </div>
               </div>
             </div>
           </div>
+
+          <PaginationBar
+            v-if="filteredBroadcasts.length > 0"
+            :page="Math.min(broadcastPage, broadcastTotalPages)"
+            :page-size="broadcastPageSize"
+            :total="filteredBroadcasts.length"
+            @update:page="(p) => (broadcastPage = p)"
+          />
         </Card>
 
         <!-- 右侧：轻量态势栏 -->
         <div class="space-y-4 lg:col-span-4">
           <Card class="space-y-3.5">
-            <h3 class="border-b border-[#1E293B] pb-2.5 text-xs font-semibold text-slate-200">任务实时态势</h3>
+            <h3 class="border-b border-neutral-200 pb-2.5 text-xs font-semibold text-neutral-950">任务实时态势</h3>
 
             <div class="grid grid-cols-2 gap-2.5">
-              <div class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3">
-                <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <Cpu class="h-3.5 w-3.5 text-cyan-400" />
+              <div class="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                <div class="flex items-center gap-1.5 text-xs text-neutral-600">
+                  <Cpu class="h-3.5 w-3.5 text-neutral-600" />
                   <span>活跃 Worker</span>
                 </div>
-                <div class="mt-1.5 font-mono-code text-lg font-bold text-cyan-300">
+                <div class="mt-1.5 font-mono-code text-lg font-bold text-neutral-950 tabular-nums">
                   {{ activeWorkers.length }}
-                  <span class="text-xs font-normal text-slate-500">/ {{ task?.worker_concurrency ?? 5 }}</span>
+                  <span class="text-xs font-normal text-neutral-500">/ {{ task?.worker_concurrency ?? 5 }}</span>
                 </div>
               </div>
 
-              <div class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3">
-                <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <Network class="h-3.5 w-3.5 text-emerald-400" />
+              <div class="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                <div class="flex items-center gap-1.5 text-xs text-neutral-600">
+                  <Network class="h-3.5 w-3.5 text-neutral-600" />
                   <span>已发现资产</span>
                 </div>
-                <div class="mt-1.5 font-mono-code text-lg font-bold text-emerald-300">
+                <div class="mt-1.5 font-mono-code text-lg font-bold text-neutral-950 tabular-nums">
                   {{ task?.assets_count ?? graphData.anchors.length }}
                 </div>
               </div>
 
-              <div class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3">
-                <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <ShieldAlert class="h-3.5 w-3.5 text-red-400" />
+              <div class="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                <div class="flex items-center gap-1.5 text-xs text-neutral-600">
+                  <ShieldAlert class="h-3.5 w-3.5 text-red-600" />
                   <span>已确认短板</span>
                 </div>
-                <div class="mt-1.5 font-mono-code text-lg font-bold text-red-300">
+                <div
+                  class="mt-1.5 font-mono-code text-lg font-bold tabular-nums"
+                  :class="(findings.length || task?.findings_count || 0) > 0 ? 'text-red-700' : 'text-neutral-950'"
+                >
                   {{ findings.length || task?.findings_count || 0 }}
                 </div>
               </div>
 
-              <div class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3">
-                <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <ListTodo class="h-3.5 w-3.5 text-amber-400" />
+              <div class="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                <div class="flex items-center gap-1.5 text-xs text-neutral-600">
+                  <ListTodo class="h-3.5 w-3.5 text-neutral-600" />
                   <span>规划完成度</span>
                 </div>
-                <div class="mt-1.5 font-mono-code text-lg font-bold text-amber-300">
+                <div class="mt-1.5 font-mono-code text-lg font-bold text-neutral-950 tabular-nums">
                   {{ todoProgress.percent }}%
                 </div>
               </div>
             </div>
 
             <!-- 当前活跃 Worker 列表 -->
-            <div class="space-y-1.5 border-t border-[#1E293B] pt-3">
-              <div class="text-[11px] font-medium text-slate-400">执行中 Worker</div>
+            <div class="space-y-1.5 border-t border-neutral-200 pt-3">
+              <div class="text-xs font-medium text-neutral-600">执行中 Worker</div>
               <div v-if="activeWorkers.length" class="flex flex-wrap gap-1.5">
-                <Badge v-for="w in activeWorkers" :key="w" variant="cyan" class="font-mono-code text-[10px]">
-                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
+                <Badge v-for="w in activeWorkers" :key="w" variant="cyan" class="font-mono-code text-[11px]">
+                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                   <span>{{ w }}</span>
                 </Badge>
               </div>
-              <div v-else class="text-[11px] text-slate-500">当前无在途探测 Worker</div>
+              <div v-else class="text-xs text-neutral-500">当前无在途探测 Worker</div>
             </div>
 
             <!-- LLM 链路状态 -->
-            <div class="space-y-1.5 border-t border-[#1E293B] pt-3">
-              <div class="flex items-center justify-between text-[11px]">
-                <span class="flex items-center gap-1.5 font-medium text-slate-400">
-                  <GitBranch class="h-3.5 w-3.5 text-purple-400" />
+            <div class="space-y-1.5 border-t border-neutral-200 pt-3">
+              <div class="flex items-center justify-between text-xs">
+                <span class="flex items-center gap-1.5 font-medium text-neutral-600">
+                  <GitBranch class="h-3.5 w-3.5 text-neutral-600" />
                   <span>LLM 链路状态</span>
                 </span>
-                <Badge :variant="llmFailoverCount > 0 ? 'amber' : 'emerald'" class="text-[10px]">
+                <Badge :variant="llmFailoverCount > 0 ? 'amber' : 'emerald'" class="text-[11px]">
                   {{ llmFailoverCount > 0 ? `已触发 ${llmFailoverCount} 次降级` : '主链运行正常' }}
                 </Badge>
               </div>
-              <div class="space-y-1 rounded-lg border border-[#1E293B] bg-[#020617]/75 p-2.5 text-[11px] text-slate-400">
-                <div class="flex justify-between">
+              <div class="space-y-1.5 rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-xs text-neutral-600">
+                <div class="flex justify-between gap-2">
                   <span>Planner 模型</span>
-                  <span class="font-mono-code text-slate-200">{{ task?.planner_profile_id || '跟随全局路由' }}</span>
+                  <span class="truncate font-mono-code text-neutral-950">{{ task?.planner_profile_id || '跟随全局路由' }}</span>
                 </div>
-                <div class="flex justify-between">
+                <div class="flex justify-between gap-2">
                   <span>Worker 模型</span>
-                  <span class="font-mono-code text-slate-200">{{ task?.worker_profile_id || '跟随全局路由' }}</span>
+                  <span class="truncate font-mono-code text-neutral-950">{{ task?.worker_profile_id || '跟随全局路由' }}</span>
                 </div>
-                <div class="flex justify-between">
+                <div class="flex justify-between gap-2">
                   <span>超时上限</span>
-                  <span class="font-mono-code text-amber-300">{{ task?.timeout_minutes ?? 30 }} 分钟</span>
+                  <span class="font-mono-code text-neutral-950">{{ task?.timeout_minutes ?? 30 }} 分钟</span>
                 </div>
               </div>
             </div>
@@ -1966,43 +1972,43 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 页签 4：工具执行（紧凑按行表格 + 分页 + 右侧详情抽屉，列顺序：时间/角色/工具/状态/耗时/输入/结果） -->
-    <Card v-if="activeTab === 'execution'" class="space-y-3.5">
+    <Card v-if="activeTab === 'execution'" :padded="false" class="overflow-hidden">
       <!-- 顶部筛选栏 -->
-      <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1E293B] pb-3">
+      <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-neutral-200 bg-white px-4 py-3">
         <div class="flex items-center gap-2">
-          <Wrench class="h-4 w-4 text-cyan-400" />
-          <h2 class="text-sm font-semibold text-slate-100">工具执行列表</h2>
-          <Badge variant="slate" class="font-mono-code text-[10px]">{{ filteredToolExecutions.length }} / {{ toolExecutionList.length }}</Badge>
+          <Wrench class="h-4 w-4 text-neutral-700" />
+          <h2 class="text-sm font-semibold text-neutral-950">工具执行列表</h2>
+          <Badge variant="slate" class="font-mono-code text-[11px]">{{ filteredToolExecutions.length }} / {{ toolExecutionList.length }}</Badge>
         </div>
 
         <div class="flex flex-wrap items-center gap-2 text-xs">
           <div class="relative">
-            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
             <input
               v-model="executionSearch"
               type="text"
               placeholder="搜索工具、参数或返回..."
-              class="h-7 w-48 rounded-lg border border-[#1E293B] bg-[#020617] pl-8 pr-2.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-cyan-500/60 focus:outline-none"
+              class="h-8 w-48 rounded-lg border border-neutral-300 bg-white pl-8 pr-2.5 text-xs text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none"
             />
           </div>
 
           <select
             v-model="workerFilter"
-            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
           >
             <option value="all">全部角色</option>
             <option v-for="w in availableWorkers" :key="w" :value="w">{{ w }}</option>
           </select>
           <select
             v-model="toolFilter"
-            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
           >
             <option value="all">全部工具</option>
             <option v-for="t in availableTools" :key="t" :value="t">{{ t }}</option>
           </select>
           <select
             v-model="toolStatusFilter"
-            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
           >
             <option value="all">全部状态</option>
             <option value="ok">成功</option>
@@ -2011,7 +2017,7 @@ onBeforeUnmount(() => {
 
           <select
             v-model.number="executionPageSize"
-            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 font-mono-code text-xs text-slate-300 focus:border-cyan-500/60 focus:outline-none"
+            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 font-mono-code text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
           >
             <option :value="25">25 条/页</option>
             <option :value="50">50 条/页</option>
@@ -2021,68 +2027,71 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 空状态 -->
-      <div v-if="!paginatedExecutions.length" class="flex flex-col items-center justify-center py-12 text-center">
-        <Terminal class="mb-3 h-8 w-8 text-slate-600" />
-        <div class="text-sm font-medium text-slate-300">暂无工具执行记录</div>
-        <p class="mt-1 max-w-md text-xs text-slate-500">
-          按行紧凑展示工具执行概览，点击任意行在右侧抽屉查看完整格式化入参与返回结果。
-        </p>
+      <div v-if="!paginatedExecutions.length" class="p-6">
+        <EmptyState
+          title="暂无工具执行记录"
+          description="按行紧凑展示工具执行概览，点击任意行在右侧抽屉查看完整格式化入参与返回结果。"
+        >
+          <template #icon>
+            <Terminal class="h-5 w-5" />
+          </template>
+        </EmptyState>
       </div>
 
       <!-- 工具执行紧凑表格：时间 | 角色 | 工具 | 状态 | 耗时 | 输入参数 | 返回结果 -->
-      <Table v-else>
-        <thead class="bg-[#0F172A] text-[11px] text-slate-400">
-          <tr class="border-b border-[#1E293B]">
-            <th class="w-24 px-3 py-2 font-medium">时间</th>
-            <th class="w-24 px-3 py-2 font-medium">角色</th>
-            <th class="w-40 px-3 py-2 font-medium">工具</th>
-            <th class="w-16 px-3 py-2 font-medium">状态</th>
-            <th class="w-20 px-3 py-2 text-right font-medium">耗时</th>
-            <th class="px-3 py-2 font-medium">输入参数</th>
-            <th class="px-3 py-2 font-medium">返回结果</th>
+      <Table v-else class="rounded-none border-0 shadow-none">
+        <thead class="border-b border-neutral-200 bg-neutral-100/80 text-xs font-semibold text-neutral-700">
+          <tr>
+            <th class="w-24 px-3 py-2.5 font-semibold">时间</th>
+            <th class="w-24 px-3 py-2.5 font-semibold">角色</th>
+            <th class="w-40 px-3 py-2.5 font-semibold">工具</th>
+            <th class="w-16 px-3 py-2.5 font-semibold">状态</th>
+            <th class="w-20 px-3 py-2.5 text-right font-semibold">耗时</th>
+            <th class="px-3 py-2.5 font-semibold">输入参数</th>
+            <th class="px-3 py-2.5 font-semibold">返回结果</th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-[#1E293B]/80 bg-[#020617]/75 text-xs">
+        <tbody class="divide-y divide-neutral-200 bg-white text-xs">
           <tr
             v-for="act in paginatedExecutions"
             :key="act.id"
-            class="cursor-pointer transition-colors hover:bg-cyan-500/8"
-            :class="selectedExecution?.id === act.id && 'bg-cyan-500/15'"
+            class="cursor-pointer transition-colors hover:bg-neutral-50"
+            :class="selectedExecution?.id === act.id && 'bg-neutral-100'"
             @click="openExecutionDetail(act)"
           >
-            <td class="px-3 py-2 font-mono-code text-[11px] text-slate-400">
+            <td class="px-3 py-2.5 font-mono-code text-xs text-neutral-500">
               {{ formatTime(act.created_at) }}
             </td>
-            <td class="px-3 py-2 font-mono-code text-[11px] text-slate-300">
+            <td class="px-3 py-2.5 font-mono-code text-xs text-neutral-800">
               {{ act.worker || act.actor || '—' }}
             </td>
-            <td class="px-3 py-2">
-              <span class="inline-block max-w-[155px] truncate rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono-code text-[11px] text-amber-300">
+            <td class="px-3 py-2.5">
+              <span class="inline-block max-w-[155px] truncate rounded-md border border-neutral-300 bg-neutral-50 px-2 py-0.5 font-mono-code text-xs font-medium text-neutral-900">
                 {{ getToolName(act) || 'unknown' }}
               </span>
             </td>
-            <td class="px-3 py-2">
+            <td class="px-3 py-2.5">
               <span
-                class="inline-flex items-center gap-1.5 font-mono-code text-[11px]"
-                :class="isToolOk(act) ? 'text-emerald-300' : 'text-red-300'"
+                class="inline-flex items-center gap-1.5 font-mono-code text-xs font-medium"
+                :class="isToolOk(act) ? 'text-emerald-700' : 'text-red-700'"
               >
                 <span
                   class="h-1.5 w-1.5 rounded-full"
-                  :class="isToolOk(act) ? 'bg-emerald-400' : 'bg-red-400'"
+                  :class="isToolOk(act) ? 'bg-emerald-600' : 'bg-red-600'"
                 />
                 {{ isToolOk(act) ? '成功' : '失败' }}
               </span>
             </td>
-            <td class="px-3 py-2 text-right font-mono-code text-[11px] text-slate-400">
+            <td class="px-3 py-2.5 text-right font-mono-code text-xs text-neutral-600 tabular-nums">
               {{ getToolDurationMs(act) !== null ? `${getToolDurationMs(act)} ms` : '—' }}
             </td>
-            <td class="max-w-0 px-3 py-2">
-              <div class="truncate font-mono-code text-[11px] text-slate-300" :title="getToolArgsSummary(act)">
+            <td class="max-w-0 px-3 py-2.5">
+              <div class="truncate font-mono-code text-xs text-neutral-800" :title="getToolArgsSummary(act)">
                 {{ getToolArgsSummary(act) }}
               </div>
             </td>
-            <td class="max-w-0 px-3 py-2">
-              <div class="truncate font-mono-code text-[11px] text-slate-400" :title="getToolResultPreview(act)">
+            <td class="max-w-0 px-3 py-2.5">
+              <div class="truncate font-mono-code text-xs text-neutral-600" :title="getToolResultPreview(act)">
                 {{ getToolResultPreview(act).replace(/\s+/g, ' ').slice(0, 80) || '—' }}
               </div>
             </td>
@@ -2091,63 +2100,37 @@ onBeforeUnmount(() => {
       </Table>
 
       <!-- 分页栏 -->
-      <div
+      <PaginationBar
         v-if="activeExecutionList.length > 0"
-        class="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E293B] pt-2.5 text-xs text-slate-400"
-      >
-        <span>
-          共 <strong class="font-mono-code text-slate-200">{{ activeExecutionList.length }}</strong> 条记录，
-          第 <strong class="font-mono-code text-slate-200">{{ Math.min(executionPage, executionTotalPages) }}</strong> /
-          <strong class="font-mono-code text-slate-200">{{ executionTotalPages }}</strong> 页
-          （点击任意行在右侧抽屉查看完整入参与返回结果）
-        </span>
-        <div class="flex items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="sm"
-            class="h-7 px-2 text-xs"
-            :disabled="executionPage <= 1"
-            @click="executionPage = Math.max(1, executionPage - 1)"
-          >
-            <ChevronLeft class="h-3.5 w-3.5" />
-            <span>上一页</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            class="h-7 px-2 text-xs"
-            :disabled="executionPage >= executionTotalPages"
-            @click="executionPage = Math.min(executionTotalPages, executionPage + 1)"
-          >
-            <span>下一页</span>
-            <ChevronRight class="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </div>
+        :page="Math.min(executionPage, executionTotalPages)"
+        :page-size="executionPageSize"
+        :total="activeExecutionList.length"
+        @update:page="(p) => (executionPage = p)"
+      />
     </Card>
 
     <!-- 页签 4：探索链路（因果探索图 + 本任务资产图 域名 -> URL 双视图切换） -->
     <div v-if="activeTab === 'graph'" class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/85 px-3 py-2">
-        <div class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-[#1E293B] bg-[#020617] p-1">
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200/90 bg-white px-3 py-2 shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
+        <div class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-neutral-200 bg-neutral-100 p-1">
           <button
             type="button"
             class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
             :class="
               graphSubView === 'causal'
-                ? 'bg-[#1E293B] text-cyan-300 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-neutral-950 text-white shadow-xs'
+                : 'text-neutral-700 hover:bg-white/70 hover:text-neutral-950'
             "
             @click="graphSubView = 'causal'"
           >
             <GitBranch class="h-3.5 w-3.5" />
             <span>因果探索图</span>
             <span
-              class="rounded-full px-1.5 py-0.5 font-mono-code text-[10px] tabular-nums"
+              class="rounded px-1.5 py-0.5 font-mono-code text-[11px] leading-none tabular-nums"
               :class="
                 graphSubView === 'causal'
-                  ? 'bg-cyan-500/20 text-cyan-200'
-                  : 'bg-[#0F172A] text-slate-400'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-white text-neutral-700'
               "
             >
               {{ graphData.nodes.length }}
@@ -2159,19 +2142,19 @@ onBeforeUnmount(() => {
             class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
             :class="
               graphSubView === 'assets'
-                ? 'bg-[#1E293B] text-cyan-300 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-neutral-950 text-white shadow-xs'
+                : 'text-neutral-700 hover:bg-white/70 hover:text-neutral-950'
             "
             @click="graphSubView = 'assets'"
           >
             <Network class="h-3.5 w-3.5" />
             <span>本任务资产图（域名 → URL）</span>
             <span
-              class="rounded-full px-1.5 py-0.5 font-mono-code text-[10px] tabular-nums"
+              class="rounded px-1.5 py-0.5 font-mono-code text-[11px] leading-none tabular-nums"
               :class="
                 graphSubView === 'assets'
-                  ? 'bg-cyan-500/20 text-cyan-200'
-                  : 'bg-[#0F172A] text-slate-400'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-white text-neutral-700'
               "
             >
               {{ taskScopedAssets.domains.length }} / {{ taskScopedAssets.urls.length }}
@@ -2179,14 +2162,14 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="flex items-center gap-2 text-[11px] text-slate-400">
+        <div class="flex items-center gap-2 text-xs text-neutral-500">
           <span v-if="graphSubView === 'causal'">目标 → 意图 → 事实 → 发现</span>
           <template v-else>
             <span>仅展示与当前任务作用域及锚点相关的域名与 URL 覆盖</span>
             <Button
               variant="outline"
               size="sm"
-              class="h-7 px-2 text-[11px]"
+              class="h-7 px-2.5 text-xs"
               :disabled="assetGraphLoading"
               @click="refreshTaskAssetGraph"
             >
@@ -2207,14 +2190,14 @@ onBeforeUnmount(() => {
 
       <!-- 本任务资产星型网络拓扑（域名中枢 -> 辐射 URL 端点） -->
       <div v-else class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div class="relative h-[540px] overflow-hidden rounded-xl border border-[#1E293B] bg-[#020617] lg:col-span-8">
+        <div class="relative h-[540px] overflow-hidden rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(9,9,11,0.05)] lg:col-span-8">
           <div
             v-if="!taskScopedAssets.domains.length && !taskStarUrls.length"
             class="flex h-full flex-col items-center justify-center p-8 text-center"
           >
-            <Network class="mb-3 h-10 w-10 text-slate-600" />
-            <div class="text-sm font-medium text-slate-300">暂无本任务作用域资产节点</div>
-            <p class="mt-1 max-w-sm text-xs text-slate-500">
+            <Network class="mb-3 h-10 w-10 text-neutral-400" />
+            <div class="text-sm font-medium text-neutral-800">暂无本任务作用域资产节点</div>
+            <p class="mt-1 max-w-sm text-xs text-neutral-500">
               任务探索发现目标域名下的注册入口与接口后，将以「域名中枢 → 辐射端点」的星型网络拓扑呈现覆盖与短板分布。
             </p>
           </div>
@@ -2229,20 +2212,20 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 右侧资产节点检查器 -->
-        <div class="flex h-[540px] flex-col rounded-xl border border-[#1E293B] bg-[#0F172A]/90 p-4 lg:col-span-4">
-          <div class="mb-3 flex items-center justify-between border-b border-[#1E293B] pb-3">
-            <div class="flex items-center gap-2 text-xs font-semibold text-slate-200">
-              <Info class="h-4 w-4 text-cyan-400" />
+        <div class="flex h-[540px] flex-col rounded-xl border border-neutral-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(9,9,11,0.05)] lg:col-span-4">
+          <div class="mb-3 flex items-center justify-between border-b border-neutral-200 pb-3">
+            <div class="flex items-center gap-2 text-xs font-semibold text-neutral-950">
+              <Info class="h-4 w-4 text-neutral-700" />
               <span>任务资产节点详情</span>
             </div>
-            <span class="font-mono-code text-[11px] text-slate-500 tabular-nums">
+            <span class="font-mono-code text-xs text-neutral-500 tabular-nums">
               {{ taskScopedAssets.domains.length }} 域名 · {{ taskScopedAssets.urls.length }} URL
             </span>
           </div>
 
           <div
             v-if="!selectedTaskAsset"
-            class="flex flex-1 flex-col items-center justify-center text-center text-xs text-slate-500"
+            class="flex flex-1 flex-col items-center justify-center text-center text-xs text-neutral-500"
           >
             点击左侧画布中的域名或 URL 节点，查看测试覆盖状态、防护组件及关联短板。
           </div>
@@ -2258,31 +2241,31 @@ onBeforeUnmount(() => {
                   <Globe class="h-3 w-3" />
                   <span>域名</span>
                 </Badge>
-                <Badge v-if="selectedTaskAsset.company" variant="purple" class="text-[10px]">
+                <Badge v-if="selectedTaskAsset.company" variant="slate" class="text-[11px]">
                   {{ selectedTaskAsset.company }}
                 </Badge>
               </div>
-              <div class="font-mono-code text-sm font-semibold text-cyan-300">
+              <div class="font-mono-code text-sm font-semibold text-neutral-950">
                 {{ selectedTaskAsset.domain }}
               </div>
             </div>
 
             <div class="grid grid-cols-3 gap-2">
-              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/80 p-2.5 text-center">
-                <div class="text-[10px] text-slate-400">暴露 URL</div>
-                <div class="mt-1 font-mono-code text-base font-bold text-slate-100 tabular-nums">
+              <div class="rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-center">
+                <div class="text-[11px] text-neutral-500">暴露 URL</div>
+                <div class="mt-1 font-mono-code text-base font-bold text-neutral-950 tabular-nums">
                   {{ selectedTaskAsset.urlCount }}
                 </div>
               </div>
-              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/80 p-2.5 text-center">
-                <div class="text-[10px] text-slate-400">已测覆盖</div>
-                <div class="mt-1 font-mono-code text-base font-bold text-emerald-300 tabular-nums">
+              <div class="rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-center">
+                <div class="text-[11px] text-neutral-500">已测覆盖</div>
+                <div class="mt-1 font-mono-code text-base font-bold text-emerald-700 tabular-nums">
                   {{ selectedTaskAsset.testedCount }}
                 </div>
               </div>
-              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/80 p-2.5 text-center">
-                <div class="text-[10px] text-slate-400">短板入口</div>
-                <div class="mt-1 font-mono-code text-base font-bold text-red-300 tabular-nums">
+              <div class="rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-center">
+                <div class="text-[11px] text-neutral-500">短板入口</div>
+                <div class="mt-1 font-mono-code text-base font-bold text-red-700 tabular-nums">
                   {{ selectedTaskAsset.findingUrlCount }}
                 </div>
               </div>
@@ -2292,7 +2275,7 @@ onBeforeUnmount(() => {
           <!-- URL 详情 -->
           <div v-else class="flex-1 space-y-3.5 overflow-y-auto pr-1 text-xs">
             <div class="flex flex-wrap items-center gap-1.5">
-              <Badge v-if="selectedTaskAsset.method" variant="cyan" class="font-mono-code text-[10px]">
+              <Badge v-if="selectedTaskAsset.method" variant="cyan" class="font-mono-code text-[11px]">
                 {{ selectedTaskAsset.method }}
               </Badge>
               <Badge v-if="selectedTaskAsset.linkedFindings.length" variant="coral">
@@ -2310,48 +2293,48 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="space-y-1">
-              <div class="text-[11px] text-slate-500">完整 URL</div>
-              <div class="break-all rounded-lg border border-[#1E293B] bg-[#020617] p-2.5 font-mono-code text-[11px] text-emerald-300">
+              <div class="text-xs text-neutral-500">完整 URL</div>
+              <div class="break-all rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 font-mono-code text-xs text-neutral-900">
                 {{ selectedTaskAsset.url }}
               </div>
             </div>
 
             <div class="grid grid-cols-2 gap-2">
-              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 p-2.5">
-                <div class="text-[10px] text-slate-500">所属域名</div>
-                <div class="mt-0.5 truncate font-mono-code text-[11px] text-cyan-300">
+              <div class="rounded-lg border border-neutral-200 bg-neutral-50 p-2.5">
+                <div class="text-[11px] text-neutral-500">所属域名</div>
+                <div class="mt-0.5 truncate font-mono-code text-xs text-neutral-950">
                   {{ selectedTaskAsset.domain }}
                 </div>
               </div>
-              <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 p-2.5">
-                <div class="text-[10px] text-slate-500">验证方式</div>
-                <div class="mt-0.5 truncate text-[11px] text-slate-200">
+              <div class="rounded-lg border border-neutral-200 bg-neutral-50 p-2.5">
+                <div class="text-[11px] text-neutral-500">验证方式</div>
+                <div class="mt-0.5 truncate text-xs text-neutral-900">
                   {{ selectedTaskAsset.authMethod || '未识别' }}
                 </div>
               </div>
             </div>
 
             <div v-if="selectedTaskAsset.defenses.length" class="space-y-1.5">
-              <div class="flex items-center gap-1 text-[11px] text-slate-400">
-                <Shield class="h-3.5 w-3.5 text-emerald-400" />
+              <div class="flex items-center gap-1 text-xs text-neutral-600">
+                <Shield class="h-3.5 w-3.5 text-emerald-600" />
                 <span>防护组件</span>
               </div>
               <div class="flex flex-wrap gap-1.5">
-                <Badge v-for="def in selectedTaskAsset.defenses" :key="def" variant="slate" class="text-[10px]">
+                <Badge v-for="def in selectedTaskAsset.defenses" :key="def" variant="slate" class="text-[11px]">
                   {{ def }}
                 </Badge>
               </div>
             </div>
 
-            <div v-if="selectedTaskAsset.linkedFindings.length" class="space-y-2 border-t border-[#1E293B] pt-3">
-              <div class="flex items-center justify-between text-[11px]">
-                <span class="flex items-center gap-1 font-medium text-red-300">
+            <div v-if="selectedTaskAsset.linkedFindings.length" class="space-y-2 border-t border-neutral-200 pt-3">
+              <div class="flex items-center justify-between text-xs">
+                <span class="flex items-center gap-1 font-medium text-red-700">
                   <Link2 class="h-3.5 w-3.5" />
                   <span>关联发现短板</span>
                 </span>
                 <button
                   type="button"
-                  class="text-cyan-400 hover:text-cyan-300 hover:underline cursor-pointer"
+                  class="font-medium text-neutral-900 hover:underline cursor-pointer"
                   @click="activeTab = 'findings'"
                 >
                   前往复测 →
@@ -2360,15 +2343,15 @@ onBeforeUnmount(() => {
               <div
                 v-for="f in selectedTaskAsset.linkedFindings"
                 :key="f.id"
-                class="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5"
+                class="rounded-lg border border-red-200 bg-red-50/60 p-2.5"
               >
                 <div class="flex items-center gap-1.5">
-                  <Badge :variant="SEVERITY_META[f.severity]?.badge ?? 'coral'" class="text-[10px]">
+                  <Badge :variant="SEVERITY_META[f.severity]?.badge ?? 'coral'" class="text-[11px]">
                     {{ SEVERITY_META[f.severity]?.label ?? f.severity }}
                   </Badge>
-                  <span class="truncate font-semibold text-slate-100">{{ f.title }}</span>
+                  <span class="truncate font-semibold text-neutral-950">{{ f.title }}</span>
                 </div>
-                <p class="mt-1 line-clamp-2 text-[11px] text-slate-300">{{ f.summary }}</p>
+                <p class="mt-1 line-clamp-2 text-xs text-neutral-700">{{ f.summary }}</p>
               </div>
             </div>
           </div>
@@ -2378,54 +2361,59 @@ onBeforeUnmount(() => {
 
     <!-- 页签 5：发现与复测（产品级安全报告视图：风险分布概览 + 紧凑定高表 + 结构化详情抽屉） -->
     <div v-if="activeTab === 'findings'" class="space-y-4">
-      <!-- 顶部严重度概览与快捷筛选条 -->
+      <!-- 顶部严重度概览与快捷筛选条（统一使用 StatCard） -->
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <button
-          v-for="item in [
-            { key: 'critical' as const, label: '严重 (Critical)', count: findingSeverityCounts.critical, bar: 'bg-red-500', text: 'text-red-400', activeRing: 'border-red-500/60 bg-red-500/10' },
-            { key: 'high' as const, label: '高危 (High)', count: findingSeverityCounts.high, bar: 'bg-orange-400', text: 'text-orange-300', activeRing: 'border-orange-400/60 bg-orange-500/10' },
-            { key: 'medium' as const, label: '中危 (Medium)', count: findingSeverityCounts.medium, bar: 'bg-amber-400', text: 'text-amber-300', activeRing: 'border-amber-400/60 bg-amber-500/10' },
-            { key: 'low' as const, label: '低危 (Low)', count: findingSeverityCounts.low, bar: 'bg-sky-400', text: 'text-sky-300', activeRing: 'border-sky-400/60 bg-sky-500/10' },
-          ]"
-          :key="item.key"
-          type="button"
-          class="group relative flex items-center justify-between overflow-hidden rounded-xl border px-4 py-3 text-left transition-all cursor-pointer"
-          :class="
-            findingSeverityFilter === item.key
-              ? item.activeRing
-              : 'border-[#1E293B] bg-[#0F172A]/85 hover:border-slate-700 hover:bg-[#0F172A]'
-          "
-          @click="toggleFindingSeverity(item.key)"
-        >
-          <span class="absolute inset-y-0 left-0 w-1" :class="item.bar" />
-          <div class="pl-1">
-            <div class="text-[11px] font-medium text-slate-400">{{ item.label }}</div>
-            <div class="mt-1 font-mono-code text-xl font-bold tabular-nums" :class="item.count > 0 ? item.text : 'text-slate-600'">
-              {{ item.count }}
-            </div>
-          </div>
-          <span
-            class="rounded-md px-2 py-0.5 text-[10px] transition-colors"
-            :class="findingSeverityFilter === item.key ? 'bg-slate-950/60 text-slate-200' : 'text-slate-500 group-hover:text-slate-300'"
-          >
-            {{ findingSeverityFilter === item.key ? '已筛选' : '筛选' }}
-          </span>
-        </button>
+        <StatCard
+          label="危急 (Critical)"
+          :value="findingSeverityCounts.critical"
+          :hint="findingSeverityFilter === 'critical' ? '已按危急筛选（点击取消）' : '点击按危急筛选'"
+          tone="red"
+          clickable
+          :active="findingSeverityFilter === 'critical'"
+          @click="toggleFindingSeverity('critical')"
+        />
+        <StatCard
+          label="高危 (High)"
+          :value="findingSeverityCounts.high"
+          :hint="findingSeverityFilter === 'high' ? '已按高危筛选（点击取消）' : '点击按高危筛选'"
+          tone="amber"
+          clickable
+          :active="findingSeverityFilter === 'high'"
+          @click="toggleFindingSeverity('high')"
+        />
+        <StatCard
+          label="中危 (Medium)"
+          :value="findingSeverityCounts.medium"
+          :hint="findingSeverityFilter === 'medium' ? '已按中危筛选（点击取消）' : '点击按中危筛选'"
+          tone="default"
+          clickable
+          :active="findingSeverityFilter === 'medium'"
+          @click="toggleFindingSeverity('medium')"
+        />
+        <StatCard
+          label="低危 (Low)"
+          :value="findingSeverityCounts.low"
+          :hint="findingSeverityFilter === 'low' ? '已按低危筛选（点击取消）' : '点击按低危筛选'"
+          tone="emerald"
+          clickable
+          :active="findingSeverityFilter === 'low'"
+          @click="toggleFindingSeverity('low')"
+        />
       </div>
 
       <Card :padded="false" class="overflow-hidden">
         <!-- 表格顶部工具栏 -->
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] bg-[#0F172A]/75 px-4 py-3">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-white px-4 py-3">
           <div class="flex items-center gap-2.5">
-            <ShieldAlert class="h-4 w-4 text-red-400" />
-            <h2 class="text-sm font-semibold text-slate-100">已确认防线短板</h2>
-            <Badge variant="slate" class="font-mono-code text-[10px]">
+            <ShieldAlert class="h-4 w-4 text-red-600" />
+            <h2 class="text-sm font-semibold text-neutral-950">已确认防线短板</h2>
+            <Badge variant="slate" class="font-mono-code text-[11px]">
               {{ filteredFindings.length }} / {{ findings.length }}
             </Badge>
             <button
               v-if="findingSeverityFilter !== 'all'"
               type="button"
-              class="inline-flex items-center gap-1 rounded-md border border-[#1E293B] bg-[#020617] px-2 py-0.5 text-[11px] text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 cursor-pointer"
+              class="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-neutral-50 px-2 py-0.5 text-xs text-neutral-700 hover:border-neutral-900 hover:text-neutral-950 cursor-pointer"
               @click="findingSeverityFilter = 'all'"
             >
               <span>清除等级筛选</span>
@@ -2434,109 +2422,103 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="relative w-full sm:w-64">
-            <Search class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <Search class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
             <input
               v-model="findingSearch"
               type="text"
               placeholder="搜索漏洞标题、业务风险或入口..."
-              class="h-8 w-full rounded-lg border border-[#1E293B] bg-[#020617] pr-3 pl-8 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-cyan-500/60"
+              class="h-8 w-full rounded-lg border border-neutral-300 bg-white pr-3 pl-8 text-xs text-neutral-950 placeholder:text-neutral-400 outline-none focus:border-neutral-900"
             />
           </div>
         </div>
 
-        <div v-if="!findings.length" class="py-16 text-center">
-          <ShieldAlert class="mx-auto mb-3 h-10 w-10 text-slate-600" />
-          <div class="text-sm font-medium text-slate-300">当前任务暂未发现已确认短板</div>
-          <p class="mt-1 text-xs text-slate-500">
-            随着 AI Worker 完成多入口探测与绕过验证，确认的注册防护弱点将自动汇总至此并支持一键独立复测。
-          </p>
+        <div v-if="!findings.length" class="p-6">
+          <EmptyState
+            title="当前任务暂未发现已确认短板"
+            description="随着 AI Worker 完成多入口探测与绕过验证，确认的注册防护弱点将自动汇总至此并支持一键独立复测。"
+          >
+            <template #icon>
+              <ShieldAlert class="h-5 w-5" />
+            </template>
+          </EmptyState>
         </div>
 
-        <div v-else-if="!filteredFindings.length" class="py-12 text-center text-xs text-slate-500">
+        <div v-else-if="!filteredFindings.length" class="py-12 text-center text-xs text-neutral-500">
           当前筛选条件下暂无匹配的短板记录。
         </div>
 
         <template v-else>
           <div class="overflow-x-auto">
-            <Table class="w-full table-fixed">
-              <thead class="bg-[#0F172A]/60 text-left text-[11px] font-medium text-slate-400">
-                <tr class="border-b border-[#1E293B]">
-                  <th class="w-24 px-4 py-2.5">风险等级</th>
-                  <th class="w-[34%] px-3 py-2.5">漏洞标题 / 受影响入口</th>
-                  <th class="w-[30%] px-3 py-2.5">业务风险影响</th>
-                  <th class="w-20 px-3 py-2.5 text-center">证据</th>
-                  <th class="w-24 px-3 py-2.5">复测状态</th>
-                  <th class="w-32 px-4 py-2.5 text-right">操作</th>
+            <Table class="w-full table-fixed rounded-none border-0 shadow-none">
+              <thead class="border-b border-neutral-200 bg-neutral-100/80 text-left text-xs font-semibold text-neutral-700">
+                <tr>
+                  <th class="w-24 px-4 py-2.5 font-semibold">风险等级</th>
+                  <th class="w-[34%] px-3 py-2.5 font-semibold">漏洞标题 / 受影响入口</th>
+                  <th class="w-[30%] px-3 py-2.5 font-semibold">业务风险影响</th>
+                  <th class="w-20 px-3 py-2.5 text-center font-semibold">证据</th>
+                  <th class="w-24 px-3 py-2.5 font-semibold">复测状态</th>
+                  <th class="w-32 px-4 py-2.5 text-right font-semibold">操作</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-[#1E293B]/70 bg-[#020617]/60 text-xs">
+              <tbody class="divide-y divide-neutral-200 bg-white text-xs">
                 <tr
                   v-for="finding in paginatedFindings"
                   :key="finding.id"
-                  class="h-14 cursor-pointer border-l-2 transition-colors hover:bg-[#0F172A]/85"
-                  :class="[
-                    finding.severity === 'critical'
-                      ? 'border-l-red-500'
-                      : finding.severity === 'high'
-                        ? 'border-l-orange-400'
-                        : finding.severity === 'medium'
-                          ? 'border-l-amber-400'
-                          : 'border-l-sky-400',
-                    selectedFinding?.id === finding.id ? 'bg-cyan-500/10' : '',
-                  ]"
+                  class="h-14 cursor-pointer transition-colors hover:bg-neutral-50"
+                  :class="selectedFinding?.id === finding.id && 'bg-neutral-100'"
                   @click="openFindingDetail(finding)"
                 >
-                  <td class="px-4 py-2 align-middle">
-                    <Badge :variant="SEVERITY_META[finding.severity]?.badge ?? 'slate'" class="whitespace-nowrap text-[10px]">
+                  <td class="px-4 py-2.5 align-middle">
+                    <Badge :variant="SEVERITY_META[finding.severity]?.badge ?? 'slate'" class="whitespace-nowrap text-[11px]">
                       <AlertTriangle class="h-3 w-3" />
                       <span>{{ SEVERITY_META[finding.severity]?.label ?? finding.severity }}</span>
                     </Badge>
                   </td>
-                  <td class="px-3 py-2 align-middle">
-                    <div class="truncate font-medium text-slate-100" :title="finding.title">
+                  <td class="px-3 py-2.5 align-middle">
+                    <div class="truncate font-medium text-neutral-950" :title="finding.title">
                       {{ finding.title }}
                     </div>
                     <div
-                      class="mt-0.5 truncate font-mono-code text-[11px] text-slate-400"
+                      class="mt-0.5 truncate font-mono-code text-xs text-neutral-500"
                       :title="`${finding.entry_point || '未知入口'} · ${finding.auth_method || '未分类'}`"
                     >
                       {{ finding.entry_point || '未知入口' }}
-                      <span v-if="finding.auth_method" class="text-slate-600"> · {{ finding.auth_method }}</span>
+                      <span v-if="finding.auth_method" class="text-neutral-400"> · {{ finding.auth_method }}</span>
                     </div>
                   </td>
-                  <td class="px-3 py-2 align-middle">
-                    <div class="truncate text-amber-300 font-medium" :title="deriveBusinessRisk(finding).headline">
+                  <td class="px-3 py-2.5 align-middle">
+                    <div class="truncate font-medium text-neutral-900" :title="deriveBusinessRisk(finding).headline">
                       {{ deriveBusinessRisk(finding).headline }}
                     </div>
-                    <div class="mt-0.5 truncate text-[11px] text-slate-400" :title="deriveBusinessRisk(finding).impact">
+                    <div class="mt-0.5 truncate text-xs text-neutral-500" :title="deriveBusinessRisk(finding).impact">
                       {{ deriveBusinessRisk(finding).impact }}
                     </div>
                   </td>
-                  <td class="px-3 py-2 text-center align-middle">
+                  <td class="px-3 py-2.5 text-center align-middle">
                     <span
                       v-if="finding.evidence_ids?.length"
-                      class="inline-flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono-code text-[11px] text-cyan-300 tabular-nums"
+                      class="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-neutral-100 px-2 py-0.5 font-mono-code text-xs font-medium text-neutral-800 tabular-nums"
                     >
                       {{ finding.evidence_ids.length }}
                     </span>
-                    <span v-else class="text-slate-600">0</span>
+                    <span v-else class="text-neutral-400">0</span>
                   </td>
-                  <td class="px-3 py-2 align-middle">
+                  <td class="px-3 py-2.5 align-middle">
                     <Badge
                       v-if="finding.retest_status && finding.retest_status !== 'none'"
                       :variant="RETEST_STATUS_META[finding.retest_status]?.badge ?? 'slate'"
-                      class="whitespace-nowrap text-[10px]"
+                      class="whitespace-nowrap text-[11px]"
                     >
                       {{ RETEST_STATUS_META[finding.retest_status]?.label ?? finding.retest_status }}
                     </Badge>
-                    <span v-else class="text-[11px] text-slate-500">待复测</span>
+                    <span v-else class="text-xs text-neutral-500">待复测</span>
                   </td>
-                  <td class="px-4 py-2 text-right align-middle" @click.stop>
+                  <td class="px-4 py-2.5 text-right align-middle" @click.stop>
                     <div class="flex items-center justify-end gap-1.5">
                       <Button
                         variant="ghost"
                         size="sm"
-                        class="h-7 px-2 text-[11px] text-cyan-300 hover:text-cyan-200"
+                        class="h-7 px-2 text-xs"
                         @click="openFindingDetail(finding)"
                       >
                         详情
@@ -2544,7 +2526,7 @@ onBeforeUnmount(() => {
                       <Button
                         variant="outline"
                         size="sm"
-                        class="h-7 px-2 text-[11px]"
+                        class="h-7 px-2 text-xs"
                         :disabled="retestingId === finding.id"
                         @click="handleRetest(finding)"
                       >
@@ -2558,62 +2540,41 @@ onBeforeUnmount(() => {
             </Table>
           </div>
 
-          <div
+          <PaginationBar
             v-if="filteredFindings.length > findingPageSize"
-            class="flex items-center justify-between border-t border-[#1E293B] bg-[#0F172A]/40 px-4 py-2.5 text-xs text-slate-400"
-          >
-            <span>
-              第 {{ Math.min(findingPage, findingTotalPages) }} / {{ findingTotalPages }} 页 · 共 {{ filteredFindings.length }} 条短板
-            </span>
-            <div class="flex items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="sm"
-                class="h-7 px-2.5 text-xs"
-                :disabled="findingPage <= 1"
-                @click="findingPage = Math.max(1, findingPage - 1)"
-              >
-                上一页
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                class="h-7 px-2.5 text-xs"
-                :disabled="findingPage >= findingTotalPages"
-                @click="findingPage = Math.min(findingTotalPages, findingPage + 1)"
-              >
-                下一页
-              </Button>
-            </div>
-          </div>
+            :page="Math.min(findingPage, findingTotalPages)"
+            :page-size="findingPageSize"
+            :total="filteredFindings.length"
+            @update:page="(p) => (findingPage = p)"
+          />
         </template>
       </Card>
     </div>
 
-    <!-- 页签 6：流量录制（带搜索、方法筛选与分页，防止大流量卡顿） -->
-    <Card v-if="activeTab === 'traffic'" class="space-y-3.5">
-      <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1E293B] pb-3">
+    <!-- 页签 6：流量录制（带搜索、方法筛选与服务端分页，统一使用 PaginationBar） -->
+    <Card v-if="activeTab === 'traffic'" :padded="false" class="overflow-hidden">
+      <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-neutral-200 bg-white px-4 py-3">
         <div class="flex items-center gap-2">
-          <Radio class="h-4 w-4 text-cyan-400" />
-          <h2 class="text-sm font-semibold text-slate-100">任务流量录制</h2>
-          <Badge variant="slate" class="font-mono-code text-[10px]">
+          <Radio class="h-4 w-4 text-neutral-700" />
+          <h2 class="text-sm font-semibold text-neutral-950">任务流量录制</h2>
+          <Badge variant="slate" class="font-mono-code text-[11px]">
             {{ trafficFilteredTotal }} / {{ trafficTotal }}
           </Badge>
         </div>
 
         <div class="flex flex-wrap items-center gap-2 text-xs">
           <div class="relative">
-            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
             <input
               v-model="trafficSearch"
               type="text"
               placeholder="搜索 URL、状态码或正文..."
-              class="h-7 w-48 rounded-lg border border-[#1E293B] bg-[#020617] pl-8 pr-2.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-cyan-500/60 focus:outline-none"
+              class="h-8 w-48 rounded-lg border border-neutral-300 bg-white pl-8 pr-2.5 text-xs text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none"
             />
           </div>
           <select
             v-model="trafficMethodFilter"
-            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
           >
             <option value="all">全部方法</option>
             <option value="GET">GET</option>
@@ -2623,7 +2584,7 @@ onBeforeUnmount(() => {
           </select>
           <select
             v-model.number="trafficPageSize"
-            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 font-mono-code text-xs text-slate-300 focus:border-cyan-500/60 focus:outline-none"
+            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 font-mono-code text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
           >
             <option :value="25">25 条/页</option>
             <option :value="50">50 条/页</option>
@@ -2632,47 +2593,51 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="!paginatedTaskTraffic.length" class="py-12 text-center">
-        <div class="text-sm font-medium text-slate-300">
-          {{ trafficTotal ? '未匹配到符合条件的流量记录' : '当前任务暂无录制流量' }}
-        </div>
-        <p class="mt-1 text-xs text-slate-500">所有经由 Worker 发出的探测请求都会自动携带染色头并脱敏记录。</p>
+      <div v-if="!paginatedTaskTraffic.length" class="p-6">
+        <EmptyState
+          :title="trafficTotal ? '未匹配到符合条件的流量记录' : '当前任务暂无录制流量'"
+          description="所有经由 Worker 发出的探测请求都会自动携带染色头并脱敏记录。"
+        >
+          <template #icon>
+            <Radio class="h-5 w-5" />
+          </template>
+        </EmptyState>
       </div>
 
-      <Table v-else>
-        <thead class="bg-[#0F172A] text-xs text-slate-400">
-          <tr class="border-b border-[#1E293B]">
-            <th class="px-3.5 py-2.5 font-medium">时间</th>
-            <th class="px-3.5 py-2.5 font-medium">方法</th>
-            <th class="px-3.5 py-2.5 font-medium">目标 URL</th>
-            <th class="px-3.5 py-2.5 font-medium">状态码</th>
-            <th class="px-3.5 py-2.5 font-medium">耗时</th>
-            <th class="px-3.5 py-2.5 font-medium">染色标识</th>
+      <Table v-else class="rounded-none border-0 shadow-none">
+        <thead class="border-b border-neutral-200 bg-neutral-100/80 text-xs font-semibold text-neutral-700">
+          <tr>
+            <th class="px-3.5 py-2.5 font-semibold">时间</th>
+            <th class="px-3.5 py-2.5 font-semibold">方法</th>
+            <th class="px-3.5 py-2.5 font-semibold">目标 URL</th>
+            <th class="px-3.5 py-2.5 font-semibold">状态码</th>
+            <th class="px-3.5 py-2.5 font-semibold">耗时</th>
+            <th class="px-3.5 py-2.5 font-semibold">染色标识</th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-[#1E293B] bg-[#020617]/70 text-xs">
+        <tbody class="divide-y divide-neutral-200 bg-white text-xs">
           <tr
             v-for="rec in paginatedTaskTraffic"
             :key="rec.id"
-            class="cursor-pointer transition-colors hover:bg-[#0F172A]/80"
+            class="cursor-pointer transition-colors hover:bg-neutral-50"
             @click="openTrafficRecord(rec)"
           >
-            <td class="px-3.5 py-2.5 font-mono-code text-[11px] text-slate-400">{{ formatTime(rec.created_at) }}</td>
+            <td class="px-3.5 py-2.5 font-mono-code text-xs text-neutral-500">{{ formatTime(rec.created_at) }}</td>
             <td class="px-3.5 py-2.5">
-              <Badge variant="cyan" class="font-mono-code">{{ rec.method }}</Badge>
+              <Badge variant="cyan" class="font-mono-code text-[11px]">{{ rec.method }}</Badge>
             </td>
-            <td class="max-w-md truncate px-3.5 py-2.5 font-mono-code text-slate-200">{{ rec.url }}</td>
+            <td class="max-w-md truncate px-3.5 py-2.5 font-mono-code text-neutral-900">{{ rec.url }}</td>
             <td class="px-3.5 py-2.5">
               <Badge
                 :variant="rec.status_code >= 200 && rec.status_code < 300 ? 'emerald' : rec.status_code === 429 || rec.status_code === 403 ? 'amber' : 'coral'"
-                class="font-mono-code"
+                class="font-mono-code text-[11px]"
               >
                 {{ rec.status_code }}
               </Badge>
             </td>
-            <td class="px-3.5 py-2.5 font-mono-code text-slate-400">{{ rec.latency_ms }} ms</td>
+            <td class="px-3.5 py-2.5 font-mono-code text-neutral-600 tabular-nums">{{ rec.latency_ms }} ms</td>
             <td class="px-3.5 py-2.5">
-              <Badge variant="emerald" class="text-[10px]">
+              <Badge variant="emerald" class="text-[11px]">
                 <Tag class="h-3 w-3" />
                 <span>{{ rec.dye_header || 'X-GatePilot-Dye' }}</span>
               </Badge>
@@ -2681,40 +2646,15 @@ onBeforeUnmount(() => {
         </tbody>
       </Table>
 
-      <!-- 流量分页栏 -->
-      <div
+      <!-- 流量服务端分页栏 -->
+      <PaginationBar
         v-if="trafficFilteredTotal > 0"
-        class="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E293B] pt-2.5 text-xs text-slate-400"
-      >
-        <span>
-          共 <strong class="font-mono-code text-slate-200">{{ trafficFilteredTotal }}</strong> 条流量，
-          第 <strong class="font-mono-code text-slate-200">{{ Math.min(trafficPage, trafficTotalPages) }}</strong> /
-          <strong class="font-mono-code text-slate-200">{{ trafficTotalPages }}</strong> 页
-          （点击任意行查看脱敏报文与 cURL 回放）
-        </span>
-        <div class="flex items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="sm"
-            class="h-7 px-2 text-xs"
-            :disabled="trafficPage <= 1"
-            @click="trafficPage = Math.max(1, trafficPage - 1)"
-          >
-            <ChevronLeft class="h-3.5 w-3.5" />
-            <span>上一页</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            class="h-7 px-2 text-xs"
-            :disabled="trafficPage >= trafficTotalPages"
-            @click="trafficPage = Math.min(trafficTotalPages, trafficPage + 1)"
-          >
-            <span>下一页</span>
-            <ChevronRight class="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </div>
+        :page="Math.min(trafficPage, trafficTotalPages)"
+        :page-size="trafficPageSize"
+        :total="trafficFilteredTotal"
+        :loading="loading"
+        @update:page="(p) => (trafficPage = p)"
+      />
     </Card>
 
     <!-- 页签 2：Agent 指挥台（ARTEX 风格：主控可交互 + Planner 轮次轨迹 + 各 Worker 独立轨迹） -->
@@ -2750,26 +2690,26 @@ onBeforeUnmount(() => {
     <!-- 战况播报右侧详情抽屉 -->
     <div
       v-if="selectedBroadcast"
-      class="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[1px]"
+      class="fixed inset-0 z-50 flex justify-end bg-neutral-900/35 backdrop-blur-[2px]"
       @click.self="selectedBroadcast = null"
     >
-      <div class="flex h-full w-full max-w-xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-2xl">
-        <div class="flex items-start justify-between gap-3 border-b border-[#1E293B] bg-[#0F172A]/90 px-5 py-3.5">
+      <div class="flex h-full w-full max-w-xl flex-col border-l border-neutral-200 bg-white shadow-[-16px_0_48px_rgba(9,9,11,0.14)]">
+        <div class="flex items-start justify-between gap-3 border-b border-neutral-200 bg-white px-5 py-3.5">
           <div class="min-w-0 space-y-1.5">
             <div class="flex flex-wrap items-center gap-1.5">
               <Badge :variant="BROADCAST_LEVEL_META[selectedBroadcast.level]?.badge ?? 'cyan'">
                 {{ BROADCAST_LEVEL_META[selectedBroadcast.level]?.label ?? selectedBroadcast.level }}
               </Badge>
-              <Badge variant="slate" class="text-[10px]">
+              <Badge variant="slate" class="text-[11px]">
                 {{ BROADCAST_CATEGORY_META[selectedBroadcast.category] ?? selectedBroadcast.category }}
               </Badge>
-              <Badge v-if="selectedBroadcast.worker" variant="outline" class="font-mono-code text-[10px]">
+              <Badge v-if="selectedBroadcast.worker" variant="outline" class="font-mono-code text-[11px]">
                 {{ selectedBroadcast.worker }}
               </Badge>
             </div>
-            <div class="font-mono-code text-[11px] text-slate-400">
+            <div class="font-mono-code text-xs text-neutral-500">
               时间：{{ formatTime(selectedBroadcast.created_at) }}
-              <span v-if="selectedBroadcastIndex >= 0" class="ml-2 text-slate-500">
+              <span v-if="selectedBroadcastIndex >= 0" class="ml-2 text-neutral-500">
                 (第 {{ selectedBroadcastIndex + 1 }} / {{ filteredBroadcasts.length }} 条)
               </span>
             </div>
@@ -2802,17 +2742,17 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="flex-1 space-y-4 overflow-y-auto p-5">
-          <h3 class="text-sm font-semibold leading-snug text-slate-100">
+        <div class="flex-1 space-y-4 overflow-y-auto bg-neutral-50/50 p-5">
+          <h3 class="text-sm font-semibold leading-snug text-neutral-950">
             {{ selectedBroadcast.title }}
           </h3>
           <div
             v-if="selectedBroadcast.detail"
-            class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4"
+            class="rounded-xl border border-neutral-200 bg-white p-4"
           >
             <MarkdownContent :content="selectedBroadcast.detail" />
           </div>
-          <div v-else class="text-xs text-slate-500">暂无更多详情内容。</div>
+          <div v-else class="text-xs text-neutral-500">暂无更多详情内容。</div>
         </div>
       </div>
     </div>
@@ -2820,12 +2760,12 @@ onBeforeUnmount(() => {
     <!-- 执行过程右侧详情抽屉（工具入参/返回结果 或 Planner 思考完整正文） -->
     <div
       v-if="selectedExecution"
-      class="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[1px]"
+      class="fixed inset-0 z-50 flex justify-end bg-neutral-900/35 backdrop-blur-[2px]"
       @click.self="selectedExecution = null"
     >
-      <div class="flex h-full w-full max-w-2xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-2xl">
+      <div class="flex h-full w-full max-w-2xl flex-col border-l border-neutral-200 bg-white shadow-[-16px_0_48px_rgba(9,9,11,0.14)]">
         <!-- 抽屉头部 -->
-        <div class="flex items-start justify-between gap-3 border-b border-[#1E293B] bg-[#0F172A]/90 px-5 py-3.5">
+        <div class="flex items-start justify-between gap-3 border-b border-neutral-200 bg-white px-5 py-3.5">
           <div class="min-w-0 space-y-1.5">
             <div class="flex flex-wrap items-center gap-2">
               <Badge
@@ -2847,24 +2787,24 @@ onBeforeUnmount(() => {
               </Badge>
               <span
                 v-if="getToolName(selectedExecution)"
-                class="rounded border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 font-mono-code text-xs font-semibold text-amber-300"
+                class="rounded-md border border-neutral-300 bg-neutral-100 px-2 py-0.5 font-mono-code text-xs font-semibold text-neutral-900"
               >
                 {{ getToolName(selectedExecution) }}
               </span>
-              <Badge v-if="selectedExecution.worker || selectedExecution.actor" variant="outline" class="font-mono-code text-[10px]">
+              <Badge v-if="selectedExecution.worker || selectedExecution.actor" variant="outline" class="font-mono-code text-[11px]">
                 {{ selectedExecution.worker || selectedExecution.actor }}
               </Badge>
               <Badge
                 v-if="selectedExecution.type === 'worker_tool_result' && getToolDurationMs(selectedExecution) !== null"
                 variant="slate"
-                class="font-mono-code text-[10px]"
+                class="font-mono-code text-[11px]"
               >
                 {{ getToolDurationMs(selectedExecution) }} ms
               </Badge>
             </div>
-            <div class="font-mono-code text-[11px] text-slate-400">
+            <div class="font-mono-code text-xs text-neutral-500">
               时间：{{ formatTime(selectedExecution.created_at) }}
-              <span v-if="selectedExecutionIndex >= 0" class="ml-2 text-slate-500">
+              <span v-if="selectedExecutionIndex >= 0" class="ml-2 text-neutral-500">
                 (第 {{ selectedExecutionIndex + 1 }} / {{ activeExecutionList.length }} 条)
               </span>
             </div>
@@ -2898,63 +2838,63 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 抽屉内容区 -->
-        <div class="flex-1 space-y-4 overflow-y-auto p-5">
+        <div class="flex-1 space-y-4 overflow-y-auto bg-neutral-50/50 p-5">
           <template v-if="selectedExecution.type === 'worker_tool_result'">
             <!-- 调用参数 -->
             <div class="space-y-1.5">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-cyan-300">调用参数（Arguments）</span>
+                <span class="text-xs font-semibold text-neutral-950">调用参数（Arguments）</span>
                 <Button
                   v-if="getToolArguments(selectedExecution)"
                   variant="ghost"
                   size="sm"
-                  class="h-6 px-2 text-[11px] text-slate-400 hover:text-slate-100"
+                  class="h-7 px-2 text-xs text-neutral-600 hover:text-neutral-950"
                   @click="copyExecutionText('args', formatPrettyText(getToolArguments(selectedExecution)))"
                 >
-                  <Check v-if="copiedField === 'args'" class="h-3 w-3 text-emerald-400" />
+                  <Check v-if="copiedField === 'args'" class="h-3 w-3 text-emerald-600" />
                   <Copy v-else class="h-3 w-3" />
                   <span>{{ copiedField === 'args' ? '已复制' : '复制' }}</span>
                 </Button>
               </div>
-              <pre class="max-h-72 overflow-auto rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-3.5 font-mono-code text-xs leading-relaxed text-slate-200 whitespace-pre-wrap break-all">{{ formatPrettyText(getToolArguments(selectedExecution)) || '（无入参）' }}</pre>
+              <pre class="max-h-72 overflow-auto rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 font-mono-code text-xs leading-relaxed text-neutral-900 whitespace-pre-wrap break-all">{{ formatPrettyText(getToolArguments(selectedExecution)) || '（无入参）' }}</pre>
             </div>
 
             <!-- 返回结果 -->
             <div class="space-y-1.5">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-emerald-300">返回结果（Result）</span>
+                <span class="text-xs font-semibold text-neutral-950">返回结果（Result）</span>
                 <Button
                   v-if="getToolResultPreview(selectedExecution)"
                   variant="ghost"
                   size="sm"
-                  class="h-6 px-2 text-[11px] text-slate-400 hover:text-slate-100"
+                  class="h-7 px-2 text-xs text-neutral-600 hover:text-neutral-950"
                   @click="copyExecutionText('result', formatPrettyText(getToolResultPreview(selectedExecution)))"
                 >
-                  <Check v-if="copiedField === 'result'" class="h-3 w-3 text-emerald-400" />
+                  <Check v-if="copiedField === 'result'" class="h-3 w-3 text-emerald-600" />
                   <Copy v-else class="h-3 w-3" />
                   <span>{{ copiedField === 'result' ? '已复制' : '复制' }}</span>
                 </Button>
               </div>
-              <pre class="max-h-[28rem] overflow-auto rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-3.5 font-mono-code text-xs leading-relaxed text-slate-200 whitespace-pre-wrap break-all">{{ formatPrettyText(getToolResultPreview(selectedExecution)) || '（无输出内容）' }}</pre>
+              <pre class="max-h-[28rem] overflow-auto rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 font-mono-code text-xs leading-relaxed text-neutral-900 whitespace-pre-wrap break-all">{{ formatPrettyText(getToolResultPreview(selectedExecution)) || '（无输出内容）' }}</pre>
             </div>
           </template>
 
           <template v-else>
             <div class="space-y-2">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-purple-300">Planner 规划思考正文</span>
+                <span class="text-xs font-semibold text-neutral-950">Planner 规划思考正文</span>
                 <Button
                   variant="ghost"
                   size="sm"
-                  class="h-6 px-2 text-[11px] text-slate-400 hover:text-slate-100"
+                  class="h-7 px-2 text-xs text-neutral-600 hover:text-neutral-950"
                   @click="copyExecutionText('think', selectedExecution.summary || selectedExecution.detail || selectedExecution.title)"
                 >
-                  <Check v-if="copiedField === 'think'" class="h-3 w-3 text-emerald-400" />
+                  <Check v-if="copiedField === 'think'" class="h-3 w-3 text-emerald-600" />
                   <Copy v-else class="h-3 w-3" />
                   <span>{{ copiedField === 'think' ? '已复制' : '复制' }}</span>
                 </Button>
               </div>
-              <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4">
+              <div class="rounded-xl border border-neutral-200 bg-white p-4">
                 <MarkdownContent :content="selectedExecution.summary || selectedExecution.detail || selectedExecution.title" />
               </div>
             </div>
@@ -2963,15 +2903,15 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 发现短板右侧详情抽屉（产品级结构化漏洞报告：业务风险 -> 技术成因 -> 复现步骤 -> 修复建议 -> 流量证据） -->
+    <!-- 发现短板右侧详情抽屉（保持 z-50 低于 Drawer.vue 的 z-[70]，确保点击流量证据可正常弹出 TrafficReplayDrawer） -->
     <div
       v-if="selectedFinding"
-      class="fixed inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-[2px]"
+      class="fixed inset-0 z-50 flex justify-end bg-neutral-900/35 backdrop-blur-[2px]"
       @click.self="selectedFinding = null"
     >
-      <div class="flex h-full w-full max-w-2xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-[-24px_0_80px_rgba(2,6,23,0.95)]">
+      <div class="flex h-full w-full max-w-2xl flex-col border-l border-neutral-200 bg-white shadow-[-16px_0_48px_rgba(9,9,11,0.16)]">
         <!-- 抽屉顶栏 -->
-        <div class="border-b border-[#1E293B] bg-[#0F172A]/90 px-6 py-4 space-y-3">
+        <div class="border-b border-neutral-200 bg-white px-6 py-4 space-y-3">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0 space-y-1.5">
               <div class="flex flex-wrap items-center gap-2">
@@ -2985,11 +2925,11 @@ onBeforeUnmount(() => {
                 >
                   复测：{{ RETEST_STATUS_META[selectedFinding.retest_status]?.label ?? selectedFinding.retest_status }}
                 </Badge>
-                <span v-if="selectedFindingIndex >= 0" class="font-mono-code text-[11px] text-slate-400">
+                <span v-if="selectedFindingIndex >= 0" class="font-mono-code text-xs text-neutral-500">
                   第 {{ selectedFindingIndex + 1 }} / {{ filteredFindings.length }} 条
                 </span>
               </div>
-              <h3 class="text-base font-semibold leading-snug text-slate-100">{{ selectedFinding.title }}</h3>
+              <h3 class="text-base font-semibold leading-snug text-neutral-950">{{ selectedFinding.title }}</h3>
             </div>
 
             <div class="flex shrink-0 items-center gap-1">
@@ -3020,37 +2960,37 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 结构化元信息条 -->
-          <div class="grid grid-cols-3 gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/75 px-3 py-2 text-[11px]">
+          <div class="grid grid-cols-3 gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs">
             <div class="min-w-0">
-              <div class="text-[10px] text-slate-500">受影响入口</div>
-              <div class="mt-0.5 truncate font-mono-code text-cyan-300" :title="selectedFinding.entry_point">
+              <div class="text-[11px] text-neutral-500">受影响入口</div>
+              <div class="mt-0.5 truncate font-mono-code font-medium text-neutral-950" :title="selectedFinding.entry_point">
                 {{ selectedFinding.entry_point || '未知入口' }}
               </div>
             </div>
             <div class="min-w-0">
-              <div class="text-[10px] text-slate-500">认证 / 交互方式</div>
-              <div class="mt-0.5 truncate text-slate-200">{{ selectedFinding.auth_method || '未分类' }}</div>
+              <div class="text-[11px] text-neutral-500">认证 / 交互方式</div>
+              <div class="mt-0.5 truncate text-neutral-800">{{ selectedFinding.auth_method || '未分类' }}</div>
             </div>
             <div class="min-w-0">
-              <div class="text-[10px] text-slate-500">短板编号</div>
-              <div class="mt-0.5 truncate font-mono-code text-slate-400">{{ selectedFinding.id }}</div>
+              <div class="text-[11px] text-neutral-500">短板编号</div>
+              <div class="mt-0.5 truncate font-mono-code text-neutral-600">{{ selectedFinding.id }}</div>
             </div>
           </div>
         </div>
 
         <!-- 抽屉主体 -->
-        <div class="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+        <div class="flex-1 space-y-5 overflow-y-auto bg-neutral-50/50 px-6 py-5">
           <!-- 01. 业务风险与潜在损失 -->
           <section class="space-y-2">
-            <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-amber-300">
-              <span class="font-mono-code text-[10px] text-amber-400/70">01</span>
+            <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-neutral-950">
+              <span class="font-mono-code text-[11px] text-neutral-500">01</span>
               <span>业务风险与潜在损失</span>
             </div>
-            <div class="rounded-xl border border-amber-500/30 border-l-4 border-l-amber-400 bg-amber-500/[0.06] p-4 space-y-1.5">
-              <div class="text-sm font-semibold text-amber-200">
+            <div class="rounded-xl border border-amber-300 bg-amber-50/60 p-4 space-y-1.5">
+              <div class="text-sm font-semibold text-amber-900">
                 {{ deriveBusinessRisk(selectedFinding).headline }}
               </div>
-              <p class="text-xs leading-relaxed text-slate-200">
+              <p class="text-xs leading-relaxed text-neutral-800">
                 {{ deriveBusinessRisk(selectedFinding).impact }}
               </p>
             </div>
@@ -3058,11 +2998,11 @@ onBeforeUnmount(() => {
 
           <!-- 02. 技术成因分析 -->
           <section class="space-y-2">
-            <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-cyan-300">
-              <span class="font-mono-code text-[10px] text-cyan-400/70">02</span>
+            <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-neutral-950">
+              <span class="font-mono-code text-[11px] text-neutral-500">02</span>
               <span>技术成因分析</span>
             </div>
-            <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4">
+            <div class="rounded-xl border border-neutral-200 bg-white p-4">
               <MarkdownContent :content="parsedSelectedFinding.technicalCause" />
             </div>
           </section>
@@ -3070,34 +3010,34 @@ onBeforeUnmount(() => {
           <!-- 03. 复现与验证步骤 -->
           <section v-if="parsedSelectedFinding.reproSteps.length" class="space-y-2">
             <div class="flex items-center justify-between">
-              <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-sky-300">
-                <span class="font-mono-code text-[10px] text-sky-400/70">03</span>
+              <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-neutral-950">
+                <span class="font-mono-code text-[11px] text-neutral-500">03</span>
                 <span>复现与验证步骤</span>
               </div>
-              <span class="font-mono-code text-[11px] text-slate-500">
+              <span class="font-mono-code text-xs text-neutral-500">
                 共 {{ parsedSelectedFinding.reproSteps.length }} 步
               </span>
             </div>
-            <div class="space-y-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/65 p-4">
+            <div class="space-y-2 rounded-xl border border-neutral-200 bg-white p-4">
               <div
                 v-for="(step, idx) in parsedSelectedFinding.reproSteps"
                 :key="idx"
-                class="flex items-start gap-3 rounded-lg border border-[#1E293B]/80 bg-[#020617]/75 p-3"
+                class="flex items-start gap-3 rounded-lg border border-neutral-200 bg-neutral-50 p-3"
               >
-                <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-500/15 font-mono-code text-[10px] font-semibold text-sky-300">
+                <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-neutral-950 font-mono-code text-[11px] font-semibold text-white">
                   {{ idx + 1 }}
                 </span>
                 <div class="min-w-0 flex-1 space-y-2">
-                  <p class="break-words text-xs leading-relaxed text-slate-200">{{ step.text }}</p>
+                  <p class="break-words text-xs leading-relaxed text-neutral-900">{{ step.text }}</p>
                   <div v-if="step.trafficIds.length" class="flex flex-wrap gap-1.5">
                     <button
                       v-for="tid in step.trafficIds"
                       :key="tid"
                       type="button"
-                      class="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono-code text-[10px] text-cyan-300 transition-colors hover:bg-cyan-500/20 cursor-pointer"
+                      class="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2 py-0.5 font-mono-code text-[11px] text-neutral-800 transition-colors hover:border-neutral-950 hover:bg-neutral-950 hover:text-white cursor-pointer"
                       @click="openTrafficById(tid)"
                     >
-                      <ExternalLink class="h-2.5 w-2.5" />
+                      <ExternalLink class="h-3 w-3" />
                       <span>查看流量 {{ tid }}</span>
                     </button>
                   </div>
@@ -3108,11 +3048,11 @@ onBeforeUnmount(() => {
 
           <!-- 04. 修复建议 -->
           <section class="space-y-2">
-            <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-emerald-300">
-              <span class="font-mono-code text-[10px] text-emerald-400/70">{{ parsedSelectedFinding.reproSteps.length ? '04' : '03' }}</span>
+            <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-neutral-950">
+              <span class="font-mono-code text-[11px] text-neutral-500">{{ parsedSelectedFinding.reproSteps.length ? '04' : '03' }}</span>
               <span>修复建议</span>
             </div>
-            <div class="rounded-xl border border-emerald-500/25 border-l-4 border-l-emerald-400 bg-emerald-500/[0.05] p-4">
+            <div class="rounded-xl border border-emerald-300 bg-emerald-50/50 p-4">
               <MarkdownContent :content="selectedFinding.remediation || '请补充服务端频控与校验闭环。'" />
             </div>
           </section>
@@ -3120,12 +3060,12 @@ onBeforeUnmount(() => {
           <!-- 05. 关联染色流量证据与复测 -->
           <section class="space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-slate-200">
-                <span class="font-mono-code text-[10px] text-slate-500">{{ parsedSelectedFinding.reproSteps.length ? '05' : '04' }}</span>
+              <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-neutral-950">
+                <span class="font-mono-code text-[11px] text-neutral-500">{{ parsedSelectedFinding.reproSteps.length ? '05' : '04' }}</span>
                 <span>染色流量证据（{{ selectedFinding.evidence_ids?.length || 0 }} 条）</span>
               </div>
               <Button
-                variant="cyan"
+                variant="primary"
                 size="sm"
                 :disabled="retestingId === selectedFinding.id"
                 @click="handleRetest(selectedFinding)"
@@ -3135,33 +3075,33 @@ onBeforeUnmount(() => {
               </Button>
             </div>
 
-            <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/70 p-4 space-y-3">
+            <div class="rounded-xl border border-neutral-200 bg-white p-4 space-y-3">
               <template v-if="selectedFinding.evidence_ids?.length">
                 <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   <button
                     v-for="(eid, i) in (showAllEvidence ? selectedFinding.evidence_ids : selectedFinding.evidence_ids.slice(0, 6))"
                     :key="eid"
                     type="button"
-                    class="flex items-center justify-between gap-1.5 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2.5 py-2 text-left font-mono-code text-[11px] text-cyan-300 transition-colors hover:border-cyan-500/50 hover:bg-cyan-500/10 cursor-pointer"
+                    class="flex items-center justify-between gap-1.5 rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 py-2 text-left font-mono-code text-xs text-neutral-900 transition-colors hover:border-neutral-950 hover:bg-neutral-950 hover:text-white cursor-pointer"
                     :title="`点击查看完整脱敏报文：${eid}`"
                     @click="openTrafficById(eid)"
                   >
                     <span class="truncate">#{{ i + 1 }} {{ eid.slice(0, 12) }}</span>
-                    <ExternalLink class="h-3 w-3 shrink-0 text-slate-400" />
+                    <ExternalLink class="h-3 w-3 shrink-0 opacity-70" />
                   </button>
                 </div>
                 <button
                   v-if="selectedFinding.evidence_ids.length > 6"
                   type="button"
-                  class="text-xs font-medium text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                  class="text-xs font-medium text-neutral-800 hover:text-neutral-950 hover:underline cursor-pointer"
                   @click="showAllEvidence = !showAllEvidence"
                 >
                   {{ showAllEvidence ? '收起部分证据' : `展开全部 ${selectedFinding.evidence_ids.length} 条流量证据` }}
                 </button>
               </template>
-              <div v-else class="text-xs text-slate-500">暂未关联具体录制流量 ID。</div>
+              <div v-else class="text-xs text-neutral-500">暂未关联具体录制流量 ID。</div>
 
-              <div v-if="selectedFinding.retest_note" class="rounded-lg border border-[#1E293B] bg-[#020617]/80 px-3 py-2 text-[11px] text-slate-300">
+              <div v-if="selectedFinding.retest_note" class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700">
                 最近复测记录（{{ formatTime(selectedFinding.retested_at) }}）：{{ selectedFinding.retest_note }}
               </div>
             </div>

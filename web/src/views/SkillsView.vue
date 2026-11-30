@@ -13,7 +13,9 @@ import {
 } from 'lucide-vue-next'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
 import Input from '@/components/ui/Input.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
 import { createSkill, deleteSkill, listSkills, updateSkill } from '@/api/client'
 import type { SkillItem } from '@/api/types'
 
@@ -259,40 +261,33 @@ onMounted(() => {
 
 <template>
   <div class="space-y-4">
-    <!-- 紧凑页头 -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex min-w-0 items-center gap-3">
-        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
-          <BookOpen class="h-4 w-4" />
-        </div>
-        <div class="min-w-0">
-          <div class="flex items-center gap-2.5">
-            <h1 class="text-lg font-semibold tracking-tight text-slate-100">攻防技能管理</h1>
-            <Badge variant="emerald" class="font-mono-code text-[11px] tabular-nums">
-              已启用 {{ enabledCount }} / {{ skills.length }}
-            </Badge>
-          </div>
-          <p class="truncate text-xs text-slate-400">
-            维护注册防护红队领域知识与方法论 Skill，已启用的技能将自动注入 Planner 与 Worker 上下文
-          </p>
-        </div>
-      </div>
-
-      <Button variant="outline" size="sm" :disabled="loading" @click="loadSkills()">
-        <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
-        <span>刷新</span>
-      </Button>
-    </div>
+    <!-- 统一页头 -->
+    <PageHeader
+      title="攻防技能管理"
+      subtitle="维护注册防护红队领域知识与方法论 Skill，已启用的技能将自动注入 Planner 与 Worker 上下文"
+    >
+      <template #badge>
+        <Badge variant="emerald" class="font-mono-code text-[11px] tabular-nums">
+          已启用 {{ enabledCount }} / {{ skills.length }}
+        </Badge>
+      </template>
+      <template #actions>
+        <Button variant="outline" size="sm" :disabled="loading" @click="loadSkills()">
+          <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
+          <span>刷新</span>
+        </Button>
+      </template>
+    </PageHeader>
 
     <!-- 反馈提示条 -->
     <div
       v-if="errorMsg"
-      class="flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs text-red-300"
+      class="flex items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs text-red-700"
     >
       <span>{{ errorMsg }}</span>
       <button
         type="button"
-        class="rounded p-0.5 text-red-300/80 hover:bg-red-500/20 hover:text-red-200 cursor-pointer"
+        class="rounded p-0.5 text-red-600/80 hover:bg-red-100 hover:text-red-800 cursor-pointer"
         aria-label="关闭错误提示"
         @click="errorMsg = ''"
       >
@@ -301,12 +296,12 @@ onMounted(() => {
     </div>
     <div
       v-if="feedbackMsg"
-      class="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300"
+      class="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800"
     >
       <span>{{ feedbackMsg }}</span>
       <button
         type="button"
-        class="rounded p-0.5 text-emerald-300/80 hover:bg-emerald-500/20 hover:text-emerald-200 cursor-pointer"
+        class="rounded p-0.5 text-emerald-700/80 hover:bg-emerald-100 hover:text-emerald-900 cursor-pointer"
         aria-label="关闭反馈提示"
         @click="feedbackMsg = ''"
       >
@@ -318,15 +313,15 @@ onMounted(() => {
     <div class="flex flex-col gap-4 lg:flex-row lg:items-start">
       <!-- 左侧技能列表轨 (w-72) -->
       <aside class="w-full lg:w-72 lg:shrink-0">
-        <div class="overflow-hidden rounded-xl border border-[#1E293B] bg-[#0F172A]/70">
+        <div class="overflow-hidden rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
           <!-- 搜索框 + 新建技能按钮 -->
-          <div class="space-y-2 border-b border-[#1E293B] p-2.5">
+          <div class="space-y-2 border-b border-neutral-200 p-2.5">
             <Button variant="primary" size="sm" class="w-full justify-center" @click="startCreate">
               <Plus class="h-3.5 w-3.5" />
               <span>新建技能</span>
             </Button>
             <div class="relative">
-              <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-500" />
+              <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-neutral-400" />
               <Input
                 v-model="keyword"
                 placeholder="搜索技能名称或分类..."
@@ -335,7 +330,7 @@ onMounted(() => {
               <button
                 v-if="keyword"
                 type="button"
-                class="absolute top-2 right-2 rounded p-0.5 text-slate-500 hover:text-slate-200 cursor-pointer"
+                class="absolute top-2 right-2 rounded p-0.5 text-neutral-400 hover:text-neutral-700 cursor-pointer"
                 aria-label="清空搜索"
                 @click="keyword = ''"
               >
@@ -349,23 +344,22 @@ onMounted(() => {
             <!-- 新建草稿占位项 -->
             <div
               v-if="isCreating"
-              class="relative rounded-lg border border-cyan-500/45 bg-cyan-500/10 px-3 py-2.5"
+              class="relative rounded-lg border border-neutral-950 bg-neutral-950 px-3 py-2.5 text-white"
             >
-              <span class="absolute top-2 bottom-2 left-0 w-0.5 rounded-full bg-cyan-400" />
               <div class="flex items-center justify-between gap-2">
-                <span class="truncate text-xs font-semibold text-cyan-200">
+                <span class="truncate text-xs font-semibold text-white">
                   {{ formName.trim() || '未命名新技能' }}
                 </span>
                 <Badge variant="amber" class="shrink-0 text-[10px]">新建中</Badge>
               </div>
-              <div class="mt-1 text-[11px] text-slate-400">
+              <div class="mt-1 text-[11px] text-neutral-300">
                 {{ formCategory.trim() || '自定义攻防' }}
               </div>
             </div>
 
             <div
               v-if="!filteredSkills.length && !loading && !isCreating"
-              class="px-3 py-8 text-center text-xs text-slate-500"
+              class="px-3 py-8 text-center text-xs text-neutral-500"
             >
               {{ keyword ? '未找到匹配的技能' : '暂无技能配置' }}
             </div>
@@ -377,19 +371,17 @@ onMounted(() => {
               class="group relative flex w-full flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition-all duration-150 cursor-pointer"
               :class="[
                 !isCreating && selectedSkillId === skill.id
-                  ? 'border-cyan-500/45 bg-cyan-500/10 text-slate-100'
-                  : 'border-transparent bg-transparent text-slate-300 hover:border-[#1E293B] hover:bg-[#1E293B]/45',
-                !skill.enabled && 'opacity-65',
+                  ? 'border-neutral-950 bg-neutral-950 text-white'
+                  : 'border-transparent bg-transparent text-neutral-700 hover:border-neutral-200 hover:bg-neutral-50',
+                !skill.enabled && 'opacity-60',
               ]"
               @click="selectSkill(skill)"
             >
-              <span
-                v-if="!isCreating && selectedSkillId === skill.id"
-                class="absolute top-2 bottom-2 left-0 w-0.5 rounded-full bg-cyan-400"
-              />
-
               <div class="flex items-center justify-between gap-2">
-                <span class="truncate text-xs font-semibold text-slate-100">
+                <span
+                  class="truncate text-xs font-semibold"
+                  :class="!isCreating && selectedSkillId === skill.id ? 'text-white' : 'text-neutral-950'"
+                >
                   {{ skill.name }}
                 </span>
 
@@ -402,26 +394,54 @@ onMounted(() => {
                   :disabled="togglingId === skill.id"
                   class="relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors duration-150 disabled:opacity-50 cursor-pointer"
                   :class="
-                    skill.enabled
-                      ? 'border-emerald-500/60 bg-emerald-500/25'
-                      : 'border-[#334155] bg-[#020617]'
+                    !isCreating && selectedSkillId === skill.id
+                      ? skill.enabled
+                        ? 'border-white bg-white'
+                        : 'border-white/30 bg-white/15'
+                      : skill.enabled
+                        ? 'border-neutral-950 bg-neutral-950'
+                        : 'border-neutral-300 bg-neutral-200'
                   "
                   @click.stop="handleToggle(skill)"
                 >
                   <span
                     class="inline-block h-2.5 w-2.5 rounded-full transition-transform duration-150"
-                    :class="skill.enabled ? 'translate-x-3.5 bg-emerald-300' : 'translate-x-0.5 bg-slate-500'"
+                    :class="
+                      !isCreating && selectedSkillId === skill.id
+                        ? skill.enabled
+                          ? 'translate-x-3.5 bg-neutral-950'
+                          : 'translate-x-0.5 bg-white/70'
+                        : skill.enabled
+                          ? 'translate-x-3.5 bg-white'
+                          : 'translate-x-0.5 bg-white'
+                    "
                   />
                 </button>
               </div>
 
               <div class="flex flex-wrap items-center gap-1.5">
-                <Badge variant="slate" class="px-1.5 py-0 text-[10px]">
+                <span
+                  class="inline-flex items-center rounded-md border px-1.5 py-0 text-[10px] font-medium leading-4"
+                  :class="
+                    !isCreating && selectedSkillId === skill.id
+                      ? 'border-white/25 bg-white/10 text-neutral-200'
+                      : 'border-neutral-200 bg-neutral-100 text-neutral-700'
+                  "
+                >
                   {{ skill.category || '未分类' }}
-                </Badge>
-                <Badge :variant="skill.builtin ? 'purple' : 'cyan'" class="px-1.5 py-0 text-[10px]">
+                </span>
+                <span
+                  class="inline-flex items-center rounded-md border px-1.5 py-0 text-[10px] font-medium leading-4"
+                  :class="
+                    !isCreating && selectedSkillId === skill.id
+                      ? 'border-white/25 bg-white/15 text-white'
+                      : skill.builtin
+                        ? 'border-neutral-300 bg-neutral-200/80 text-neutral-900'
+                        : 'border-neutral-900 bg-neutral-900 text-white'
+                  "
+                >
                   {{ skill.builtin ? '内置' : '自定义' }}
-                </Badge>
+                </span>
               </div>
             </button>
           </div>
@@ -429,24 +449,29 @@ onMounted(() => {
       </aside>
 
       <!-- 右侧内联编辑工作区 -->
-      <section class="min-w-0 flex-1 overflow-hidden rounded-xl border border-[#1E293B] bg-[#0F172A]/70">
-        <div
+      <section class="min-w-0 flex-1 overflow-hidden rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
+        <EmptyState
           v-if="!selectedSkill && !isCreating"
-          class="flex min-h-[480px] flex-col items-center justify-center gap-3 p-8 text-center text-xs text-slate-500"
+          class="min-h-[480px] border-0"
+          title="尚未选择攻防技能"
+          description="从左侧选择一个技能查看或编辑，或点击「新建技能」添加自定义方法论"
         >
-          <BookOpen class="h-8 w-8 text-slate-600" />
-          <p>从左侧选择一个技能查看或编辑，或点击「新建技能」添加自定义方法论</p>
-          <Button variant="primary" size="sm" @click="startCreate">
-            <Plus class="h-3.5 w-3.5" />
-            <span>新建技能</span>
-          </Button>
-        </div>
+          <template #icon>
+            <BookOpen class="h-5 w-5" />
+          </template>
+          <template #action>
+            <Button variant="primary" size="sm" @click="startCreate">
+              <Plus class="h-3.5 w-3.5" />
+              <span>新建技能</span>
+            </Button>
+          </template>
+        </EmptyState>
 
         <template v-else>
           <!-- 顶部操作栏 -->
-          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] bg-[#020617]/55 px-5 py-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50/80 px-5 py-3.5">
             <div class="flex min-w-0 flex-wrap items-center gap-2.5">
-              <h2 class="truncate text-base font-semibold text-slate-100">
+              <h2 class="truncate text-base font-semibold text-neutral-950">
                 {{ isCreating ? '新建自定义技能' : selectedSkill?.name }}
               </h2>
               <Badge
@@ -464,7 +489,7 @@ onMounted(() => {
                 {{ selectedSkill.builtin ? '内置技能' : '自定义技能' }}
               </Badge>
 
-              <div class="ml-1 flex items-center gap-2 border-l border-[#1E293B] pl-3">
+              <div class="ml-1 flex items-center gap-2 border-l border-neutral-200 pl-3">
                 <button
                   type="button"
                   role="switch"
@@ -473,17 +498,17 @@ onMounted(() => {
                   class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer"
                   :class="
                     formEnabled
-                      ? 'border-emerald-500/60 bg-emerald-500/25'
-                      : 'border-[#334155] bg-[#020617]'
+                      ? 'border-neutral-950 bg-neutral-950'
+                      : 'border-neutral-300 bg-neutral-200'
                   "
                   @click="formEnabled = !formEnabled"
                 >
                   <span
-                    class="inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150"
-                    :class="formEnabled ? 'translate-x-4 bg-emerald-300' : 'translate-x-0.5 bg-slate-500'"
+                    class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150"
+                    :class="formEnabled ? 'translate-x-4' : 'translate-x-0.5'"
                   />
                 </button>
-                <span class="text-xs" :class="formEnabled ? 'text-emerald-300' : 'text-slate-500'">
+                <span class="text-xs font-medium" :class="formEnabled ? 'text-neutral-950' : 'text-neutral-500'">
                   {{ formEnabled ? '已启用' : '已禁用' }}
                 </span>
               </div>
@@ -538,11 +563,11 @@ onMounted(() => {
           </div>
 
           <!-- 元数据编辑区 -->
-          <div class="border-b border-[#1E293B] px-5 py-4">
+          <div class="border-b border-neutral-200 px-5 py-4">
             <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div>
-                <label class="mb-1.5 block text-xs font-medium text-slate-300">
-                  技能名称 <span class="text-red-400">*</span>
+                <label class="mb-1.5 block text-xs font-medium text-neutral-700">
+                  技能名称 <span class="text-red-600">*</span>
                 </label>
                 <Input
                   v-model="formName"
@@ -551,7 +576,7 @@ onMounted(() => {
                 />
               </div>
               <div>
-                <label class="mb-1.5 block text-xs font-medium text-slate-300">分类标签</label>
+                <label class="mb-1.5 block text-xs font-medium text-neutral-700">分类标签</label>
                 <Input
                   v-model="formCategory"
                   placeholder="例如：频控对抗 / 人机验证 / 资产测绘"
@@ -559,7 +584,7 @@ onMounted(() => {
                 />
               </div>
               <div class="sm:col-span-2">
-                <label class="mb-1.5 block text-xs font-medium text-slate-300">简要说明</label>
+                <label class="mb-1.5 block text-xs font-medium text-neutral-700">简要说明</label>
                 <Input
                   v-model="formDescription"
                   placeholder="一句话概括该技能的适用场景、探测目标与前置条件"
@@ -572,11 +597,11 @@ onMounted(() => {
           <!-- 全高 Markdown 内容编辑器 -->
           <div class="space-y-2 p-5">
             <div class="flex items-center justify-between gap-2">
-              <label class="flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                <FileCode2 class="h-3.5 w-3.5 text-cyan-400" />
-                <span>技能 Markdown 内容 <span class="text-red-400">*</span></span>
+              <label class="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+                <FileCode2 class="h-3.5 w-3.5 text-neutral-700" />
+                <span>技能 Markdown 内容 <span class="text-red-600">*</span></span>
               </label>
-              <span class="font-mono-code text-[11px] text-slate-500 tabular-nums">
+              <span class="font-mono-code text-[11px] text-neutral-500 tabular-nums">
                 {{ contentStats.chars.toLocaleString() }} 字符 · {{ contentStats.lines }} 行
               </span>
             </div>
@@ -584,7 +609,7 @@ onMounted(() => {
             <textarea
               v-model="formContent"
               placeholder="使用 Markdown 编写注册防护探测方法论、绕过检查清单与证据判定标准..."
-              class="min-h-[420px] w-full resize-y rounded-xl border border-[#1E293B] bg-[#020617] p-4 font-mono-code text-xs leading-relaxed text-slate-100 placeholder:text-slate-600 transition-colors focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+              class="min-h-[420px] w-full resize-y rounded-xl border border-neutral-300 bg-white p-4 font-mono-code text-xs leading-relaxed text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
             />
           </div>
         </template>

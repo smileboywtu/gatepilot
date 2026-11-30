@@ -28,7 +28,7 @@ const emit = defineEmits<{
   <div
     :class="
       cn(
-        'inline-flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#020617] p-1',
+        'inline-flex flex-wrap items-center gap-1 rounded-lg border border-neutral-200 bg-neutral-200/70 p-1',
         props.class,
       )
     "
@@ -39,10 +39,10 @@ const emit = defineEmits<{
       type="button"
       :class="
         cn(
-          'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-all cursor-pointer',
+          'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all cursor-pointer',
           modelValue === item.id
-            ? 'bg-[#1E293B] text-cyan-300 shadow-sm'
-            : 'text-slate-400 hover:text-slate-200',
+            ? 'bg-neutral-950 text-white shadow-xs'
+            : 'text-neutral-700 hover:bg-white/70 hover:text-neutral-950',
         )
       "
       @click="emit('update:modelValue', item.id)"
@@ -50,11 +50,13 @@ const emit = defineEmits<{
       <span>{{ item.label }}</span>
       <span
         v-if="item.badge !== undefined"
-        class="rounded px-1.5 py-0.5 font-mono-code text-[10px]"
+        class="rounded px-1.5 py-0.5 font-mono-code text-[11px] leading-none tabular-nums"
         :class="
           item.badgeAlert
-            ? 'animate-pulse bg-red-500/25 font-semibold text-red-200 ring-1 ring-red-500/50'
-            : 'bg-[#0F172A] text-slate-300'
+            ? 'bg-red-600 font-semibold text-white'
+            : modelValue === item.id
+              ? 'bg-white/20 text-white'
+              : 'bg-white text-neutral-700'
         "
       >
         {{ item.badge }}

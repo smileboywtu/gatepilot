@@ -122,11 +122,11 @@ watch(
   >
     <div class="flex h-full min-h-[calc(100vh-140px)] flex-col gap-4">
       <!-- 只读无打扰说明横幅 -->
-      <div class="flex items-start gap-2.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3.5 py-3 text-xs text-cyan-100">
-        <Eye class="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+      <div class="flex items-start gap-2.5 rounded-xl border border-neutral-200 bg-white px-3.5 py-3 text-xs text-neutral-700 shadow-[0_1px_2px_rgba(9,9,11,0.04)]">
+        <Eye class="mt-0.5 h-4 w-4 shrink-0 text-neutral-900" />
         <div class="space-y-1">
-          <div class="font-semibold text-cyan-200">只读实时态势 · 零干扰探索执行</div>
-          <p class="leading-relaxed text-cyan-100/85">
+          <div class="font-semibold text-neutral-950">只读实时态势 · 零干扰探索执行</div>
+          <p class="leading-relaxed text-neutral-600">
             只读当前任务实时态势，绝不干扰正在运行的探索流程，适合随时了解进展、风险与修复建议。
           </p>
         </div>
@@ -135,14 +135,14 @@ watch(
       <!-- 4 个通俗快捷问题胶囊 -->
       <div class="space-y-2">
         <div class="flex items-center justify-between">
-          <span class="flex items-center gap-1.5 text-xs font-medium text-slate-300">
-            <Sparkles class="h-3.5 w-3.5 text-purple-400" />
+          <span class="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+            <Sparkles class="h-3.5 w-3.5 text-neutral-700" />
             <span>快捷提问</span>
           </span>
           <Button
             variant="ghost"
             size="sm"
-            class="h-7 px-2 text-[11px]"
+            class="h-7 px-2 text-xs"
             :disabled="loadingHistory"
             @click="loadHistory"
           >
@@ -156,7 +156,7 @@ watch(
             :key="q"
             type="button"
             :disabled="asking"
-            class="rounded-full border border-[#1E293B] bg-[#0F172A] px-3 py-1.5 text-xs text-slate-200 transition-all hover:border-cyan-500/50 hover:bg-cyan-500/12 hover:text-cyan-200 disabled:opacity-50 cursor-pointer"
+            class="rounded-full border border-neutral-300 bg-white px-3 py-1.5 text-xs text-neutral-800 transition-colors hover:border-neutral-950 hover:bg-neutral-950 hover:text-white disabled:opacity-50 cursor-pointer"
             @click="submitQuestion(q)"
           >
             {{ q }}
@@ -167,18 +167,18 @@ watch(
       <!-- 错误提示 -->
       <div
         v-if="errorMsg"
-        class="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300"
+        class="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
       >
         {{ errorMsg }}
       </div>
 
       <!-- 历史问答列表 -->
-      <div class="flex-1 space-y-4 overflow-y-auto rounded-xl border border-[#1E293B] bg-[#0F172A]/55 p-4">
+      <div class="flex-1 space-y-4 overflow-y-auto rounded-xl border border-neutral-200 bg-neutral-50 p-4">
         <div
           v-if="loadingHistory && !qaList.length"
-          class="flex items-center justify-center gap-2 py-12 text-xs text-slate-400"
+          class="flex items-center justify-center gap-2 py-12 text-xs text-neutral-500"
         >
-          <Loader2 class="h-4 w-4 animate-spin text-cyan-400" />
+          <Loader2 class="h-4 w-4 animate-spin text-neutral-700" />
           <span>正在加载历史问答...</span>
         </div>
 
@@ -186,9 +186,9 @@ watch(
           v-else-if="!qaList.length && !asking"
           class="flex flex-col items-center justify-center py-12 text-center"
         >
-          <MessageCircleQuestion class="mb-2.5 h-8 w-8 text-slate-600" />
-          <div class="text-xs font-medium text-slate-300">尚未发起旁路提问</div>
-          <p class="mt-1 max-w-sm text-[11px] text-slate-500">
+          <MessageCircleQuestion class="mb-2.5 h-8 w-8 text-neutral-400" />
+          <div class="text-sm font-medium text-neutral-800">尚未发起旁路提问</div>
+          <p class="mt-1 max-w-sm text-xs text-neutral-500">
             点击上方任意快捷问题胶囊，或在下方输入您关心的问题，AI 将基于当前最新探索日志、发现短板与预算状态即时作答。
           </p>
         </div>
@@ -197,8 +197,8 @@ watch(
           <div v-for="(item, idx) in qaList" :key="item.id || `${item.created_at}-${idx}`" class="space-y-2.5">
             <!-- 用户提问 -->
             <div class="flex justify-end">
-              <div class="max-w-[85%] rounded-2xl rounded-tr-sm border border-cyan-500/35 bg-cyan-500/12 px-3.5 py-2.5 text-xs text-slate-100">
-                <div class="mb-1 flex items-center justify-end gap-1.5 text-[10px] text-cyan-300/80">
+              <div class="max-w-[85%] rounded-2xl rounded-tr-sm border border-neutral-950 bg-neutral-950 px-3.5 py-2.5 text-xs text-white">
+                <div class="mb-1 flex items-center justify-end gap-1.5 text-[11px] text-neutral-300">
                   <span>我的提问</span>
                   <User class="h-3 w-3" />
                 </div>
@@ -208,16 +208,16 @@ watch(
 
             <!-- AI 旁路回答 -->
             <div class="flex justify-start">
-              <div class="max-w-[92%] rounded-2xl rounded-tl-sm border border-[#1E293B] bg-[#020617]/90 px-4 py-3 text-xs text-slate-200">
+              <div class="max-w-[92%] rounded-2xl rounded-tl-sm border border-neutral-200 bg-white px-4 py-3 text-xs text-neutral-900 shadow-[0_1px_2px_rgba(9,9,11,0.04)]">
                 <div class="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                   <div class="flex items-center gap-1.5">
-                    <Bot class="h-3.5 w-3.5 text-emerald-400" />
-                    <span class="font-semibold text-emerald-300">旁路态势助手</span>
-                    <Badge v-if="item.model" variant="slate" class="font-mono-code text-[10px]">
+                    <Bot class="h-3.5 w-3.5 text-neutral-700" />
+                    <span class="font-semibold text-neutral-950">旁路态势助手</span>
+                    <Badge v-if="item.model" variant="slate" class="font-mono-code text-[11px]">
                       {{ item.model }}
                     </Badge>
                   </div>
-                  <span v-if="item.created_at" class="font-mono-code text-[10px] text-slate-500">
+                  <span v-if="item.created_at" class="font-mono-code text-[11px] text-neutral-500">
                     {{ formatTime(item.created_at) }}
                   </span>
                 </div>
@@ -227,8 +227,8 @@ watch(
           </div>
 
           <div v-if="asking" class="flex justify-start">
-            <div class="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-cyan-500/30 bg-[#020617]/90 px-4 py-3 text-xs text-cyan-200">
-              <Loader2 class="h-3.5 w-3.5 animate-spin text-cyan-400" />
+            <div class="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-neutral-200 bg-white px-4 py-3 text-xs text-neutral-700">
+              <Loader2 class="h-3.5 w-3.5 animate-spin text-neutral-700" />
               <span>正在读取当前任务实时态势并生成回答...</span>
             </div>
           </div>
@@ -244,7 +244,7 @@ watch(
           rows="2"
           :disabled="asking"
           placeholder="输入任意关于当前任务的进展、绕过原理或修复建议问题（Ctrl + Enter 发送）..."
-          class="flex-1 rounded-xl border border-[#1E293B] bg-[#0F172A] px-3.5 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 disabled:opacity-60"
+          class="flex-1 rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15 disabled:opacity-60"
           @keydown.ctrl.enter="submitQuestion()"
         />
         <Button

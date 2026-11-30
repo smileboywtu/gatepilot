@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Radio, RefreshCw, Search, Shield, Tag } from 'lucide-vue-next'
+import { Radio, RefreshCw, Search, Shield, Tag } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
-import Table from '@/components/ui/Table.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import FilterBar from '@/components/ui/FilterBar.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import PaginationBar from '@/components/ui/PaginationBar.vue'
 import TrafficReplayDrawer from '@/components/TrafficReplayDrawer.vue'
 import { listTrafficPage } from '@/api/client'
 import { formatTime } from '@/lib/utils'
@@ -48,8 +51,6 @@ const filteredRecords = computed(() => {
   })
 })
 
-const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize.value)))
-
 const paginatedRecords = computed(() => filteredRecords.value)
 
 watch([methodFilter, pageSize], () => {
@@ -81,163 +82,143 @@ onMounted(() => {
 
 <template>
   <div class="space-y-5">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-semibold text-slate-100">全局流量录制</h1>
-        <p class="mt-0.5 text-xs text-slate-400">
-          检索所有经由安全护栏发出的染色探测请求与脱敏响应，支持单条展开详情与 cURL 回放
-        </p>
-      </div>
-      <Button variant="outline" size="sm" :disabled="loading" @click="loadTraffic">
-        <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
-        <span>刷新流量</span>
-      </Button>
-    </div>
+    <PageHeader
+      title="全局流量录制"
+      subtitle="检索所有经由安全护栏发出的染色探测请求与脱敏响应，支持单条展开详情与 cURL 回放"
+    >
+      <template #actions>
+        <Button variant="outline" size="sm" :disabled="loading" @click="loadTraffic">
+          <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
+          <span>刷新</span>
+        </Button>
+      </template>
+    </PageHeader>
 
     <!-- 检索与过滤栏 -->
-    <Card :padded="false" class="p-3.5">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="inline-flex rounded-lg border border-[#1E293B] bg-[#020617] p-1 text-xs">
-            <button
-              v-for="m in ['all', 'GET', 'POST', 'PUT']"
-              :key="m"
-              type="button"
-              class="rounded-md px-2.5 py-1 font-medium cursor-pointer"
-              :class="methodFilter === m ? 'bg-[#1E293B] text-cyan-300' : 'text-slate-400 hover:text-slate-200'"
-              @click="methodFilter = m"
-            >
-              {{ m === 'all' ? '全部方法' : m }}
-            </button>
-          </div>
+    <FilterBar>
+      <div class="inline-flex rounded-lg border border-neutral-200 bg-neutral-100 p-1 text-xs">
+        <button
+          v-for="m in ['all', 'GET', 'POST', 'PUT']"
+          :key="m"
+          type="button"
+          class="rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer"
+          :class="
+            methodFilter === m
+              ? 'bg-neutral-950 text-white shadow-xs'
+              : 'text-neutral-600 hover:bg-white hover:text-neutral-950'
+          "
+          @click="methodFilter = m"
+        >
+          {{ m === 'all' ? '全部方法' : m }}
+        </button>
+      </div>
 
-          <div class="inline-flex rounded-lg border border-[#1E293B] bg-[#020617] p-1 text-xs">
-            <button
-              v-for="s in [
-                { id: 'all', label: '全部状态' },
-                { id: '2xx', label: '2xx 放行' },
-                { id: '429_403', label: '429/403 拦截' },
-                { id: '4xx_5xx', label: '4xx/5xx 异常' },
-              ]"
-              :key="s.id"
-              type="button"
-              class="rounded-md px-2.5 py-1 font-medium cursor-pointer"
-              :class="statusFilter === s.id ? 'bg-[#1E293B] text-cyan-300' : 'text-slate-400 hover:text-slate-200'"
-              @click="statusFilter = s.id"
-            >
-              {{ s.label }}
-            </button>
-          </div>
-        </div>
+      <div class="inline-flex rounded-lg border border-neutral-200 bg-neutral-100 p-1 text-xs">
+        <button
+          v-for="s in [
+            { id: 'all', label: '全部状态' },
+            { id: '2xx', label: '2xx 放行' },
+            { id: '429_403', label: '429/403 拦截' },
+            { id: '4xx_5xx', label: '4xx/5xx 异常' },
+          ]"
+          :key="s.id"
+          type="button"
+          class="rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer"
+          :class="
+            statusFilter === s.id
+              ? 'bg-neutral-950 text-white shadow-xs'
+              : 'text-neutral-600 hover:bg-white hover:text-neutral-950'
+          "
+          @click="statusFilter = s.id"
+        >
+          {{ s.label }}
+        </button>
+      </div>
 
+      <template #actions>
         <div class="relative w-full sm:w-80">
-          <Search class="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-500" />
+          <Search class="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-neutral-400" />
           <Input v-model="keyword" placeholder="检索 URL、任务 ID 或请求/响应正文..." class="pl-9" />
         </div>
-      </div>
-    </Card>
+      </template>
+    </FilterBar>
 
-    <Card v-if="!filteredRecords.length" class="py-16 text-center">
-      <Radio class="mx-auto mb-3 h-10 w-10 text-slate-600" />
-      <div class="text-sm font-medium text-slate-300">
-        {{ records.length ? '未找到匹配的流量记录' : '暂无染色流量记录' }}
-      </div>
-      <p class="mt-1 text-xs text-slate-500">
-        启动评估任务后，AI Worker 发起的每一次 HTTP 探测都会自动染色、脱敏并归档于此。
-      </p>
-    </Card>
-
-    <Table v-else>
-      <thead class="bg-[#0F172A] text-xs text-slate-400">
-        <tr class="border-b border-[#1E293B]">
-          <th class="px-4 py-3 font-medium">时间</th>
-          <th class="px-4 py-3 font-medium">方法</th>
-          <th class="px-4 py-3 font-medium">目标 URL</th>
-          <th class="px-4 py-3 font-medium">状态码</th>
-          <th class="px-4 py-3 font-medium">耗时</th>
-          <th class="px-4 py-3 font-medium">染色与脱敏</th>
-        </tr>
-      </thead>
-      <tbody class="divide-y divide-[#1E293B] bg-[#020617]/70 text-xs">
-        <tr
-          v-for="rec in paginatedRecords"
-          :key="rec.id"
-          class="transition-colors hover:bg-[#0F172A]/80 cursor-pointer"
-          @click="openReplay(rec)"
-        >
-          <td class="px-4 py-3 font-mono-code text-[11px] text-slate-400">{{ formatTime(rec.created_at) }}</td>
-          <td class="px-4 py-3">
-            <Badge variant="cyan" class="font-mono-code">{{ rec.method }}</Badge>
-          </td>
-          <td class="max-w-md truncate px-4 py-3 font-mono-code text-slate-200">{{ rec.url }}</td>
-          <td class="px-4 py-3">
-            <Badge
-              :variant="rec.status_code >= 200 && rec.status_code < 300 ? 'emerald' : rec.status_code === 429 || rec.status_code === 403 ? 'amber' : 'coral'"
-              class="font-mono-code"
-            >
-              {{ rec.status_code }}
-            </Badge>
-          </td>
-          <td class="px-4 py-3 font-mono-code text-slate-400">{{ rec.latency_ms }} ms</td>
-          <td class="px-4 py-3">
-            <div class="flex items-center gap-1.5">
-              <Badge variant="emerald" class="text-[10px]">
-                <Tag class="h-3 w-3" />
-                <span>{{ rec.dye_header || 'X-GatePilot-Dye' }}</span>
-              </Badge>
-              <Badge v-if="rec.redacted !== false" variant="slate" class="text-[10px]">
-                <Shield class="h-3 w-3 text-cyan-400" />
-                <span>已脱敏</span>
-              </Badge>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </Table>
-
-    <!-- 全局流量分页栏 -->
-    <div
-      v-if="totalCount > 0"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/75 px-4 py-2.5 text-xs text-slate-400"
+    <EmptyState
+      v-if="!filteredRecords.length"
+      :title="records.length ? '未找到匹配的流量记录' : '暂无染色流量记录'"
+      description="启动评估任务后，AI Worker 发起的每一次 HTTP 探测都会自动染色、脱敏并归档于此。"
     >
-      <div class="flex items-center gap-3">
-        <span>
-          共 <strong class="font-mono-code text-slate-200">{{ totalCount }}</strong> 条流量，
-          第 <strong class="font-mono-code text-slate-200">{{ Math.min(currentPage, totalPages) }}</strong> /
-          <strong class="font-mono-code text-slate-200">{{ totalPages }}</strong> 页
-        </span>
-        <select
-          v-model.number="pageSize"
-          class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 font-mono-code text-xs text-slate-300 focus:border-cyan-500/60 focus:outline-none"
-        >
-          <option :value="25">25 条/页</option>
-          <option :value="50">50 条/页</option>
-          <option :value="100">100 条/页</option>
-        </select>
+      <template #icon>
+        <Radio class="h-5 w-5" />
+      </template>
+    </EmptyState>
+
+    <Card v-else :padded="false" class="overflow-hidden">
+      <div class="w-full overflow-x-auto">
+        <table class="w-full table-fixed border-collapse text-left text-sm">
+          <thead class="border-b border-neutral-200 bg-neutral-100/80 text-xs font-semibold text-neutral-700">
+            <tr>
+              <th class="w-[16%] px-4 py-3 font-semibold">时间</th>
+              <th class="w-[9%] px-4 py-3 font-semibold">方法</th>
+              <th class="w-[37%] px-4 py-3 font-semibold">目标 URL</th>
+              <th class="w-[10%] px-4 py-3 font-semibold">状态码</th>
+              <th class="w-[9%] px-4 py-3 font-semibold">耗时</th>
+              <th class="w-[19%] px-4 py-3 font-semibold">染色与脱敏</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-neutral-200 bg-white text-xs">
+            <tr
+              v-for="rec in paginatedRecords"
+              :key="rec.id"
+              class="h-12 cursor-pointer transition-colors hover:bg-neutral-50"
+              @click="openReplay(rec)"
+            >
+              <td class="px-4 py-2 align-middle font-mono-code text-[11px] text-neutral-500 tabular-nums">
+                {{ formatTime(rec.created_at) }}
+              </td>
+              <td class="px-4 py-2 align-middle">
+                <Badge variant="cyan" class="font-mono-code">{{ rec.method }}</Badge>
+              </td>
+              <td class="truncate px-4 py-2 align-middle font-mono-code text-neutral-950" :title="rec.url">
+                {{ rec.url }}
+              </td>
+              <td class="px-4 py-2 align-middle">
+                <Badge
+                  :variant="rec.status_code >= 200 && rec.status_code < 300 ? 'emerald' : rec.status_code === 429 || rec.status_code === 403 ? 'amber' : 'coral'"
+                  class="font-mono-code"
+                >
+                  {{ rec.status_code }}
+                </Badge>
+              </td>
+              <td class="px-4 py-2 align-middle font-mono-code text-neutral-600 tabular-nums">
+                {{ rec.latency_ms }} ms
+              </td>
+              <td class="px-4 py-2 align-middle">
+                <div class="flex items-center gap-1.5 overflow-hidden">
+                  <Badge variant="emerald" class="max-w-[130px] truncate text-[10px]">
+                    <Tag class="h-3 w-3 shrink-0" />
+                    <span class="truncate">{{ rec.dye_header || 'X-GatePilot-Dye' }}</span>
+                  </Badge>
+                  <Badge v-if="rec.redacted !== false" variant="slate" class="shrink-0 text-[10px]">
+                    <Shield class="h-3 w-3 text-neutral-700" />
+                    <span>已脱敏</span>
+                  </Badge>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <div class="flex items-center gap-1.5">
-        <Button
-          variant="outline"
-          size="sm"
-          class="h-7 px-2 text-xs"
-          :disabled="currentPage <= 1"
-          @click="currentPage = Math.max(1, currentPage - 1)"
-        >
-          <ChevronLeft class="h-3.5 w-3.5" />
-          <span>上一页</span>
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          class="h-7 px-2 text-xs"
-          :disabled="currentPage >= totalPages"
-          @click="currentPage = Math.min(totalPages, currentPage + 1)"
-        >
-          <span>下一页</span>
-          <ChevronRight class="h-3.5 w-3.5" />
-        </Button>
-      </div>
-    </div>
+
+      <PaginationBar
+        v-if="totalCount > 0"
+        :page="currentPage"
+        :page-size="pageSize"
+        :total="totalCount"
+        :loading="loading"
+        @update:page="currentPage = $event"
+      />
+    </Card>
 
     <TrafficReplayDrawer
       :open="drawerOpen"

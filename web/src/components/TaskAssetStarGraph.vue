@@ -6,6 +6,9 @@ import { TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import { Maximize2, Orbit, Sparkles } from 'lucide-vue-next'
 import Button from '@/components/ui/Button.vue'
+import { useTheme } from '@/lib/themes'
+
+const { currentTheme } = useTheme()
 
 echarts.use([GraphChart, TooltipComponent, CanvasRenderer])
 
@@ -50,6 +53,8 @@ function shortenLabel(text: string, maxLen = 28): string {
 }
 
 function buildOption() {
+  const c = currentTheme.value.chart
+  const isDark = currentTheme.value.isDark
   const nodes: Array<Record<string, unknown>> = []
   const links: Array<Record<string, unknown>> = []
 
@@ -62,17 +67,20 @@ function buildOption() {
       symbolSize: isSel ? 50 : 42,
       value: `${d.urlCount} URL · ${d.findingUrlCount} 短板`,
       itemStyle: {
-        color: '#0891B2',
-        borderColor: isSel ? '#67E8F9' : '#22D3EE',
-        borderWidth: isSel ? 3.5 : 2,
-        shadowBlur: isSel ? 26 : 16,
-        shadowColor: 'rgba(6, 182, 212, 0.55)',
+        color: c.accent,
+        borderColor: isSel ? c.text : c.textMuted,
+        borderWidth: isSel ? 3 : 2,
+        shadowBlur: isSel ? 12 : 4,
+        shadowColor: isDark ? 'rgba(0,0,0,0.4)' : 'rgba(9, 9, 11, 0.16)',
       },
       label: {
         show: true,
         position: 'bottom',
-        color: '#E0F2FE',
-        fontSize: 12,
+        backgroundColor: c.accent,
+        color: isDark ? '#09090B' : '#FFFFFF',
+        padding: [3, 7],
+        borderRadius: 4,
+        fontSize: 11,
         fontWeight: 600,
         formatter: shortenLabel(d.domain, 26),
       },
@@ -82,13 +90,7 @@ function buildOption() {
   for (const u of props.urls) {
     const isSel = props.selectedId === u.id
     const hasFinding = u.findingCount > 0
-    const color = hasFinding ? '#EF4444' : u.tested ? '#10B981' : '#F59E0B'
-    const borderColor = hasFinding ? '#FCA5A5' : u.tested ? '#6EE7B7' : '#FCD34D'
-    const shadowColor = hasFinding
-      ? 'rgba(239, 68, 68, 0.65)'
-      : u.tested
-        ? 'rgba(16, 185, 129, 0.45)'
-        : 'rgba(245, 158, 11, 0.4)'
+    const borderColor = hasFinding ? c.critical : u.tested ? c.emerald : c.textMuted
 
     nodes.push({
       id: u.id,
@@ -97,17 +99,18 @@ function buildOption() {
       symbolSize: isSel ? 28 : hasFinding ? 24 : 18,
       value: `${u.method || 'GET'} ${u.url}`,
       itemStyle: {
-        color,
-        borderColor: isSel ? '#FFFFFF' : borderColor,
-        borderWidth: isSel ? 3 : 1.5,
-        shadowBlur: isSel || hasFinding ? 18 : 10,
-        shadowColor,
+        color: c.surface,
+        borderColor,
+        borderWidth: isSel ? 3.5 : 2,
+        shadowBlur: isSel ? 10 : 3,
+        shadowColor: isDark ? 'rgba(0,0,0,0.35)' : 'rgba(9, 9, 11, 0.10)',
       },
       label: {
         show: props.urls.length <= 24 || hasFinding || isSel,
         position: 'right',
-        color: hasFinding ? '#FCA5A5' : '#CBD5E1',
+        color: c.text,
         fontSize: 10,
+        fontWeight: hasFinding || isSel ? 600 : 400,
         formatter: shortenLabel(u.label || u.url, 24),
       },
     })
@@ -116,7 +119,7 @@ function buildOption() {
       source: u.domainNodeId,
       target: u.id,
       lineStyle: {
-        color: hasFinding ? 'rgba(239, 68, 68, 0.65)' : u.tested ? 'rgba(16, 185, 129, 0.4)' : 'rgba(148, 163, 184, 0.3)',
+        color: c.border,
         width: hasFinding ? 2 : 1.2,
         curveness: starLayout.value === 'circular' ? 0.18 : 0.08,
       },
@@ -124,15 +127,16 @@ function buildOption() {
   }
 
   return {
-    backgroundColor: 'transparent',
+    backgroundColor: c.surface,
     tooltip: {
       trigger: 'item',
-      backgroundColor: '#0F172A',
-      borderColor: '#334155',
-      textStyle: { color: '#F1F5F9', fontSize: 12 },
+      backgroundColor: c.tooltipBg,
+      borderColor: c.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: c.tooltipText, fontSize: 12 },
       formatter: (params: { dataType?: string; name?: string; value?: string }) => {
         if (params.dataType === 'node') {
-          return `<div style="font-weight:600;color:#67E8F9;margin-bottom:4px;">${params.name || ''}</div><div style="font-family:monospace;font-size:11px;color:#CBD5E1;max-width:320px;word-break:break-all;">${params.value || ''}</div>`
+          return `<div style="font-weight:600;color:${c.tooltipText};margin-bottom:4px;">${params.name || ''}</div><div style="font-family:monospace;font-size:11px;color:${c.textMuted};max-width:320px;word-break:break-all;">${params.value || ''}</div>`
         }
         return ''
       },
@@ -192,7 +196,7 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.domains, props.urls, props.selectedId, starLayout.value],
+  () => [props.domains, props.urls, props.selectedId, starLayout.value, currentTheme.value.id],
   () => {
     renderChart()
   },
@@ -207,22 +211,22 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="relative h-full w-full">
+  <div class="relative h-full w-full bg-white">
     <!-- 左上角星型图例 -->
     <div
-      class="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2.5 rounded-lg border border-[#1E293B] bg-[#0F172A]/90 px-3 py-1.5 backdrop-blur"
+      class="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2.5 rounded-lg border border-neutral-200 bg-white/95 px-3 py-1.5 shadow-[0_1px_2px_rgba(9,9,11,0.05)] backdrop-blur"
     >
-      <span class="flex items-center gap-1.5 text-[11px] text-cyan-300">
-        <span class="h-2.5 w-2.5 rounded-full bg-[#06B6D4] shadow-[0_0_8px_#06B6D4]" />核心域名
+      <span class="flex items-center gap-1.5 text-[11px] font-medium text-neutral-900">
+        <span class="h-2.5 w-2.5 rounded-full bg-[#18181B]" />核心域名
       </span>
-      <span class="flex items-center gap-1.5 text-[11px] text-red-300">
-        <span class="h-2 w-2 rounded-full bg-[#EF4444] shadow-[0_0_6px_#EF4444]" />短板 URL
+      <span class="flex items-center gap-1.5 text-[11px] font-medium text-neutral-700">
+        <span class="h-2.5 w-2.5 rounded-full border-2 border-[#DC2626] bg-white" />短板 URL
       </span>
-      <span class="flex items-center gap-1.5 text-[11px] text-emerald-300">
-        <span class="h-2 w-2 rounded-full bg-[#10B981]" />已测 URL
+      <span class="flex items-center gap-1.5 text-[11px] font-medium text-neutral-700">
+        <span class="h-2.5 w-2.5 rounded-full border-2 border-[#059669] bg-white" />已测 URL
       </span>
-      <span class="flex items-center gap-1.5 text-[11px] text-amber-300">
-        <span class="h-2 w-2 rounded-full bg-[#F59E0B]" />待测 URL
+      <span class="flex items-center gap-1.5 text-[11px] font-medium text-neutral-700">
+        <span class="h-2.5 w-2.5 rounded-full border-2 border-[#52525B] bg-white" />待测 URL
       </span>
     </div>
 
@@ -231,17 +235,17 @@ onBeforeUnmount(() => {
       <Button
         variant="outline"
         size="sm"
-        class="h-7 bg-[#0F172A]/90 px-2.5 text-[11px] backdrop-blur"
+        class="h-7 bg-white/95 px-2.5 text-[11px] backdrop-blur"
         @click="starLayout = starLayout === 'force' ? 'circular' : 'force'"
       >
-        <Orbit v-if="starLayout === 'force'" class="h-3 w-3 text-cyan-400" />
-        <Sparkles v-else class="h-3 w-3 text-cyan-400" />
+        <Orbit v-if="starLayout === 'force'" class="h-3 w-3 text-neutral-700" />
+        <Sparkles v-else class="h-3 w-3 text-neutral-700" />
         <span>{{ starLayout === 'force' ? '切换星环布局' : '切换星型辐射' }}</span>
       </Button>
       <Button
         variant="outline"
         size="sm"
-        class="h-7 bg-[#0F172A]/90 px-2 text-[11px] backdrop-blur"
+        class="h-7 bg-white/95 px-2 text-[11px] backdrop-blur"
         title="重置星型视图"
         @click="resetView"
       >

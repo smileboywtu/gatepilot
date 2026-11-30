@@ -51,50 +51,50 @@ interface KindVisual {
 const KIND_STYLE: Record<PrunedKind, KindVisual> = {
   root: {
     label: '任务起点',
-    accent: '#06B6D4',
-    border: 'rgba(6, 182, 212, 0.55)',
-    bg: '#091926',
-    text: '#67E8F9',
+    accent: '#18181B',
+    border: '#18181B',
+    bg: '#FFFFFF',
+    text: '#09090B',
     badge: 'cyan',
   },
   intent: {
     label: '探索意图',
-    accent: '#38BDF8',
-    border: 'rgba(56, 189, 248, 0.45)',
-    bg: '#0B1628',
-    text: '#BAE6FD',
-    badge: 'cyan',
+    accent: '#52525B',
+    border: '#D4D4D8',
+    bg: '#FFFFFF',
+    text: '#3F3F46',
+    badge: 'default',
   },
   hint: {
     label: '人工提示',
-    accent: '#F59E0B',
-    border: 'rgba(245, 158, 11, 0.5)',
-    bg: '#1C160A',
-    text: '#FCD34D',
+    accent: '#D97706',
+    border: '#FCD34D',
+    bg: '#FFFFFF',
+    text: '#B45309',
     badge: 'amber',
   },
   fact: {
     label: '关键事实',
-    accent: '#10B981',
-    border: 'rgba(16, 185, 129, 0.45)',
-    bg: '#081D18',
-    text: '#6EE7B7',
+    accent: '#059669',
+    border: '#6EE7B7',
+    bg: '#FFFFFF',
+    text: '#047857',
     badge: 'emerald',
   },
   finding: {
     label: '确认短板',
-    accent: '#EF4444',
-    border: 'rgba(239, 68, 68, 0.55)',
-    bg: '#210E13',
-    text: '#FCA5A5',
+    accent: '#DC2626',
+    border: '#FCA5A5',
+    bg: '#FFFFFF',
+    text: '#B91C1C',
     badge: 'coral',
   },
   goal: {
     label: '已证目标',
-    accent: '#A855F7',
-    border: 'rgba(168, 85, 247, 0.6)',
-    bg: '#19102A',
-    text: '#D8B4FE',
+    accent: '#09090B',
+    border: '#3F3F46',
+    bg: '#FFFFFF',
+    text: '#09090B',
     badge: 'purple',
   },
 }
@@ -303,14 +303,14 @@ const layouted = computed(() => {
     const isYield = e.relation === 'yields'
     const isRunningEdge = runningNodeIds.has(e.target)
     const stroke = !active
-      ? '#1E293B'
+      ? '#D4D4D8'
       : isRunningEdge
-        ? '#06B6D4'
+        ? '#18181B'
         : isProve
-          ? '#A855F7'
+          ? '#09090B'
           : isYield
-            ? '#10B981'
-            : '#38BDF8'
+            ? '#059669'
+            : '#71717A'
     return {
       id: e.id,
       source: e.source,
@@ -326,7 +326,7 @@ const layouted = computed(() => {
       style: {
         stroke,
         strokeWidth: active ? (isRunningEdge || isProve ? 2.2 : 1.5) : 1,
-        opacity: active ? 0.88 : 0.18,
+        opacity: active ? 0.9 : 0.3,
       },
     }
   })
@@ -363,27 +363,27 @@ function toggleLayout() {
 <template>
   <div class="space-y-3">
     <!-- 顶部精简图例与布局工具栏 -->
-    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/85 px-3.5 py-2.5">
-      <div class="flex flex-wrap items-center gap-2 text-[11px]">
-        <span class="font-medium text-slate-300">裁剪因果链路</span>
-        <span class="text-slate-600">|</span>
-        <span class="inline-flex items-center gap-1.5 text-cyan-300">
-          <span class="h-2 w-2 rounded-full bg-cyan-400" />起点
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200/90 bg-white px-3.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
+      <div class="flex flex-wrap items-center gap-2.5 text-[11px]">
+        <span class="font-semibold text-neutral-900">裁剪因果链路</span>
+        <span class="text-neutral-300">|</span>
+        <span class="inline-flex items-center gap-1.5 text-neutral-900">
+          <span class="h-2 w-2 rounded-full bg-[#18181B]" />起点
         </span>
-        <span class="inline-flex items-center gap-1.5 text-sky-300">
-          <span class="h-2 w-2 rounded-full bg-sky-400" />意图 ({{ kindCounts.intent }})
+        <span class="inline-flex items-center gap-1.5 text-neutral-700">
+          <span class="h-2 w-2 rounded-full bg-[#52525B]" />意图 ({{ kindCounts.intent }})
         </span>
-        <span class="inline-flex items-center gap-1.5 text-amber-300">
-          <span class="h-2 w-2 rounded-full bg-amber-400" />提示 ({{ kindCounts.hint }})
+        <span class="inline-flex items-center gap-1.5 text-amber-800">
+          <span class="h-2 w-2 rounded-full bg-[#D97706]" />提示 ({{ kindCounts.hint }})
         </span>
-        <span class="inline-flex items-center gap-1.5 text-emerald-300">
-          <span class="h-2 w-2 rounded-full bg-emerald-400" />事实 ({{ kindCounts.fact }})
+        <span class="inline-flex items-center gap-1.5 text-emerald-800">
+          <span class="h-2 w-2 rounded-full bg-[#059669]" />事实 ({{ kindCounts.fact }})
         </span>
-        <span class="inline-flex items-center gap-1.5 text-red-300">
-          <span class="h-2 w-2 rounded-full bg-red-400" />短板 ({{ kindCounts.finding }})
+        <span class="inline-flex items-center gap-1.5 text-red-700">
+          <span class="h-2 w-2 rounded-full bg-[#DC2626]" />短板 ({{ kindCounts.finding }})
         </span>
-        <span class="inline-flex items-center gap-1.5 text-purple-300">
-          <span class="h-2 w-2 rounded-full bg-purple-400" />已证目标 ({{ kindCounts.goal }})
+        <span class="inline-flex items-center gap-1.5 font-medium text-neutral-950">
+          <span class="h-2 w-2 rounded-full border border-neutral-950 bg-neutral-950" />已证目标 ({{ kindCounts.goal }})
         </span>
       </div>
 
@@ -392,7 +392,7 @@ function toggleLayout() {
           v-if="selectedNodeId"
           variant="ghost"
           size="sm"
-          class="h-7 px-2 text-[11px] text-slate-400"
+          class="h-7 px-2 text-[11px] text-neutral-600"
           @click="selectedNodeId = null"
         >
           清除高亮
@@ -416,16 +416,16 @@ function toggleLayout() {
     <!-- 主画布 + 右侧节点详情面板 -->
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <div
-        class="relative h-[560px] overflow-hidden rounded-xl border border-[#1E293B] bg-[#020617]"
+        class="relative h-[560px] overflow-hidden rounded-xl border border-neutral-200/90 bg-[#F4F4F5] shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
         :class="selectedNode ? 'lg:col-span-8' : 'lg:col-span-12'"
       >
         <div
           v-if="prunedGraph.nodes.length <= 1"
           class="flex h-full flex-col items-center justify-center p-6 text-center"
         >
-          <GitBranch class="mb-3 h-9 w-9 text-slate-600" />
-          <div class="text-sm font-medium text-slate-300">等待因果探索节点生成</div>
-          <p class="mt-1 max-w-md text-xs text-slate-500">
+          <GitBranch class="mb-3 h-9 w-9 text-neutral-400" />
+          <div class="text-sm font-medium text-neutral-900">等待因果探索节点生成</div>
+          <p class="mt-1 max-w-md text-xs text-neutral-500">
             任务启动后，将在此自动绘制精简的「起点 → 意图 / 提示 → 事实 → 短板 → 已证目标」分层 DAG，点击任意节点高亮完整因果链。
           </p>
         </div>
@@ -437,26 +437,26 @@ function toggleLayout() {
           :fit-view-on-init="true"
           :min-zoom="0.25"
           :max-zoom="1.8"
-          class="h-full w-full"
+          class="exploration-flow h-full w-full"
           @node-click="onNodeClick"
           @pane-click="selectedNodeId = null"
         >
-          <Background pattern-color="#1E293B" :gap="22" :size="1" />
+          <Background pattern-color="#D4D4D8" :gap="22" :size="1" />
           <Controls position="bottom-left" />
 
-          <!-- 自定义高颜值暗黑卡片节点 -->
+          <!-- 自定义高对比浅色卡片节点 -->
           <template #node-causal="{ data }">
             <div
-              class="group relative w-[240px] rounded-xl border px-3 py-2.5 transition-all duration-150"
+              class="group relative w-[240px] rounded-xl border bg-white px-3 py-2.5 transition-all duration-150"
               :style="{
-                backgroundColor: KIND_STYLE[data.kind as PrunedKind]?.bg ?? '#0B1628',
+                backgroundColor: KIND_STYLE[data.kind as PrunedKind]?.bg ?? '#FFFFFF',
                 borderColor: data.selected
                   ? KIND_STYLE[data.kind as PrunedKind]?.accent
                   : KIND_STYLE[data.kind as PrunedKind]?.border,
-                opacity: data.dimmed ? 0.24 : 1,
+                opacity: data.dimmed ? 0.3 : 1,
                 boxShadow: data.selected
-                  ? `0 0 0 2px ${KIND_STYLE[data.kind as PrunedKind]?.accent}55, 0 12px 28px rgba(0,0,0,0.65)`
-                  : '0 6px 16px rgba(2,6,23,0.55)',
+                  ? `0 0 0 2px ${KIND_STYLE[data.kind as PrunedKind]?.accent}33, 0 8px 20px rgba(9,9,11,0.12)`
+                  : '0 1px 3px rgba(9,9,11,0.07)',
               }"
             >
               <!-- 左侧语义强调条 -->
@@ -468,7 +468,7 @@ function toggleLayout() {
               <Handle
                 type="target"
                 :position="layoutDir === 'LR' ? Position.Left : Position.Top"
-                class="!h-2 !w-2 !border-0 !bg-slate-600"
+                class="!h-2 !w-2 !border !border-white !bg-neutral-400"
               />
 
               <div class="flex items-center justify-between gap-1.5">
@@ -486,27 +486,27 @@ function toggleLayout() {
                 </span>
                 <span
                   v-if="data.running"
-                  class="inline-flex items-center gap-1 rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono-code text-[9px] text-cyan-200"
+                  class="inline-flex items-center gap-1 rounded bg-neutral-950 px-1.5 py-0.5 font-mono-code text-[9px] text-white"
                 >
-                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
+                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                   运行中
                 </span>
                 <span
                   v-else-if="data.status"
-                  class="rounded bg-[#020617]/70 px-1.5 py-0.5 font-mono-code text-[9px] text-slate-400"
+                  class="rounded border border-neutral-200 bg-neutral-100 px-1.5 py-0.5 font-mono-code text-[9px] text-neutral-600"
                 >
                   {{ data.status }}
                 </span>
               </div>
 
-              <div class="mt-1.5 line-clamp-2 text-xs font-medium leading-snug text-slate-100">
+              <div class="mt-1.5 line-clamp-2 text-xs font-medium leading-snug text-neutral-950">
                 {{ data.label }}
               </div>
 
               <Handle
                 type="source"
                 :position="layoutDir === 'LR' ? Position.Right : Position.Bottom"
-                class="!h-2 !w-2 !border-0 !bg-slate-500"
+                class="!h-2 !w-2 !border !border-white !bg-neutral-500"
               />
             </div>
           </template>
@@ -516,12 +516,12 @@ function toggleLayout() {
       <!-- 右侧节点详情抽屉卡（点击节点后展开） -->
       <div
         v-if="selectedNode"
-        class="flex h-[560px] flex-col rounded-xl border border-[#1E293B] bg-[#0F172A]/95 p-4 lg:col-span-4"
+        class="flex h-[560px] flex-col rounded-xl border border-neutral-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(9,9,11,0.05)] lg:col-span-4"
       >
-        <div class="flex items-center justify-between border-b border-[#1E293B] pb-3">
+        <div class="flex items-center justify-between border-b border-neutral-200 pb-3">
           <div class="flex items-center gap-2">
-            <Info class="h-4 w-4 text-cyan-400" />
-            <span class="text-sm font-semibold text-slate-100">节点详情</span>
+            <Info class="h-4 w-4 text-neutral-700" />
+            <span class="text-sm font-semibold text-neutral-950">节点详情</span>
           </div>
           <Button variant="ghost" size="sm" class="h-7 w-7 p-0" @click="selectedNodeId = null">
             <X class="h-4 w-4" />
@@ -538,28 +538,28 @@ function toggleLayout() {
                 {{ selectedNode.status }}
               </Badge>
             </div>
-            <div class="text-sm font-semibold leading-snug text-slate-100">
+            <div class="text-sm font-semibold leading-snug text-neutral-950">
               {{ selectedNode.label }}
             </div>
-            <div class="font-mono-code text-[10px] text-slate-500">ID: {{ selectedNode.id }}</div>
+            <div class="font-mono-code text-[10px] text-neutral-500">ID: {{ selectedNode.id }}</div>
           </div>
 
           <div
             v-if="selectedNode.summary"
-            class="rounded-lg border border-[#1E293B] bg-[#020617]/80 p-3 leading-relaxed text-slate-300 whitespace-pre-wrap"
+            class="rounded-lg border border-neutral-200 bg-neutral-50 p-3 leading-relaxed text-neutral-800 whitespace-pre-wrap"
           >
             {{ selectedNode.summary }}
           </div>
 
           <div v-if="relatedAnchors.length" class="space-y-1.5">
-            <div class="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
-              <Link2 class="h-3.5 w-3.5 text-cyan-400" />
+            <div class="flex items-center gap-1.5 text-[11px] font-medium text-neutral-600">
+              <Link2 class="h-3.5 w-3.5 text-neutral-700" />
               <span>关联资产锚点（{{ relatedAnchors.length }}）</span>
             </div>
             <div
               v-for="anc in relatedAnchors"
               :key="`${anc.node_id}-${anc.asset_id}`"
-              class="rounded-lg border border-[#1E293B] bg-[#020617]/70 px-2.5 py-1.5 font-mono-code text-[11px] text-cyan-300"
+              class="rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 py-1.5 font-mono-code text-[11px] text-neutral-900"
             >
               {{ anc.label || anc.asset_id }}
             </div>
@@ -567,7 +567,7 @@ function toggleLayout() {
 
           <div v-if="selectedNode.metadata?.traffic_id || selectedNode.traffic_id">
             <Button
-              variant="cyan"
+              variant="primary"
               size="sm"
               class="w-full"
               @click="emit('openTraffic', String(selectedNode.metadata?.traffic_id || selectedNode.traffic_id))"
@@ -581,3 +581,36 @@ function toggleLayout() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.exploration-flow :deep(.vue-flow__controls) {
+  overflow: hidden;
+  border: 1px solid #e4e4e7;
+  border-radius: 0.5rem;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(9, 9, 11, 0.08);
+}
+
+.exploration-flow :deep(.vue-flow__controls-button) {
+  border-bottom: 1px solid #e4e4e7;
+  background: #ffffff;
+  color: #27272a;
+  fill: #27272a;
+}
+
+.exploration-flow :deep(.vue-flow__controls-button:last-child) {
+  border-bottom: 0;
+}
+
+.exploration-flow :deep(.vue-flow__controls-button:hover) {
+  background: #f4f4f5;
+  color: #09090b;
+  fill: #09090b;
+}
+
+.exploration-flow :deep(.vue-flow__minimap) {
+  border: 1px solid #e4e4e7;
+  border-radius: 0.5rem;
+  background: #ffffff;
+}
+</style>

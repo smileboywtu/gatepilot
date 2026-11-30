@@ -95,26 +95,26 @@ async function handleSend() {
 
 <template>
   <Card class="flex flex-col space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
       <div class="flex min-w-0 items-center gap-2.5">
-        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-300">
+        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-100 text-neutral-900">
           <Command class="h-4 w-4" />
         </div>
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <h2 class="text-sm font-semibold text-slate-100">主控指挥</h2>
-            <Badge variant="amber" class="text-[10px]">MainAgent 工具闭环</Badge>
+            <h2 class="text-sm font-semibold text-neutral-950">主控指挥</h2>
+            <Badge variant="default" class="text-[11px]">MainAgent 工具闭环</Badge>
           </div>
-          <p class="truncate text-[11px] text-slate-400">
+          <p class="mt-0.5 truncate text-xs text-neutral-500">
             实时下达战术指令、增删目标约束或纠偏在途 Worker；只读态势咨询请点右侧「旁路提问」
           </p>
         </div>
       </div>
 
       <Button
-        variant="cyan"
+        variant="outline"
         size="sm"
-        class="shrink-0 border-purple-500/50 bg-purple-500/15 text-purple-200 hover:bg-purple-500/25"
+        class="shrink-0"
         title="打开旁路提问抽屉（只读实时态势，不打断探索执行）"
         @click="emit('openSideQuestion')"
       >
@@ -126,12 +126,12 @@ async function handleSend() {
     <!-- 对话历史流 -->
     <div
       ref="scrollContainer"
-      class="min-h-[340px] max-h-[460px] space-y-3 overflow-y-auto rounded-xl border border-[#1E293B] bg-[#020617]/85 p-4"
+      class="min-h-[340px] max-h-[460px] space-y-3 overflow-y-auto rounded-xl border border-neutral-200 bg-neutral-50 p-4"
     >
       <div v-if="!messages.length" class="flex flex-col items-center justify-center py-12 text-center">
-        <Sparkles class="mb-2.5 h-8 w-8 text-amber-400/70" />
-        <div class="text-xs font-medium text-slate-200">MainAgent 主控指挥官已就绪</div>
-        <p class="mt-1 max-w-lg text-[11px] leading-relaxed text-slate-500">
+        <Sparkles class="mb-2.5 h-8 w-8 text-neutral-400" />
+        <div class="text-sm font-medium text-neutral-800">MainAgent 主控指挥官已就绪</div>
+        <p class="mt-1 max-w-lg text-xs leading-relaxed text-neutral-500">
           你可以直接指挥它调整红队目标、追加允许/禁止红线约束、查看并纠偏运行中的 Worker，所有已执行动作将以结构化标签实时回显。
         </p>
       </div>
@@ -146,19 +146,24 @@ async function handleSend() {
           class="max-w-[88%] rounded-2xl border px-3.5 py-2.5 text-xs leading-relaxed"
           :class="
             msg.role === 'user'
-              ? 'border-cyan-500/40 bg-cyan-500/12 text-slate-100'
-              : 'border-amber-500/30 bg-[#0F172A]/95 text-slate-200'
+              ? 'border-neutral-950 bg-neutral-950 text-white'
+              : 'border-neutral-200 bg-white text-neutral-900 shadow-[0_1px_2px_rgba(9,9,11,0.04)]'
           "
         >
           <div class="mb-1.5 flex items-center justify-between gap-3">
-            <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold">
-              <User v-if="msg.role === 'user'" class="h-3.5 w-3.5 text-cyan-400" />
-              <Bot v-else class="h-3.5 w-3.5 text-amber-400" />
-              <span :class="msg.role === 'user' ? 'text-cyan-300' : 'text-amber-300'">
+            <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
+              <User v-if="msg.role === 'user'" class="h-3.5 w-3.5 text-neutral-300" />
+              <Bot v-else class="h-3.5 w-3.5 text-neutral-700" />
+              <span :class="msg.role === 'user' ? 'text-neutral-200' : 'text-neutral-950'">
                 {{ msg.role === 'user' ? '指挥官（人工）' : 'MainAgent 主控指挥官' }}
               </span>
             </span>
-            <span class="font-mono-code text-[10px] text-slate-500">{{ formatTime(msg.created_at) }}</span>
+            <span
+              class="font-mono-code text-[11px]"
+              :class="msg.role === 'user' ? 'text-neutral-400' : 'text-neutral-500'"
+            >
+              {{ formatTime(msg.created_at) }}
+            </span>
           </div>
 
           <div v-if="msg.role === 'user'" class="whitespace-pre-wrap">{{ msg.content }}</div>
@@ -167,17 +172,17 @@ async function handleSend() {
           <!-- 已执行动作标签（actions_taken） -->
           <div
             v-if="msg.actions_taken?.length"
-            class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#1E293B] pt-2"
+            class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-neutral-200 pt-2"
           >
-            <span class="inline-flex items-center gap-1 text-[10px] font-medium text-slate-400">
-              <Zap class="h-3 w-3 text-emerald-400" />
+            <span class="inline-flex items-center gap-1 text-[11px] font-medium text-neutral-500">
+              <Zap class="h-3 w-3 text-emerald-600" />
               <span>已执行动作：</span>
             </span>
             <Badge
               v-for="(action, idx) in msg.actions_taken"
               :key="`${msg.id}_act_${idx}`"
               :variant="getActionBadgeVariant(action)"
-              class="text-[10px]"
+              class="text-[11px]"
             >
               {{ action }}
             </Badge>
@@ -188,12 +193,12 @@ async function handleSend() {
 
     <!-- 快捷指挥指令 -->
     <div class="flex flex-wrap items-center gap-1.5">
-      <span class="text-[11px] text-slate-500">快捷指令：</span>
+      <span class="text-xs text-neutral-500">快捷指令：</span>
       <button
         v-for="cmd in quickCommands"
         :key="cmd.label"
         type="button"
-        class="rounded-full border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-[11px] text-slate-300 transition-colors hover:border-amber-500/50 hover:bg-amber-500/10 hover:text-amber-200 cursor-pointer"
+        class="rounded-full border border-neutral-300 bg-white px-3 py-1 text-xs text-neutral-700 transition-colors hover:border-neutral-950 hover:bg-neutral-950 hover:text-white cursor-pointer"
         :title="cmd.prompt"
         @click="inputText = cmd.prompt"
       >
@@ -207,7 +212,7 @@ async function handleSend() {
         v-model="inputText"
         rows="2"
         placeholder="向 MainAgent 下达实时指挥指令（Ctrl+Enter 发送）：如新增目标、添加禁止约束、纠偏或终止指定 Worker..."
-        class="flex-1 rounded-xl border border-[#1E293B] bg-[#020617] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-amber-500/70 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+        class="flex-1 rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
         @keydown.ctrl.enter="handleSend"
       />
       <Button

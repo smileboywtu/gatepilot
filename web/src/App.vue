@@ -34,7 +34,10 @@ import LLMConfigView from '@/views/LLMConfigView.vue'
 import SettingsView from '@/views/SettingsView.vue'
 import { getHealth, getLLMConfig, getTemplates, listGlobalApprovals, listLLMProfiles } from '@/api/client'
 import { FALLBACK_TEMPLATES } from '@/api/fallbackData'
+import { useTheme } from '@/lib/themes'
 import type { CreateTaskDraft, HealthStatus, Task, TestTemplate } from '@/api/types'
+
+const { themeId, presets: themePresets, setTheme } = useTheme()
 
 type NavView =
   | 'dashboard'
@@ -218,15 +221,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex min-h-screen bg-[#020617] text-slate-100">
+  <div class="flex min-h-screen bg-[#F3F4F6] text-neutral-950">
     <!-- 左侧固定导航栏 -->
-    <aside class="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-[#1E293B] bg-[#0F172A]/90">
+    <aside class="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-neutral-200 bg-white">
       <!-- 品牌标识 -->
-      <div class="flex items-center gap-2.5 border-b border-[#1E293B] px-4 py-3.5">
-        <img src="/logo.svg" alt="GatePilot" class="h-8 w-8 rounded-lg ring-1 ring-white/10" />
+      <div class="flex items-center gap-2.5 border-b border-neutral-200 px-4 py-3.5">
+        <img src="/logo.svg" alt="GatePilot" class="h-8 w-8 rounded-lg ring-1 ring-neutral-300" />
         <div class="min-w-0">
-          <div class="text-sm font-bold tracking-tight text-slate-100">GatePilot</div>
-          <div class="truncate text-[11px] text-slate-400">注册防护 AI 探索台</div>
+          <div class="text-sm font-bold tracking-tight text-neutral-950">GatePilot</div>
+          <div class="truncate text-xs text-neutral-500">注册防护 AI 探索台</div>
         </div>
       </div>
 
@@ -239,62 +242,94 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 两大分组导航菜单 -->
-      <nav class="flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
+      <nav class="flex-1 space-y-5 overflow-y-auto px-2.5 py-2">
         <div v-for="group in navGroups" :key="group.title" class="space-y-0.5">
-          <div class="px-2.5 pb-1 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+          <div class="px-2.5 pb-1 text-xs font-medium text-neutral-500">
             {{ group.title }}
           </div>
           <button
             v-for="item in group.items"
             :key="item.id"
             type="button"
-            class="group relative flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-all duration-150 cursor-pointer"
+            class="group relative flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors duration-150 cursor-pointer"
             :class="
               activeView === item.id
-                ? 'bg-cyan-500/10 text-cyan-300'
-                : 'text-slate-400 hover:bg-[#1E293B]/65 hover:text-slate-100'
+                ? 'bg-neutral-950 text-white'
+                : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950'
             "
             @click="navigateTo(item.id)"
           >
-            <span
-              v-if="activeView === item.id"
-              class="absolute top-1.5 bottom-1.5 left-0 w-0.5 rounded-full bg-cyan-400"
-            />
             <span class="flex items-center gap-2.5">
               <component
                 :is="item.icon"
                 class="h-4 w-4 transition-colors duration-150"
-                :class="activeView === item.id ? 'text-cyan-400' : 'text-slate-500 group-hover:text-slate-300'"
+                :class="activeView === item.id ? 'text-white' : 'text-neutral-500 group-hover:text-neutral-800'"
               />
               <span>{{ item.label }}</span>
             </span>
             <span
               v-if="item.id === 'approvals' && pendingApprovalsCount > 0"
-              class="inline-flex min-w-[20px] items-center justify-center rounded-full border border-red-500/50 bg-red-500/20 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-red-300 tabular-nums animate-pulse"
+              class="inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 font-mono-code text-[11px] font-semibold tabular-nums"
+              :class="activeView === item.id ? 'bg-red-500 text-white' : 'border border-red-300 bg-red-50 text-red-700'"
               :title="`${pendingApprovalsCount} 项高危调用待人工审批`"
             >
               {{ pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount }}
             </span>
             <span
               v-else-if="item.id === 'llm' && llmConfigured === false"
-              class="h-2 w-2 rounded-full bg-amber-400"
+              class="h-2 w-2 rounded-full bg-amber-500"
               title="尚未配置 LLM API Key"
             />
           </button>
         </div>
       </nav>
 
+      <!-- 主题快速切换器 -->
+      <div class="border-t border-neutral-200 px-3 py-2.5">
+        <div class="mb-1.5 flex items-center justify-between px-0.5 text-[11px] font-medium text-neutral-500">
+          <span>界面主题</span>
+          <span class="text-neutral-700">{{ themePresets.find((t) => t.id === themeId)?.name }}</span>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5">
+          <button
+            v-for="preset in themePresets"
+            :key="preset.id"
+            type="button"
+            class="flex items-center gap-1.5 rounded-md border px-2 py-1 text-left text-[11px] font-medium transition-colors cursor-pointer"
+            :class="
+              themeId === preset.id
+                ? 'border-neutral-950 bg-neutral-950 text-white'
+                : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-neutral-400'
+            "
+            :title="preset.description"
+            @click="setTheme(preset.id)"
+          >
+            <span class="flex shrink-0 items-center -space-x-1">
+              <span
+                class="h-2.5 w-2.5 rounded-full border border-black/15"
+                :style="{ backgroundColor: preset.swatches[0] }"
+              />
+              <span
+                class="h-2.5 w-2.5 rounded-full border border-black/15"
+                :style="{ backgroundColor: preset.swatches[2] }"
+              />
+            </span>
+            <span class="truncate">{{ preset.name }}</span>
+          </button>
+        </div>
+      </div>
+
       <!-- 底部服务状态 -->
-      <div class="border-t border-[#1E293B] px-3.5 py-2.5 text-[11px] text-slate-400">
+      <div class="border-t border-neutral-200 px-3.5 py-2.5 text-xs text-neutral-600">
         <div class="flex items-center justify-between gap-2">
           <span class="flex items-center gap-1.5 truncate">
             <span
               class="h-2 w-2 shrink-0 rounded-full"
-              :class="backendOnline ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.5)]' : 'bg-amber-400'"
+              :class="backendOnline ? 'bg-emerald-600' : 'bg-amber-500'"
             />
             <span class="truncate">{{ backendOnline ? '引擎服务在线' : '等待后端连接' }}</span>
           </span>
-          <Badge variant="slate" class="shrink-0 font-mono-code text-[10px] tabular-nums">
+          <Badge variant="slate" class="shrink-0 font-mono-code text-[11px] tabular-nums">
             {{ health?.version || 'OSS' }}
           </Badge>
         </div>
@@ -306,10 +341,10 @@ onBeforeUnmount(() => {
       <!-- 未配置 LLM 时的温和引导条 -->
       <div
         v-if="llmConfigured === false && activeView !== 'llm'"
-        class="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-6 py-2.5 text-xs text-amber-200"
+        class="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs text-amber-800"
       >
         <div class="flex items-center gap-2">
-          <AlertCircle class="h-4 w-4 shrink-0 text-amber-400" />
+          <AlertCircle class="h-4 w-4 shrink-0 text-amber-600" />
           <span>
             尚未配置 LLM 模型 API Key，启动 AI 自主探索任务前请先完成模型接入（支持多模型池、深度思考与故障转移链）。
           </span>
@@ -317,7 +352,7 @@ onBeforeUnmount(() => {
         <Button
           variant="outline"
           size="sm"
-          class="border-amber-500/40 text-amber-200 hover:bg-amber-500/15"
+          class="border-amber-300 bg-white text-amber-800 hover:bg-amber-100/60"
           @click="navigateTo('llm')"
         >
           <span>前往配置 LLM</span>

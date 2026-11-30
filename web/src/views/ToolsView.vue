@@ -7,13 +7,16 @@ import {
   Copy,
   RefreshCw,
   Search,
-  Wrench,
   X,
 } from 'lucide-vue-next'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Drawer from '@/components/ui/Drawer.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import FilterBar from '@/components/ui/FilterBar.vue'
 import Input from '@/components/ui/Input.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import Table from '@/components/ui/Table.vue'
 import { listTools, updateTool } from '@/api/client'
 import type { ToolSpec } from '@/api/types'
 import { getToolCategoryLabel, sortToolCategories } from '@/lib/toolCategories'
@@ -156,40 +159,33 @@ onMounted(() => {
 
 <template>
   <div class="space-y-4">
-    <!-- 单行紧凑标题栏 -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex min-w-0 items-center gap-3">
-        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
-          <Wrench class="h-4 w-4" />
-        </div>
-        <div class="min-w-0">
-          <div class="flex items-center gap-2.5">
-            <h1 class="text-lg font-semibold tracking-tight text-slate-100">红队探测工具列表</h1>
-            <Badge variant="cyan" class="font-mono-code text-[11px] tabular-nums">
-              已启用 {{ enabledCount }} / {{ tools.length }}
-            </Badge>
-          </div>
-          <p class="truncate text-xs text-slate-400">
-            集中管理探测工具的启停状态、并发属性与参数 Schema，点击任意行展开右侧详情抽屉
-          </p>
-        </div>
-      </div>
-
-      <Button variant="outline" size="sm" :disabled="loading" @click="loadTools">
-        <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
-        <span>刷新</span>
-      </Button>
-    </div>
+    <!-- 统一页头 -->
+    <PageHeader
+      title="红队探测工具列表"
+      subtitle="集中管理探测工具的启停状态、并发属性与参数 Schema，点击任意行展开右侧详情抽屉"
+    >
+      <template #badge>
+        <Badge variant="default" class="font-mono-code text-[11px] tabular-nums">
+          已启用 {{ enabledCount }} / {{ tools.length }}
+        </Badge>
+      </template>
+      <template #actions>
+        <Button variant="outline" size="sm" :disabled="loading" @click="loadTools">
+          <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
+          <span>刷新</span>
+        </Button>
+      </template>
+    </PageHeader>
 
     <!-- 反馈提示条 -->
     <div
       v-if="errorMsg"
-      class="flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs text-red-300"
+      class="flex items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs text-red-700"
     >
       <span>{{ errorMsg }}</span>
       <button
         type="button"
-        class="rounded p-0.5 text-red-300/80 hover:bg-red-500/20 hover:text-red-200 cursor-pointer"
+        class="rounded p-0.5 text-red-600/80 hover:bg-red-100 hover:text-red-800 cursor-pointer"
         aria-label="关闭错误提示"
         @click="errorMsg = ''"
       >
@@ -198,12 +194,12 @@ onMounted(() => {
     </div>
     <div
       v-if="feedbackMsg"
-      class="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300"
+      class="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800"
     >
       <span>{{ feedbackMsg }}</span>
       <button
         type="button"
-        class="rounded p-0.5 text-emerald-300/80 hover:bg-emerald-500/20 hover:text-emerald-200 cursor-pointer"
+        class="rounded p-0.5 text-emerald-700/80 hover:bg-emerald-100 hover:text-emerald-900 cursor-pointer"
         aria-label="关闭反馈提示"
         @click="feedbackMsg = ''"
       >
@@ -211,44 +207,41 @@ onMounted(() => {
       </button>
     </div>
 
-    <!-- 单行筛选工具栏 -->
-    <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#1E293B] bg-[#0F172A]/70 px-3 py-2.5">
+    <!-- 统一筛选工具栏 -->
+    <FilterBar>
       <!-- 分类筛选胶囊 -->
-      <div class="flex flex-wrap items-center gap-1">
-        <button
-          type="button"
-          class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-150 cursor-pointer"
-          :class="
-            categoryFilter === 'all'
-              ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-              : 'border-transparent text-slate-400 hover:bg-[#1E293B]/70 hover:text-slate-200'
-          "
-          @click="categoryFilter = 'all'"
-        >
-          <span>全部</span>
-          <span class="font-mono-code text-[10px] opacity-75 tabular-nums">{{ tools.length }}</span>
-        </button>
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-150 cursor-pointer"
+        :class="
+          categoryFilter === 'all'
+            ? 'border-neutral-950 bg-neutral-950 text-white'
+            : 'border-transparent text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
+        "
+        @click="categoryFilter = 'all'"
+      >
+        <span>全部</span>
+        <span class="font-mono-code text-[10px] opacity-75 tabular-nums">{{ tools.length }}</span>
+      </button>
 
-        <button
-          v-for="cat in categories"
-          :key="cat"
-          type="button"
-          class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-150 cursor-pointer"
-          :class="
-            categoryFilter === cat
-              ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-              : 'border-transparent text-slate-400 hover:bg-[#1E293B]/70 hover:text-slate-200'
-          "
-          @click="categoryFilter = cat"
-        >
-          <span>{{ getToolCategoryLabel(cat) }}</span>
-          <span class="font-mono-code text-[10px] opacity-75 tabular-nums">{{ categoryCounts[cat] || 0 }}</span>
-        </button>
-      </div>
+      <button
+        v-for="cat in categories"
+        :key="cat"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-150 cursor-pointer"
+        :class="
+          categoryFilter === cat
+            ? 'border-neutral-950 bg-neutral-950 text-white'
+            : 'border-transparent text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
+        "
+        @click="categoryFilter = cat"
+      >
+        <span>{{ getToolCategoryLabel(cat) }}</span>
+        <span class="font-mono-code text-[10px] opacity-75 tabular-nums">{{ categoryCounts[cat] || 0 }}</span>
+      </button>
 
-      <!-- 并发属性切换 + 搜索框 -->
-      <div class="flex flex-wrap items-center gap-2">
-        <div class="inline-flex items-center rounded-lg border border-[#1E293B] bg-[#020617] p-0.5 text-xs">
+      <template #actions>
+        <div class="inline-flex items-center rounded-lg border border-neutral-200 bg-neutral-100 p-0.5 text-xs">
           <button
             v-for="opt in [
               { id: 'all', label: '全部' },
@@ -260,8 +253,8 @@ onMounted(() => {
             class="rounded-md px-2.5 py-1 font-medium transition-colors duration-150 cursor-pointer"
             :class="
               readOnlyFilter === opt.id
-                ? 'bg-[#1E293B] text-cyan-300'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-neutral-950 text-white'
+                : 'text-neutral-600 hover:text-neutral-950'
             "
             @click="readOnlyFilter = opt.id"
           >
@@ -270,7 +263,7 @@ onMounted(() => {
         </div>
 
         <div class="relative w-56">
-          <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-500" />
+          <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-neutral-400" />
           <Input
             v-model="keyword"
             placeholder="搜索名称、标识符或说明..."
@@ -279,126 +272,125 @@ onMounted(() => {
           <button
             v-if="keyword"
             type="button"
-            class="absolute top-2 right-2 rounded p-0.5 text-slate-500 hover:text-slate-200 cursor-pointer"
+            class="absolute top-2 right-2 rounded p-0.5 text-neutral-400 hover:text-neutral-700 cursor-pointer"
             aria-label="清空搜索"
             @click="keyword = ''"
           >
             <X class="h-3 w-3" />
           </button>
         </div>
-      </div>
-    </div>
+      </template>
+    </FilterBar>
 
     <!-- 高密度数据表 -->
-    <div class="overflow-hidden rounded-xl border border-[#1E293B] bg-[#0F172A]/60">
-      <div class="overflow-x-auto">
-        <table class="w-full min-w-[780px] border-collapse text-left">
-          <thead>
-            <tr class="border-b border-[#1E293B] bg-[#020617]/75 text-[11px] font-medium tracking-wider text-slate-400">
-              <th class="py-2.5 pr-3 pl-4">工具名称 / 标识符</th>
-              <th class="w-28 px-3 py-2.5">分类</th>
-              <th class="w-28 px-3 py-2.5">并发属性</th>
-              <th class="w-24 px-3 py-2.5 text-right">调用次数</th>
-              <th class="w-24 px-3 py-2.5 text-center">状态开关</th>
-              <th class="w-14 py-2.5 pr-4 pl-2 text-right">详情</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-[#1E293B]/80 text-xs">
-            <tr v-if="!filteredTools.length && !loading">
-              <td colspan="6" class="px-4 py-12 text-center text-slate-500">
-                <div class="space-y-2">
-                  <p>{{ hasActiveFilters ? '当前筛选条件下未找到匹配的工具' : '暂无已注册的探测工具' }}</p>
-                  <Button v-if="hasActiveFilters" variant="outline" size="sm" @click="clearFilters">
-                    清除筛选条件
-                  </Button>
-                </div>
-              </td>
-            </tr>
+    <EmptyState
+      v-if="!filteredTools.length && !loading"
+      :title="hasActiveFilters ? '当前筛选条件下未找到匹配的工具' : '暂无已注册的探测工具'"
+      :description="hasActiveFilters ? '可尝试调整分类、并发属性或搜索关键词。' : '后端注册探测工具后将自动展示在此列表中。'"
+    >
+      <template v-if="hasActiveFilters" #action>
+        <Button variant="outline" size="sm" @click="clearFilters">
+          清除筛选条件
+        </Button>
+      </template>
+    </EmptyState>
 
-            <tr
-              v-for="tool in filteredTools"
-              :key="tool.name"
-              tabindex="0"
-              class="group transition-colors duration-150 cursor-pointer"
-              :class="[
-                selectedToolName === tool.name
-                  ? 'bg-cyan-500/10'
-                  : 'hover:bg-[#1E293B]/45',
-                !tool.enabled && 'opacity-60',
-              ]"
-              @click="openInspector(tool)"
-              @keydown.enter.prevent="openInspector(tool)"
-            >
-              <!-- 工具名称 / 标识符 + 单行截断说明 -->
-              <td class="max-w-md py-2.5 pr-3 pl-4">
-                <div class="flex items-center gap-2">
-                  <span class="truncate text-[13px] font-medium text-slate-100 group-hover:text-cyan-200 transition-colors">
-                    {{ tool.display_name || tool.name }}
-                  </span>
-                  <span class="shrink-0 font-mono-code text-[11px] text-cyan-400/85">
-                    {{ tool.name }}
-                  </span>
-                </div>
-                <p class="mt-0.5 truncate text-[11px] text-slate-400">
-                  {{ tool.description || '暂无说明' }}
-                </p>
-              </td>
+    <div v-else class="space-y-0">
+      <Table class="rounded-b-none border-b-0">
+        <thead>
+          <tr class="border-b border-neutral-200 bg-neutral-100/80 text-xs font-semibold text-neutral-700">
+            <th class="py-2.5 pr-3 pl-4">工具名称 / 标识符</th>
+            <th class="w-28 px-3 py-2.5">分类</th>
+            <th class="w-28 px-3 py-2.5">并发属性</th>
+            <th class="w-24 px-3 py-2.5 text-right">调用次数</th>
+            <th class="w-24 px-3 py-2.5 text-center">状态开关</th>
+            <th class="w-14 py-2.5 pr-4 pl-2 text-right">详情</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-neutral-200 bg-white text-xs">
+          <tr
+            v-for="tool in filteredTools"
+            :key="tool.name"
+            tabindex="0"
+            class="group transition-colors duration-150 cursor-pointer"
+            :class="[
+              selectedToolName === tool.name
+                ? 'bg-neutral-100/90'
+                : 'hover:bg-neutral-50',
+              !tool.enabled && 'opacity-55',
+            ]"
+            @click="openInspector(tool)"
+            @keydown.enter.prevent="openInspector(tool)"
+          >
+            <!-- 工具名称 / 标识符 + 单行截断说明 -->
+            <td class="max-w-md py-2.5 pr-3 pl-4">
+              <div class="flex items-center gap-2">
+                <span class="truncate text-[13px] font-medium text-neutral-950 transition-colors">
+                  {{ tool.display_name || tool.name }}
+                </span>
+                <span class="shrink-0 font-mono-code text-[11px] text-neutral-600">
+                  {{ tool.name }}
+                </span>
+              </div>
+              <p class="mt-0.5 truncate text-[11px] text-neutral-500">
+                {{ tool.description || '暂无说明' }}
+              </p>
+            </td>
 
-              <!-- 分类 -->
-              <td class="px-3 py-2.5 whitespace-nowrap">
-                <Badge variant="slate" class="text-[11px]">
-                  {{ getToolCategoryLabel(tool.category) }}
-                </Badge>
-              </td>
+            <!-- 分类 -->
+            <td class="px-3 py-2.5 whitespace-nowrap">
+              <Badge variant="slate" class="text-[11px]">
+                {{ getToolCategoryLabel(tool.category) }}
+              </Badge>
+            </td>
 
-              <!-- 并发属性 -->
-              <td class="px-3 py-2.5 whitespace-nowrap">
-                <Badge :variant="tool.read_only ? 'cyan' : 'slate'" class="text-[11px]">
-                  {{ tool.read_only ? '只读并发' : '变更串行' }}
-                </Badge>
-              </td>
+            <!-- 并发属性 -->
+            <td class="px-3 py-2.5 whitespace-nowrap">
+              <Badge :variant="tool.read_only ? 'cyan' : 'slate'" class="text-[11px]">
+                {{ tool.read_only ? '只读并发' : '变更串行' }}
+              </Badge>
+            </td>
 
-              <!-- 调用次数 -->
-              <td class="px-3 py-2.5 text-right font-mono-code text-slate-300 tabular-nums whitespace-nowrap">
-                {{ tool.call_count ?? 0 }}
-              </td>
+            <!-- 调用次数 -->
+            <td class="px-3 py-2.5 text-right font-mono-code text-neutral-700 tabular-nums whitespace-nowrap">
+              {{ tool.call_count ?? 0 }}
+            </td>
 
-              <!-- 状态开关 -->
-              <td class="px-3 py-2.5 text-center whitespace-nowrap">
-                <button
-                  type="button"
-                  role="switch"
-                  :aria-checked="tool.enabled"
-                  :aria-label="`${tool.enabled ? '禁用' : '启用'} ${tool.display_name || tool.name}`"
-                  :disabled="togglingName === tool.name"
-                  class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-                  :class="
-                    tool.enabled
-                      ? 'border-emerald-500/60 bg-emerald-500/25'
-                      : 'border-[#334155] bg-[#020617]'
-                  "
-                  @click.stop="handleToggle(tool)"
-                >
-                  <span
-                    class="inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150"
-                    :class="tool.enabled ? 'translate-x-4 bg-emerald-300' : 'translate-x-0.5 bg-slate-500'"
-                  />
-                </button>
-              </td>
-
-              <!-- 详情指示箭头 -->
-              <td class="py-2.5 pr-4 pl-2 text-right whitespace-nowrap">
-                <ChevronRight
-                  class="ml-auto h-4 w-4 text-slate-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-cyan-400"
+            <!-- 状态开关 -->
+            <td class="px-3 py-2.5 text-center whitespace-nowrap">
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="tool.enabled"
+                :aria-label="`${tool.enabled ? '禁用' : '启用'} ${tool.display_name || tool.name}`"
+                :disabled="togglingName === tool.name"
+                class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                :class="
+                  tool.enabled
+                    ? 'border-neutral-950 bg-neutral-950'
+                    : 'border-neutral-300 bg-neutral-200'
+                "
+                @click.stop="handleToggle(tool)"
+              >
+                <span
+                  class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150"
+                  :class="tool.enabled ? 'translate-x-4' : 'translate-x-0.5'"
                 />
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+              </button>
+            </td>
+
+            <!-- 详情指示箭头 -->
+            <td class="py-2.5 pr-4 pl-2 text-right whitespace-nowrap">
+              <ChevronRight
+                class="ml-auto h-4 w-4 text-neutral-400 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-neutral-900"
+              />
+            </td>
+          </tr>
+        </tbody>
+      </Table>
 
       <!-- 底部统计行 -->
-      <div class="flex items-center justify-between border-t border-[#1E293B] bg-[#020617]/50 px-4 py-2 text-[11px] text-slate-500">
+      <div class="flex items-center justify-between rounded-b-xl border border-neutral-200/90 bg-neutral-50 px-4 py-2 text-[11px] text-neutral-500">
         <span class="tabular-nums">
           显示 {{ filteredTools.length }} / {{ tools.length }} 项工具
         </span>
@@ -416,7 +408,7 @@ onMounted(() => {
     >
       <div v-if="selectedTool" class="space-y-5">
         <!-- 元数据条与启停开关 -->
-        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#0F172A]/80 px-4 py-3">
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200/90 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
           <div class="flex flex-wrap items-center gap-2">
             <Badge variant="slate" class="text-xs">
               {{ getToolCategoryLabel(selectedTool.category) }}
@@ -430,7 +422,7 @@ onMounted(() => {
           </div>
 
           <div class="flex items-center gap-2.5">
-            <span class="text-xs font-medium" :class="selectedTool.enabled ? 'text-emerald-300' : 'text-slate-400'">
+            <span class="text-xs font-medium" :class="selectedTool.enabled ? 'text-neutral-950' : 'text-neutral-500'">
               {{ selectedTool.enabled ? '已启用' : '已禁用' }}
             </span>
             <button
@@ -441,14 +433,14 @@ onMounted(() => {
               class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 disabled:opacity-50 cursor-pointer"
               :class="
                 selectedTool.enabled
-                  ? 'border-emerald-500/60 bg-emerald-500/25'
-                  : 'border-[#334155] bg-[#020617]'
+                  ? 'border-neutral-950 bg-neutral-950'
+                  : 'border-neutral-300 bg-neutral-200'
               "
               @click="handleToggle(selectedTool)"
             >
               <span
-                class="inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150"
-                :class="selectedTool.enabled ? 'translate-x-4 bg-emerald-300' : 'translate-x-0.5 bg-slate-500'"
+                class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150"
+                :class="selectedTool.enabled ? 'translate-x-4' : 'translate-x-0.5'"
               />
             </button>
           </div>
@@ -456,8 +448,8 @@ onMounted(() => {
 
         <!-- 完整功能说明 -->
         <div class="space-y-1.5">
-          <div class="text-xs font-medium text-slate-400">功能说明</div>
-          <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/50 p-4 text-xs leading-relaxed text-slate-200 whitespace-pre-wrap">
+          <div class="text-xs font-medium text-neutral-700">功能说明</div>
+          <div class="rounded-xl border border-neutral-200 bg-white p-4 text-xs leading-relaxed text-neutral-700 whitespace-pre-wrap">
             {{ selectedTool.description || '该工具暂无详细说明。' }}
           </div>
         </div>
@@ -465,18 +457,18 @@ onMounted(() => {
         <!-- 参数 Schema -->
         <div class="space-y-2">
           <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5 text-xs font-medium text-slate-300">
-              <Code2 class="h-3.5 w-3.5 text-cyan-400" />
+            <div class="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+              <Code2 class="h-3.5 w-3.5 text-neutral-700" />
               <span>参数定义（JSON Schema）</span>
             </div>
             <Button variant="outline" size="sm" @click="copySelectedSchema">
-              <Check v-if="copiedSchema" class="h-3.5 w-3.5 text-emerald-400" />
+              <Check v-if="copiedSchema" class="h-3.5 w-3.5 text-emerald-700" />
               <Copy v-else class="h-3.5 w-3.5" />
               <span>{{ copiedSchema ? '已复制' : '复制 Schema' }}</span>
             </Button>
           </div>
 
-          <pre class="max-h-[460px] overflow-auto rounded-xl border border-[#1E293B] bg-[#0F172A]/70 p-4 font-mono-code text-xs leading-relaxed text-slate-200">{{
+          <pre class="max-h-[460px] overflow-auto rounded-xl border border-neutral-200 bg-neutral-50 p-4 font-mono-code text-xs leading-relaxed text-neutral-800">{{
             formatSchema(selectedTool.parameters_schema)
           }}</pre>
         </div>

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
-  Bot,
   Check,
   RefreshCw,
   RotateCcw,
@@ -13,7 +12,9 @@ import {
 } from 'lucide-vue-next'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
 import Input from '@/components/ui/Input.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
 import { listAgents, listLLMProfiles, listTools, updateAgent } from '@/api/client'
 import type { AgentProfile, LLMProfile, ToolSpec } from '@/api/types'
 import { getToolCategoryLabel, sortToolCategories } from '@/lib/toolCategories'
@@ -58,31 +59,31 @@ const ROLE_META: Record<
     label: '主控指挥 (MainAgent)',
     shortLabel: '主控指挥',
     badge: 'amber',
-    dotClass: 'bg-amber-400',
+    dotClass: 'bg-amber-500',
   },
   goals: {
     label: '目标拆解 (Goals)',
     shortLabel: '目标拆解',
     badge: 'coral',
-    dotClass: 'bg-red-400',
+    dotClass: 'bg-red-500',
   },
   planner: {
     label: '主控规划 (Planner)',
     shortLabel: '主控规划',
     badge: 'purple',
-    dotClass: 'bg-purple-400',
+    dotClass: 'bg-neutral-700',
   },
   worker: {
     label: '并发执行 (Worker)',
     shortLabel: '并发执行',
     badge: 'cyan',
-    dotClass: 'bg-cyan-400',
+    dotClass: 'bg-neutral-950',
   },
   retester: {
     label: '复测专家 (Retester)',
     shortLabel: '复测专家',
     badge: 'emerald',
-    dotClass: 'bg-emerald-400',
+    dotClass: 'bg-emerald-600',
   },
 }
 
@@ -93,7 +94,7 @@ function getRoleMeta(agent: AgentProfile) {
       label: agent.role || agent.id,
       shortLabel: agent.role || agent.id,
       badge: 'slate' as const,
-      dotClass: 'bg-slate-400',
+      dotClass: 'bg-neutral-400',
     }
   )
 }
@@ -265,40 +266,33 @@ onMounted(() => {
 
 <template>
   <div class="space-y-4">
-    <!-- 紧凑页头 -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex min-w-0 items-center gap-3">
-        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
-          <Bot class="h-4 w-4" />
-        </div>
-        <div class="min-w-0">
-          <div class="flex items-center gap-2.5">
-            <h1 class="text-lg font-semibold tracking-tight text-slate-100">Agent 角色管理</h1>
-            <Badge variant="slate" class="font-mono-code text-[11px] tabular-nums">
-              {{ agents.length }} 个内置角色
-            </Badge>
-          </div>
-          <p class="truncate text-xs text-slate-400">
-            统一编排各内置 Agent 的系统提示词、运行轮数上限与结构化工具调用权限
-          </p>
-        </div>
-      </div>
-
-      <Button variant="outline" size="sm" :disabled="loading" @click="loadAll(true)">
-        <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
-        <span>刷新</span>
-      </Button>
-    </div>
+    <!-- 统一页头 -->
+    <PageHeader
+      title="Agent 角色管理"
+      subtitle="统一编排各内置 Agent 的系统提示词、运行轮数上限与结构化工具调用权限"
+    >
+      <template #badge>
+        <Badge variant="slate" class="font-mono-code text-[11px] tabular-nums">
+          {{ agents.length }} 个内置角色
+        </Badge>
+      </template>
+      <template #actions>
+        <Button variant="outline" size="sm" :disabled="loading" @click="loadAll(true)">
+          <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
+          <span>刷新</span>
+        </Button>
+      </template>
+    </PageHeader>
 
     <!-- 反馈提示条 -->
     <div
       v-if="errorMsg"
-      class="flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs text-red-300"
+      class="flex items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs text-red-700"
     >
       <span>{{ errorMsg }}</span>
       <button
         type="button"
-        class="rounded p-0.5 text-red-300/80 hover:bg-red-500/20 hover:text-red-200 cursor-pointer"
+        class="rounded p-0.5 text-red-600/80 hover:bg-red-100 hover:text-red-800 cursor-pointer"
         aria-label="关闭错误提示"
         @click="errorMsg = ''"
       >
@@ -307,12 +301,12 @@ onMounted(() => {
     </div>
     <div
       v-if="feedbackMsg"
-      class="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300"
+      class="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800"
     >
       <span>{{ feedbackMsg }}</span>
       <button
         type="button"
-        class="rounded p-0.5 text-emerald-300/80 hover:bg-emerald-500/20 hover:text-emerald-200 cursor-pointer"
+        class="rounded p-0.5 text-emerald-700/80 hover:bg-emerald-100 hover:text-emerald-900 cursor-pointer"
         aria-label="关闭反馈提示"
         @click="feedbackMsg = ''"
       >
@@ -320,19 +314,18 @@ onMounted(() => {
       </button>
     </div>
 
-    <div
+    <EmptyState
       v-if="!agents.length && !loading"
-      class="rounded-xl border border-dashed border-[#1E293B] py-16 text-center text-xs text-slate-500"
-    >
-      暂无 Agent 角色配置。
-    </div>
+      title="暂无 Agent 角色配置"
+      description="当前未加载到内置 Agent 角色配置，可点击右上角「刷新」重试。"
+    />
 
     <!-- 主从分栏工作台 -->
     <div v-else class="flex flex-col gap-4 lg:flex-row lg:items-start">
       <!-- 左侧角色列表轨（桌面 w-72，移动端横向滚动选择） -->
       <aside class="w-full lg:w-72 lg:shrink-0">
-        <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/70 p-2">
-          <div class="hidden px-2 pt-1 pb-2 text-[11px] font-medium tracking-wider text-slate-500 lg:block">
+        <div class="rounded-xl border border-neutral-200/90 bg-white p-2 shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
+          <div class="hidden px-2 pt-1 pb-2 text-[11px] font-semibold tracking-wider text-neutral-500 lg:block">
             角色列表
           </div>
           <div class="flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:gap-1 lg:overflow-visible lg:pb-0">
@@ -343,23 +336,23 @@ onMounted(() => {
               class="group relative flex min-w-[200px] shrink-0 flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition-all duration-150 lg:min-w-0 lg:w-full cursor-pointer"
               :class="
                 selectedAgentId === agent.id
-                  ? 'border-cyan-500/45 bg-cyan-500/10 text-slate-100'
-                  : 'border-transparent bg-transparent text-slate-300 hover:border-[#1E293B] hover:bg-[#1E293B]/45'
+                  ? 'border-neutral-950 bg-neutral-950 text-white'
+                  : 'border-transparent bg-transparent text-neutral-700 hover:border-neutral-200 hover:bg-neutral-50'
               "
               @click="selectAgent(agent)"
             >
-              <span
-                v-if="selectedAgentId === agent.id"
-                class="hidden lg:block absolute top-2 bottom-2 left-0 w-0.5 rounded-full bg-cyan-400"
-              />
-
               <div class="flex items-center justify-between gap-2">
                 <div class="flex min-w-0 items-center gap-2">
                   <span
                     class="h-2 w-2 shrink-0 rounded-full"
-                    :class="getRoleMeta(agent).dotClass"
+                    :class="selectedAgentId === agent.id ? 'bg-white' : getRoleMeta(agent).dotClass"
                   />
-                  <span class="truncate text-sm font-semibold text-slate-100">{{ agent.name }}</span>
+                  <span
+                    class="truncate text-sm font-semibold"
+                    :class="selectedAgentId === agent.id ? 'text-white' : 'text-neutral-950'"
+                  >
+                    {{ agent.name }}
+                  </span>
                 </div>
                 <span
                   v-if="selectedAgentId === agent.id && isDirty"
@@ -368,17 +361,25 @@ onMounted(() => {
                 />
                 <span
                   v-else-if="!agent.enabled"
-                  class="shrink-0 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-500"
+                  class="shrink-0 rounded border px-1.5 py-0.5 text-[10px]"
+                  :class="
+                    selectedAgentId === agent.id
+                      ? 'border-white/25 bg-white/10 text-neutral-200'
+                      : 'border-neutral-200 bg-neutral-100 text-neutral-500'
+                  "
                 >
                   已停用
                 </span>
               </div>
 
-              <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+              <div
+                class="flex items-center justify-between gap-2 text-[11px]"
+                :class="selectedAgentId === agent.id ? 'text-neutral-300' : 'text-neutral-500'"
+              >
                 <span class="truncate">{{ getRoleMeta(agent).shortLabel }}</span>
-                <div class="flex shrink-0 items-center gap-2 font-mono-code text-[10px] text-slate-400 tabular-nums">
+                <div class="flex shrink-0 items-center gap-1.5 font-mono-code text-[10px] tabular-nums">
                   <span>{{ agent.max_turns === 0 ? '不限' : `${agent.max_turns} 轮` }}</span>
-                  <span class="text-slate-600">·</span>
+                  <span :class="selectedAgentId === agent.id ? 'text-neutral-500' : 'text-neutral-300'">·</span>
                   <span>{{ (agent.enabled_tools || []).length }} 工具</span>
                 </div>
               </div>
@@ -390,17 +391,17 @@ onMounted(() => {
       <!-- 右侧内联详情与编辑面板 -->
       <section
         v-if="selectedAgent"
-        class="min-w-0 flex-1 overflow-hidden rounded-xl border border-[#1E293B] bg-[#0F172A]/70"
+        class="min-w-0 flex-1 overflow-hidden rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
       >
         <!-- 顶部操作栏 -->
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] bg-[#020617]/55 px-5 py-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50/80 px-5 py-3.5">
           <div class="flex flex-wrap items-center gap-2.5">
-            <h2 class="text-base font-semibold text-slate-100">{{ selectedAgent.name }}</h2>
+            <h2 class="text-base font-semibold text-neutral-950">{{ selectedAgent.name }}</h2>
             <Badge :variant="getRoleMeta(selectedAgent).badge" class="text-[11px]">
               {{ getRoleMeta(selectedAgent).label }}
             </Badge>
 
-            <div class="ml-1 flex items-center gap-2 border-l border-[#1E293B] pl-3">
+            <div class="ml-1 flex items-center gap-2 border-l border-neutral-200 pl-3">
               <button
                 type="button"
                 role="switch"
@@ -409,17 +410,17 @@ onMounted(() => {
                 class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer"
                 :class="
                   editEnabled
-                    ? 'border-emerald-500/60 bg-emerald-500/25'
-                    : 'border-[#334155] bg-[#020617]'
+                    ? 'border-neutral-950 bg-neutral-950'
+                    : 'border-neutral-300 bg-neutral-200'
                 "
                 @click="editEnabled = !editEnabled"
               >
                 <span
-                  class="inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150"
-                  :class="editEnabled ? 'translate-x-4 bg-emerald-300' : 'translate-x-0.5 bg-slate-500'"
+                  class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150"
+                  :class="editEnabled ? 'translate-x-4' : 'translate-x-0.5'"
                 />
               </button>
-              <span class="text-xs" :class="editEnabled ? 'text-emerald-300' : 'text-slate-500'">
+              <span class="text-xs font-medium" :class="editEnabled ? 'text-neutral-950' : 'text-neutral-500'">
                 {{ editEnabled ? '已启用' : '已停用' }}
               </span>
             </div>
@@ -442,14 +443,14 @@ onMounted(() => {
         </div>
 
         <!-- 基础配置表单区 -->
-        <div class="border-b border-[#1E293B] px-5 py-4">
+        <div class="border-b border-neutral-200 px-5 py-4">
           <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
-              <label class="mb-1.5 block text-xs font-medium text-slate-300">显示名称</label>
+              <label class="mb-1.5 block text-xs font-medium text-neutral-700">显示名称</label>
               <Input v-model="editName" class="h-8.5 text-xs" />
             </div>
             <div>
-              <label class="mb-1.5 block text-xs font-medium text-slate-300">
+              <label class="mb-1.5 block text-xs font-medium text-neutral-700">
                 最大轮数（0 = 不限轮数，按运行时间控制）
               </label>
               <Input
@@ -460,14 +461,14 @@ onMounted(() => {
               />
             </div>
             <div :class="enabledProfiles.length > 0 ? 'sm:col-span-1' : 'sm:col-span-2'">
-              <label class="mb-1.5 block text-xs font-medium text-slate-300">职责描述</label>
+              <label class="mb-1.5 block text-xs font-medium text-neutral-700">职责描述</label>
               <Input v-model="editDescription" placeholder="简述该 Agent 的核心职责与协作定位" class="h-8.5 text-xs" />
             </div>
             <div v-if="enabledProfiles.length > 0">
-              <label class="mb-1.5 block text-xs font-medium text-slate-300">默认模型（可选）</label>
+              <label class="mb-1.5 block text-xs font-medium text-neutral-700">默认模型（可选）</label>
               <select
                 v-model="editLlmProfileId"
-                class="h-8.5 w-full rounded-lg border border-[#1E293B] bg-[#020617] px-3 text-xs text-slate-100 transition-colors focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+                class="h-8.5 w-full rounded-lg border border-neutral-300 bg-white px-3 text-xs text-neutral-950 transition-colors focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
               >
                 <option value="">跟随默认模型链</option>
                 <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
@@ -479,38 +480,38 @@ onMounted(() => {
         </div>
 
         <!-- 内层标签栏：系统提示词 | 工具权限 -->
-        <div class="flex items-center justify-between gap-3 border-b border-[#1E293B] bg-[#020617]/35 px-5">
+        <div class="flex items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50/60 px-5">
           <div class="flex items-center gap-1">
             <button
               type="button"
               class="relative inline-flex items-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer"
-              :class="activeTab === 'prompt' ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'"
+              :class="activeTab === 'prompt' ? 'text-neutral-950' : 'text-neutral-500 hover:text-neutral-900'"
               @click="activeTab = 'prompt'"
             >
               <ShieldCheck class="h-3.5 w-3.5" />
               <span>系统提示词</span>
               <span
                 v-if="activeTab === 'prompt'"
-                class="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-cyan-400"
+                class="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-neutral-950"
               />
             </button>
 
             <button
               type="button"
               class="relative inline-flex items-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer"
-              :class="activeTab === 'tools' ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'"
+              :class="activeTab === 'tools' ? 'text-neutral-950' : 'text-neutral-500 hover:text-neutral-900'"
               @click="activeTab = 'tools'"
             >
               <Wrench class="h-3.5 w-3.5" />
               <span class="tabular-nums">工具权限（已选 {{ editEnabledTools.length }}/{{ tools.length }}）</span>
               <span
                 v-if="activeTab === 'tools'"
-                class="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-cyan-400"
+                class="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-neutral-950"
               />
             </button>
           </div>
 
-          <div v-if="activeTab === 'prompt'" class="font-mono-code text-[11px] text-slate-500 tabular-nums">
+          <div v-if="activeTab === 'prompt'" class="font-mono-code text-[11px] text-neutral-500 tabular-nums">
             {{ promptStats.chars.toLocaleString() }} 字符 · {{ promptStats.lines }} 行
           </div>
         </div>
@@ -520,7 +521,7 @@ onMounted(() => {
           <textarea
             v-model="editSystemPrompt"
             placeholder="输入该 Agent 的系统提示词（System Prompt）..."
-            class="min-h-[360px] w-full resize-y rounded-xl border border-[#1E293B] bg-[#020617] p-4 font-mono-code text-xs leading-relaxed text-slate-100 placeholder:text-slate-600 transition-colors focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+            class="min-h-[360px] w-full resize-y rounded-xl border border-neutral-300 bg-white p-4 font-mono-code text-xs leading-relaxed text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
           />
         </div>
 
@@ -529,7 +530,7 @@ onMounted(() => {
           <!-- 工具筛选与批量操作栏 -->
           <div class="flex flex-wrap items-center justify-between gap-2.5">
             <div class="relative w-full sm:w-64">
-              <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-500" />
+              <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-neutral-400" />
               <Input
                 v-model="toolKeyword"
                 placeholder="筛选工具名称或标识符..."
@@ -538,7 +539,7 @@ onMounted(() => {
               <button
                 v-if="toolKeyword"
                 type="button"
-                class="absolute top-2 right-2 rounded p-0.5 text-slate-500 hover:text-slate-200 cursor-pointer"
+                class="absolute top-2 right-2 rounded p-0.5 text-neutral-400 hover:text-neutral-700 cursor-pointer"
                 aria-label="清空工具搜索"
                 @click="toolKeyword = ''"
               >
@@ -557,14 +558,14 @@ onMounted(() => {
           </div>
 
           <!-- 分类胶囊 -->
-          <div class="flex flex-wrap items-center gap-1">
+          <div class="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               class="rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors duration-150 cursor-pointer"
               :class="
                 toolCategoryFilter === 'all'
-                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                  : 'border-transparent bg-[#020617]/60 text-slate-400 hover:bg-[#1E293B]/70 hover:text-slate-200'
+                  ? 'border-neutral-950 bg-neutral-950 text-white'
+                  : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-neutral-300 hover:bg-neutral-100 hover:text-neutral-950'
               "
               @click="toolCategoryFilter = 'all'"
             >
@@ -577,8 +578,8 @@ onMounted(() => {
               class="rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors duration-150 cursor-pointer"
               :class="
                 toolCategoryFilter === cat
-                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                  : 'border-transparent bg-[#020617]/60 text-slate-400 hover:bg-[#1E293B]/70 hover:text-slate-200'
+                  ? 'border-neutral-950 bg-neutral-950 text-white'
+                  : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-neutral-300 hover:bg-neutral-100 hover:text-neutral-950'
               "
               @click="toolCategoryFilter = cat"
             >
@@ -587,12 +588,11 @@ onMounted(() => {
           </div>
 
           <!-- 2-3 列紧凑可选工具网格 -->
-          <div
+          <EmptyState
             v-if="!filteredTools.length"
-            class="rounded-xl border border-dashed border-[#1E293B] py-10 text-center text-xs text-slate-500"
-          >
-            当前筛选条件下无匹配工具
-          </div>
+            compact
+            title="当前筛选条件下无匹配工具"
+          />
 
           <div v-else class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
             <button
@@ -602,8 +602,8 @@ onMounted(() => {
               class="flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-all duration-150 cursor-pointer"
               :class="
                 editEnabledTools.includes(tool.name)
-                  ? 'border-cyan-500/45 bg-cyan-500/10 text-slate-100'
-                  : 'border-[#1E293B] bg-[#020617]/65 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                  ? 'border-neutral-950 bg-neutral-50 text-neutral-950'
+                  : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400 hover:text-neutral-950'
               "
               @click="toggleTool(tool.name)"
             >
@@ -611,8 +611,8 @@ onMounted(() => {
                 class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors"
                 :class="
                   editEnabledTools.includes(tool.name)
-                    ? 'border-cyan-400 bg-cyan-500 text-slate-950'
-                    : 'border-slate-600 bg-[#0F172A]'
+                    ? 'border-neutral-950 bg-neutral-950 text-white'
+                    : 'border-neutral-300 bg-white'
                 "
               >
                 <Check v-if="editEnabledTools.includes(tool.name)" class="h-3 w-3 stroke-[3]" />
@@ -620,17 +620,17 @@ onMounted(() => {
 
               <div class="min-w-0 flex-1">
                 <div class="flex items-center justify-between gap-1.5">
-                  <span class="truncate text-xs font-medium text-slate-100">
+                  <span class="truncate text-xs font-medium text-neutral-950">
                     {{ tool.display_name || tool.name }}
                   </span>
                   <span
                     v-if="tool.read_only"
-                    class="shrink-0 rounded border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.2 text-[10px] text-cyan-300"
+                    class="shrink-0 rounded border border-neutral-300 bg-white px-1.5 py-0.2 text-[10px] text-neutral-700"
                   >
                     只读
                   </span>
                 </div>
-                <div class="mt-0.5 truncate font-mono-code text-[10px] text-slate-500">
+                <div class="mt-0.5 truncate font-mono-code text-[10px] text-neutral-500">
                   {{ tool.name }}
                 </div>
               </div>

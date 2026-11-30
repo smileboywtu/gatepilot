@@ -24,7 +24,11 @@ import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Dialog from '@/components/ui/Dialog.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import StatCard from '@/components/ui/StatCard.vue'
 import Table from '@/components/ui/Table.vue'
+import Tabs from '@/components/ui/Tabs.vue'
 import {
   activateLLMProfile,
   createLLMProfile,
@@ -193,6 +197,15 @@ const configuredCount = computed(
 )
 
 const activeProfile = computed(() => profiles.value.find((p) => p.id === activeProfileId.value) ?? null)
+
+const tabItems = computed(() => [
+  { id: 'pool', label: '模型配置池', badge: profiles.value.length },
+  {
+    id: 'usage',
+    label: '用量统计',
+    badge: usage.value.total.requests > 0 ? `${usage.value.total.requests} 次` : undefined,
+  },
+])
 
 const filteredFetchedModels = computed(() => {
   const q = modelSearchQuery.value.trim().toLowerCase()
@@ -459,22 +472,21 @@ onMounted(() => {
 
 <template>
   <div class="space-y-6">
-    <!-- 顶部标题栏 -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-semibold text-slate-100">LLM 模型配置池</h1>
-        <p class="mt-0.5 text-xs text-slate-400">
-          统一管理多模型接入、切换当前激活模型、一键拉取模型列表与用量监控；角色模型与故障转移链请在「新建评估任务」中按任务灵活配置
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
+    <!-- 统一页头 -->
+    <PageHeader
+      title="LLM 模型配置池"
+      subtitle="统一管理多模型接入、切换当前激活模型、一键拉取模型列表与用量监控；角色模型与故障转移链请在「新建评估任务」中按任务灵活配置"
+    >
+      <template #badge>
         <Badge v-if="activeProfile" variant="emerald">
           <Sparkles class="h-3 w-3" />
           <span>当前激活：{{ activeProfile.name }}</span>
         </Badge>
-        <Badge :variant="configuredCount > 0 ? 'cyan' : 'amber'">
+        <Badge :variant="configuredCount > 0 ? 'default' : 'amber'">
           {{ configuredCount > 0 ? `已就绪 ${configuredCount} 个可用模型` : '尚未配置可用 API Key' }}
         </Badge>
+      </template>
+      <template #actions>
         <Button variant="outline" size="sm" :disabled="loading" @click="loadAll">
           <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
           <span>刷新</span>
@@ -483,172 +495,144 @@ onMounted(() => {
           <Plus class="h-4 w-4" />
           <span>新增模型配置</span>
         </Button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <div
       v-if="errorMsg"
-      class="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
+      class="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-700"
     >
       {{ errorMsg }}
     </div>
     <div
       v-if="feedbackMsg"
-      class="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300"
+      class="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs text-emerald-800"
     >
       {{ feedbackMsg }}
     </div>
 
     <!-- 顶部双页签切换 -->
-    <div class="flex flex-wrap items-center gap-2 border-b border-[#1E293B] pb-3">
-      <button
-        type="button"
-        class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer"
-        :class="
-          activeTab === 'pool'
-            ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200 shadow-[0_0_16px_rgba(6,182,212,0.12)]'
-            : 'border-[#1E293B] bg-[#0F172A]/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
-        "
-        @click="activeTab = 'pool'"
-      >
-        <Bot class="h-3.5 w-3.5" />
-        <span>模型配置池</span>
-        <Badge variant="slate" class="font-mono-code text-[10px]">{{ profiles.length }}</Badge>
-      </button>
-
-      <button
-        type="button"
-        class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer"
-        :class="
-          activeTab === 'usage'
-            ? 'border-purple-500/60 bg-purple-500/15 text-purple-200 shadow-[0_0_16px_rgba(168,85,247,0.12)]'
-            : 'border-[#1E293B] bg-[#0F172A]/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
-        "
-        @click="activeTab = 'usage'"
-      >
-        <Activity class="h-3.5 w-3.5" />
-        <span>用量统计</span>
-        <Badge v-if="usage.total.requests > 0" variant="purple" class="font-mono-code text-[10px]">
-          {{ usage.total.requests }} 次
-        </Badge>
-      </button>
+    <div>
+      <Tabs
+        :model-value="activeTab"
+        :items="tabItems"
+        @update:model-value="(v) => (activeTab = v as LLMTab)"
+      />
     </div>
 
     <!-- 页签 2：LLM 用量统计（总计 + 按模型分类） -->
     <Card v-if="activeTab === 'usage'" class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
         <div class="flex items-center gap-2">
-          <Activity class="h-4 w-4 text-purple-400" />
-          <h2 class="text-sm font-semibold text-slate-100">LLM 用量统计（总计与按模型分类）</h2>
+          <Activity class="h-4 w-4 text-neutral-700" />
+          <h2 class="text-sm font-semibold text-neutral-950">LLM 用量统计（总计与按模型分类）</h2>
         </div>
-        <span class="text-[11px] text-slate-500">自动采集 OpenAI 与 Anthropic 响应中的 Token 与耗时指标</span>
+        <span class="text-[11px] text-neutral-500">自动采集 OpenAI 与 Anthropic 响应中的 Token 与耗时指标</span>
       </div>
 
       <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div class="rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3">
-          <div class="text-[11px] text-slate-400">总请求数</div>
-          <div class="mt-1 font-mono-code text-xl font-bold text-cyan-300">
-            {{ usage.total.requests }}
-            <span v-if="usage.total.failed_requests > 0" class="text-xs font-normal text-red-400">
-              (失败 {{ usage.total.failed_requests }})
-            </span>
-          </div>
-        </div>
-        <div class="rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3">
-          <div class="text-[11px] text-slate-400">总 Token 消耗</div>
-          <div class="mt-1 font-mono-code text-xl font-bold text-purple-300">
-            {{ formatTokens(usage.total.total_tokens) }}
-          </div>
-        </div>
-        <div class="rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3">
-          <div class="text-[11px] text-slate-400">输入 Prompt Tokens</div>
-          <div class="mt-1 font-mono-code text-xl font-bold text-emerald-300">
-            {{ formatTokens(usage.total.prompt_tokens) }}
-          </div>
-        </div>
-        <div class="rounded-xl border border-[#1E293B] bg-[#020617]/75 p-3">
-          <div class="text-[11px] text-slate-400">输出 Completion Tokens</div>
-          <div class="mt-1 font-mono-code text-xl font-bold text-amber-300">
-            {{ formatTokens(usage.total.completion_tokens) }}
-          </div>
-        </div>
+        <StatCard
+          label="总请求数"
+          :value="usage.total.requests"
+          :hint="usage.total.failed_requests > 0 ? `失败 ${usage.total.failed_requests} 次` : '全部成功'"
+          :tone="usage.total.failed_requests > 0 ? 'red' : 'default'"
+        />
+        <StatCard
+          label="总 Token 消耗"
+          :value="formatTokens(usage.total.total_tokens)"
+          hint="累计 Prompt + Completion"
+        />
+        <StatCard
+          label="输入 Prompt Tokens"
+          :value="formatTokens(usage.total.prompt_tokens)"
+          tone="emerald"
+        />
+        <StatCard
+          label="输出 Completion Tokens"
+          :value="formatTokens(usage.total.completion_tokens)"
+          tone="amber"
+        />
       </div>
 
       <Table v-if="usage.by_model.length">
-        <thead class="bg-[#0F172A] text-[11px] text-slate-400">
-          <tr class="border-b border-[#1E293B]">
-            <th class="px-3.5 py-2.5 font-medium">配置 / 模型</th>
-            <th class="px-3.5 py-2.5 font-medium">协议</th>
-            <th class="px-3.5 py-2.5 text-right font-medium">请求 / 失败</th>
-            <th class="px-3.5 py-2.5 text-right font-medium">输入 Token</th>
-            <th class="px-3.5 py-2.5 text-right font-medium">输出 Token</th>
-            <th class="px-3.5 py-2.5 text-right font-medium">总 Token</th>
-            <th class="px-3.5 py-2.5 text-right font-medium">平均耗时</th>
+        <thead>
+          <tr class="border-b border-neutral-200 bg-neutral-100/80 text-xs font-semibold text-neutral-700">
+            <th class="px-3.5 py-2.5">配置 / 模型</th>
+            <th class="px-3.5 py-2.5">协议</th>
+            <th class="px-3.5 py-2.5 text-right">请求 / 失败</th>
+            <th class="px-3.5 py-2.5 text-right">输入 Token</th>
+            <th class="px-3.5 py-2.5 text-right">输出 Token</th>
+            <th class="px-3.5 py-2.5 text-right">总 Token</th>
+            <th class="px-3.5 py-2.5 text-right">平均耗时</th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-[#1E293B] bg-[#020617]/70 text-xs">
-          <tr v-for="row in usage.by_model" :key="`${row.profile_id}-${row.model}`" class="hover:bg-[#0F172A]/60">
+        <tbody class="divide-y divide-neutral-200 bg-white text-xs">
+          <tr v-for="row in usage.by_model" :key="`${row.profile_id}-${row.model}`" class="hover:bg-neutral-50">
             <td class="px-3.5 py-2.5">
-              <div class="font-medium text-slate-100">{{ row.profile_name || row.profile_id }}</div>
-              <div class="font-mono-code text-[11px] text-slate-400">{{ row.model }}</div>
+              <div class="font-medium text-neutral-950">{{ row.profile_name || row.profile_id }}</div>
+              <div class="font-mono-code text-[11px] text-neutral-500">{{ row.model }}</div>
             </td>
             <td class="px-3.5 py-2.5">
               <Badge :variant="row.provider === 'anthropic' ? 'purple' : 'cyan'" class="text-[10px]">
                 {{ row.provider === 'anthropic' ? 'Anthropic' : 'OpenAI' }}
               </Badge>
             </td>
-            <td class="px-3.5 py-2.5 text-right font-mono-code text-slate-200">
+            <td class="px-3.5 py-2.5 text-right font-mono-code text-neutral-800">
               {{ row.requests }}
-              <span v-if="row.failed_requests > 0" class="text-red-400"> / {{ row.failed_requests }}</span>
+              <span v-if="row.failed_requests > 0" class="text-red-600"> / {{ row.failed_requests }}</span>
             </td>
-            <td class="px-3.5 py-2.5 text-right font-mono-code text-emerald-300">{{ row.prompt_tokens.toLocaleString() }}</td>
-            <td class="px-3.5 py-2.5 text-right font-mono-code text-amber-300">{{ row.completion_tokens.toLocaleString() }}</td>
-            <td class="px-3.5 py-2.5 text-right font-mono-code font-semibold text-purple-300">{{ row.total_tokens.toLocaleString() }}</td>
-            <td class="px-3.5 py-2.5 text-right font-mono-code text-slate-400">{{ Math.round(row.avg_latency_ms || 0) }} ms</td>
+            <td class="px-3.5 py-2.5 text-right font-mono-code text-emerald-700">{{ row.prompt_tokens.toLocaleString() }}</td>
+            <td class="px-3.5 py-2.5 text-right font-mono-code text-amber-700">{{ row.completion_tokens.toLocaleString() }}</td>
+            <td class="px-3.5 py-2.5 text-right font-mono-code font-semibold text-neutral-950">{{ row.total_tokens.toLocaleString() }}</td>
+            <td class="px-3.5 py-2.5 text-right font-mono-code text-neutral-500">{{ Math.round(row.avg_latency_ms || 0) }} ms</td>
           </tr>
         </tbody>
       </Table>
-      <div v-else class="rounded-lg border border-dashed border-[#1E293B] py-5 text-center text-xs text-slate-500">
-        暂无模型调用统计，运行探索任务或测试模型连通性后将自动汇总用量。
-      </div>
+      <EmptyState
+        v-else
+        compact
+        title="暂无模型调用统计"
+        description="运行探索任务或测试模型连通性后将自动汇总用量。"
+      />
     </Card>
 
     <!-- 页签 1：多模型配置池（默认首屏展示） -->
     <section v-if="activeTab === 'pool'" class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
-          <Bot class="h-4 w-4 text-cyan-400" />
-          <h2 class="text-sm font-semibold text-slate-100">多模型配置池（{{ profiles.length }}）</h2>
+          <Bot class="h-4 w-4 text-neutral-700" />
+          <h2 class="text-sm font-semibold text-neutral-950">多模型配置池（{{ profiles.length }}）</h2>
         </div>
-        <span class="text-[11px] text-slate-500">
+        <span class="text-[11px] text-neutral-500">
           点击「设为激活模型」指定默认首选模型；密钥仅服务端保存并脱敏展示
         </span>
       </div>
 
-      <Card
+      <EmptyState
         v-if="!profiles.length"
-        class="flex flex-col items-center justify-center border-dashed py-12 text-center"
+        title="尚未添加任何 LLM 模型配置"
+        description="点击右上角「新增模型配置」，接入 OpenAI、DeepSeek、Anthropic Claude 或本地 Ollama，即可开启 AI 自主探索。"
       >
-        <Bot class="mb-3 h-9 w-9 text-slate-600" />
-        <div class="text-sm font-medium text-slate-300">尚未添加任何 LLM 模型配置</div>
-        <p class="mt-1 max-w-md text-xs text-slate-500">
-          点击右上角「新增模型配置」，接入 OpenAI、DeepSeek、Anthropic Claude 或本地 Ollama，即可开启 AI 自主探索。
-        </p>
-        <Button variant="primary" size="sm" class="mt-4" @click="openCreateModal">
-          <Plus class="h-4 w-4" />
-          <span>立即新增模型配置</span>
-        </Button>
-      </Card>
+        <template #icon>
+          <Bot class="h-5 w-5" />
+        </template>
+        <template #action>
+          <Button variant="primary" size="sm" @click="openCreateModal">
+            <Plus class="h-4 w-4" />
+            <span>立即新增模型配置</span>
+          </Button>
+        </template>
+      </EmptyState>
 
       <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         <Card
           v-for="profile in profiles"
           :key="profile.id"
           class="flex flex-col justify-between space-y-4 transition-colors"
-          :class="`${!profile.enabled ? 'opacity-65 ' : ''}${
+          :class="`${!profile.enabled ? 'opacity-60 ' : ''}${
             activeProfileId === profile.id
-              ? 'border-emerald-500/60 bg-emerald-500/[0.04] shadow-[0_0_24px_rgba(16,185,129,0.12)]'
-              : 'hover:border-cyan-500/35'
+              ? 'border-neutral-950 ring-1 ring-neutral-950'
+              : 'hover:border-neutral-400'
           }`"
         >
           <div class="space-y-3">
@@ -656,13 +640,13 @@ onMounted(() => {
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="truncate text-sm font-semibold text-slate-100">{{ profile.name }}</span>
+                  <span class="truncate text-sm font-semibold text-neutral-950">{{ profile.name }}</span>
                   <Badge
                     v-if="activeProfileId === profile.id"
                     variant="emerald"
-                    class="border-emerald-400/50 bg-emerald-500/20 text-[10px] font-semibold text-emerald-200"
+                    class="text-[10px] font-semibold"
                   >
-                    <CheckCircle2 class="h-3 w-3 text-emerald-300" />
+                    <CheckCircle2 class="h-3 w-3" />
                     <span>已激活</span>
                   </Badge>
                 </div>
@@ -677,7 +661,7 @@ onMounted(() => {
                   >
                     <span
                       class="h-1.5 w-1.5 rounded-full"
-                      :class="isCooldown(profile) ? 'bg-amber-400' : 'bg-emerald-400'"
+                      :class="isCooldown(profile) ? 'bg-amber-600' : 'bg-emerald-600'"
                     />
                     <span>{{ isCooldown(profile) ? '冷却中' : '健康' }}</span>
                   </Badge>
@@ -702,7 +686,7 @@ onMounted(() => {
                     class="text-[10px]"
                     :title="`代理：${profile.proxy_url}`"
                   >
-                    <Globe class="h-3 w-3 text-cyan-400" />
+                    <Globe class="h-3 w-3 text-neutral-600" />
                     <span>独立代理</span>
                   </Badge>
                 </div>
@@ -717,57 +701,53 @@ onMounted(() => {
                 class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer"
                 :class="
                   profile.enabled
-                    ? 'border-cyan-500/60 bg-cyan-500/30'
-                    : 'border-[#334155] bg-[#020617]'
+                    ? 'border-neutral-950 bg-neutral-950'
+                    : 'border-neutral-300 bg-neutral-200'
                 "
                 :title="profile.enabled ? '点击禁用该模型' : '点击启用该模型'"
                 @click="handleToggleEnabled(profile)"
               >
                 <span
-                  class="inline-block h-3.5 w-3.5 rounded-full transition-transform"
-                  :class="
-                    profile.enabled
-                      ? 'translate-x-4 bg-cyan-300'
-                      : 'translate-x-0.5 bg-slate-500'
-                  "
+                  class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform"
+                  :class="profile.enabled ? 'translate-x-4' : 'translate-x-0.5'"
                 />
               </button>
             </div>
 
             <!-- 参数明细 -->
-            <div class="space-y-1.5 rounded-lg border border-[#1E293B] bg-[#020617]/75 p-2.5 text-[11px]">
+            <div class="space-y-1.5 rounded-xl border border-neutral-200 bg-neutral-50 p-2.5 text-[11px]">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-slate-500">模型</span>
-                <span class="truncate font-mono-code text-slate-200">{{ profile.model }}</span>
+                <span class="text-neutral-500">模型</span>
+                <span class="truncate font-mono-code font-medium text-neutral-950">{{ profile.model }}</span>
               </div>
               <div class="flex items-center justify-between gap-2">
-                <span class="text-slate-500">Max Tokens</span>
-                <span class="font-mono-code text-cyan-300">
+                <span class="text-neutral-500">Max Tokens</span>
+                <span class="font-mono-code text-neutral-800">
                   {{ profile.max_tokens > 0 ? profile.max_tokens.toLocaleString() : '不限制（默认）' }}
                 </span>
               </div>
               <div class="flex items-center justify-between gap-2">
-                <span class="text-slate-500">上下文窗口</span>
-                <span class="font-mono-code text-purple-300">{{ (profile.context_window || 128000).toLocaleString() }}</span>
+                <span class="text-neutral-500">上下文窗口</span>
+                <span class="font-mono-code text-neutral-800">{{ (profile.context_window || 128000).toLocaleString() }}</span>
               </div>
               <div class="flex items-center justify-between gap-2">
-                <span class="text-slate-500">接口地址</span>
-                <span class="max-w-[180px] truncate font-mono-code text-slate-400" :title="profile.base_url">
+                <span class="text-neutral-500">接口地址</span>
+                <span class="max-w-[180px] truncate font-mono-code text-neutral-600" :title="profile.base_url">
                   {{ profile.base_url }}
                 </span>
               </div>
               <div class="flex items-center justify-between gap-2">
-                <span class="text-slate-500">API Key</span>
+                <span class="text-neutral-500">API Key</span>
                 <span
                   class="font-mono-code"
-                  :class="profile.masked_key ? 'text-emerald-400' : 'text-amber-400'"
+                  :class="profile.masked_key ? 'text-emerald-700' : 'text-amber-700'"
                 >
                   {{ profile.masked_key || '未填写' }}
                 </span>
               </div>
               <div v-if="profile.proxy_url" class="flex items-center justify-between gap-2">
-                <span class="text-slate-500">代理地址</span>
-                <span class="max-w-[180px] truncate font-mono-code text-cyan-300/90" :title="profile.proxy_url">
+                <span class="text-neutral-500">代理地址</span>
+                <span class="max-w-[180px] truncate font-mono-code text-neutral-700" :title="profile.proxy_url">
                   {{ profile.proxy_url }}
                 </span>
               </div>
@@ -776,7 +756,7 @@ onMounted(() => {
             <!-- 冷却错误提示 -->
             <div
               v-if="profile.last_error && isCooldown(profile)"
-              class="rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-1.5 text-[11px] text-amber-200"
+              class="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900"
             >
               最近异常：{{ profile.last_error }}
             </div>
@@ -787,12 +767,12 @@ onMounted(() => {
               class="flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[11px]"
               :class="
                 testResults[profile.id].ok
-                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-                  : 'border-red-500/35 bg-red-500/10 text-red-200'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  : 'border-red-300 bg-red-50 text-red-700'
               "
             >
-              <CheckCircle2 v-if="testResults[profile.id].ok" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              <XCircle v-else class="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+              <CheckCircle2 v-if="testResults[profile.id].ok" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" />
+              <XCircle v-else class="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
               <div class="min-w-0 flex-1">
                 <span class="font-medium">
                   {{ testResults[profile.id].ok ? '连通正常' : '测试失败' }}
@@ -806,7 +786,7 @@ onMounted(() => {
           </div>
 
           <!-- 底部操作按钮 -->
-          <div class="space-y-2 border-t border-[#1E293B] pt-3">
+          <div class="space-y-2 border-t border-neutral-200 pt-3">
             <div class="flex items-center justify-between gap-2">
               <Button
                 v-if="activeProfileId !== profile.id"
@@ -821,7 +801,7 @@ onMounted(() => {
               </Button>
               <div
                 v-else
-                class="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-3 py-1.5 text-xs font-medium text-emerald-300"
+                class="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800"
               >
                 <Check class="h-3.5 w-3.5" />
                 <span>当前已激活</span>
@@ -846,7 +826,7 @@ onMounted(() => {
               <Button
                 variant="ghost"
                 size="sm"
-                class="text-red-400 hover:bg-red-500/10 hover:text-red-300"
+                class="text-red-600 hover:bg-red-50 hover:text-red-700"
                 :disabled="deletingId === profile.id"
                 @click="handleDeleteProfile(profile)"
               >
@@ -870,19 +850,19 @@ onMounted(() => {
       <div class="space-y-4">
         <div
           v-if="modalError"
-          class="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300"
+          class="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
         >
           {{ modalError }}
         </div>
 
         <!-- 快捷预设 -->
         <div class="flex flex-wrap items-center gap-1.5">
-          <span class="mr-1 text-[11px] text-slate-500">快速填入：</span>
+          <span class="mr-1 text-[11px] text-neutral-500">快速填入：</span>
           <button
             v-for="preset in PRESETS"
             :key="preset.label"
             type="button"
-            class="rounded-md border border-[#1E293B] bg-[#020617] px-2.5 py-1 text-[11px] text-slate-400 transition-colors hover:border-cyan-500/40 hover:text-cyan-300 cursor-pointer"
+            class="rounded-md border border-neutral-200 bg-neutral-50 px-2.5 py-1 text-[11px] text-neutral-700 transition-colors hover:border-neutral-900 hover:bg-neutral-100 hover:text-neutral-950 cursor-pointer"
             @click="applyPreset(preset)"
           >
             {{ preset.label }}
@@ -891,52 +871,52 @@ onMounted(() => {
 
         <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
           <div class="sm:col-span-2">
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">配置名称 <span class="text-red-400">*</span></label>
+            <label class="mb-1.5 block text-xs font-medium text-neutral-700">配置名称 <span class="text-red-600">*</span></label>
             <Input v-model="formName" placeholder="例如：主力规划 Claude / 并发探测 DeepSeek" />
           </div>
 
           <!-- 协议选择 -->
           <div class="sm:col-span-2">
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">协议类型</label>
+            <label class="mb-1.5 block text-xs font-medium text-neutral-700">协议类型</label>
             <div class="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 class="rounded-xl border p-2.5 text-left transition-all cursor-pointer"
                 :class="
                   formProvider === 'openai'
-                    ? 'border-cyan-500/60 bg-cyan-500/12 text-slate-100'
-                    : 'border-[#1E293B] bg-[#020617]/60 text-slate-400 hover:border-slate-600'
+                    ? 'border-neutral-950 bg-neutral-50 text-neutral-950 ring-1 ring-neutral-950'
+                    : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400'
                 "
                 @click="switchProvider('openai')"
               >
                 <div class="text-xs font-semibold">OpenAI 兼容协议</div>
-                <p class="mt-0.5 text-[11px] text-slate-400">/chat/completions（OpenAI / DeepSeek / Ollama）</p>
+                <p class="mt-0.5 text-[11px] text-neutral-500">/chat/completions（OpenAI / DeepSeek / Ollama）</p>
               </button>
               <button
                 type="button"
                 class="rounded-xl border p-2.5 text-left transition-all cursor-pointer"
                 :class="
                   formProvider === 'anthropic'
-                    ? 'border-purple-500/60 bg-purple-500/12 text-slate-100'
-                    : 'border-[#1E293B] bg-[#020617]/60 text-slate-400 hover:border-slate-600'
+                    ? 'border-neutral-950 bg-neutral-50 text-neutral-950 ring-1 ring-neutral-950'
+                    : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400'
                 "
                 @click="switchProvider('anthropic')"
               >
                 <div class="text-xs font-semibold">Anthropic 原生协议</div>
-                <p class="mt-0.5 text-[11px] text-slate-400">/v1/messages（Claude 原生 tool_use 与 thinking）</p>
+                <p class="mt-0.5 text-[11px] text-neutral-500">/v1/messages（Claude 原生 tool_use 与 thinking）</p>
               </button>
             </div>
           </div>
 
           <div class="sm:col-span-2">
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">Base URL <span class="text-red-400">*</span></label>
+            <label class="mb-1.5 block text-xs font-medium text-neutral-700">Base URL <span class="text-red-600">*</span></label>
             <Input v-model="formBaseUrl" placeholder="https://api.openai.com/v1" />
           </div>
 
           <div class="sm:col-span-2">
-            <label class="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-200">
+            <label class="mb-1.5 flex items-center justify-between text-xs font-medium text-neutral-700">
               <span>API Key</span>
-              <span v-if="formMaskedKey" class="font-mono-code text-[11px] font-normal text-emerald-400">
+              <span v-if="formMaskedKey" class="font-mono-code text-[11px] font-normal text-emerald-700">
                 当前已保存：{{ formMaskedKey }}
               </span>
             </label>
@@ -948,7 +928,7 @@ onMounted(() => {
           </div>
 
           <div class="sm:col-span-2">
-            <label class="mb-1.5 block text-xs font-medium text-slate-200">
+            <label class="mb-1.5 block text-xs font-medium text-neutral-700">
               代理地址（可选，如 http://127.0.0.1:7890 或 socks5://...）
             </label>
             <Input
@@ -961,22 +941,22 @@ onMounted(() => {
           <!-- 模型名称 + 一键刷新下拉选择 -->
           <div class="sm:col-span-2 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <label class="block text-xs font-medium text-slate-200">
-                模型名称（Model）<span class="text-red-400">*</span>
+              <label class="block text-xs font-medium text-neutral-700">
+                模型名称（Model）<span class="text-red-600">*</span>
               </label>
               <div class="flex items-center gap-1.5">
                 <Button
                   v-if="fetchedModels.length > 0"
                   variant="ghost"
                   size="sm"
-                  class="h-7 px-2 text-[11px] text-cyan-300"
+                  class="h-7 px-2 text-[11px] text-neutral-700"
                   @click="modelDropdownOpen = !modelDropdownOpen"
                 >
                   <span>{{ modelDropdownOpen ? '收起列表' : `展开列表 (${fetchedModels.length})` }}</span>
                   <ChevronDown class="h-3 w-3 transition-transform" :class="modelDropdownOpen && 'rotate-180'" />
                 </Button>
                 <Button
-                  variant="cyan"
+                  variant="outline"
                   size="sm"
                   class="h-7 px-2.5 text-[11px]"
                   :disabled="fetchingModels"
@@ -993,30 +973,30 @@ onMounted(() => {
               placeholder="支持直接手填自定义模型名（如 gpt-4o / deepseek-chat），或点击上方刷新列表选择"
             />
 
-            <p v-if="fetchModelsHint" class="text-[11px] text-emerald-400">
+            <p v-if="fetchModelsHint" class="text-[11px] text-emerald-700">
               {{ fetchModelsHint }}
             </p>
-            <p v-if="fetchModelsError" class="text-[11px] text-red-400">
+            <p v-if="fetchModelsError" class="text-[11px] text-red-700">
               {{ fetchModelsError }}
             </p>
 
             <!-- 可搜索下拉列表 -->
             <div
               v-if="modelDropdownOpen && fetchedModels.length > 0"
-              class="rounded-xl border border-cyan-500/35 bg-[#020617] p-2.5 shadow-lg space-y-2"
+              class="space-y-2 rounded-xl border border-neutral-300 bg-white p-2.5 shadow-md"
             >
-              <div class="flex items-center gap-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/80 px-2.5 py-1.5">
-                <Search class="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <div class="flex items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 py-1.5">
+                <Search class="h-3.5 w-3.5 shrink-0 text-neutral-400" />
                 <input
                   v-model="modelSearchQuery"
                   type="text"
                   placeholder="搜索模型 ID 或名称..."
-                  class="w-full bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                  class="w-full bg-transparent text-xs text-neutral-950 placeholder:text-neutral-400 focus:outline-none"
                 />
                 <button
                   v-if="modelSearchQuery"
                   type="button"
-                  class="text-slate-500 hover:text-slate-200 cursor-pointer"
+                  class="text-neutral-400 hover:text-neutral-700 cursor-pointer"
                   @click="modelSearchQuery = ''"
                 >
                   <X class="h-3.5 w-3.5" />
@@ -1031,22 +1011,26 @@ onMounted(() => {
                   class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer"
                   :class="
                     formModel === m.id
-                      ? 'bg-cyan-500/15 text-cyan-200'
-                      : 'text-slate-300 hover:bg-[#0F172A] hover:text-slate-100'
+                      ? 'bg-neutral-950 text-white'
+                      : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950'
                   "
                   @click="selectFetchedModel(m.id)"
                 >
                   <div class="min-w-0">
                     <div class="truncate font-mono-code font-medium">{{ m.id }}</div>
-                    <div v-if="m.name && m.name !== m.id" class="truncate text-[10px] text-slate-400">
+                    <div
+                      v-if="m.name && m.name !== m.id"
+                      class="truncate text-[10px]"
+                      :class="formModel === m.id ? 'text-neutral-300' : 'text-neutral-500'"
+                    >
                       {{ m.name }}
                     </div>
                   </div>
-                  <Check v-if="formModel === m.id" class="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                  <Check v-if="formModel === m.id" class="h-3.5 w-3.5 shrink-0 text-white" />
                 </button>
                 <div
                   v-if="!filteredFetchedModels.length"
-                  class="py-3 text-center text-[11px] text-slate-500"
+                  class="py-3 text-center text-[11px] text-neutral-500"
                 >
                   未匹配到包含「{{ modelSearchQuery }}」的模型，您仍可在上方输入框手填自定义模型名
                 </div>
@@ -1057,8 +1041,8 @@ onMounted(() => {
           <!-- 最大输出 Token -->
           <div class="sm:col-span-2">
             <div class="mb-1.5 flex flex-wrap items-center justify-between gap-1">
-              <label class="block text-xs font-medium text-slate-200">最大输出 Token（0 = 不限制 / 随模型默认）</label>
-              <span class="text-[11px] text-slate-500">OpenAI 设为 0 时不发送该字段；Anthropic 必传，设为 0 时自动按 32K 兜底</span>
+              <label class="block text-xs font-medium text-neutral-700">最大输出 Token（0 = 不限制 / 随模型默认）</label>
+              <span class="text-[11px] text-neutral-500">OpenAI 设为 0 时不发送该字段；Anthropic 必传，设为 0 时自动按 32K 兜底</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <Input
@@ -1075,8 +1059,8 @@ onMounted(() => {
                   class="rounded-md border px-2.5 py-1 font-mono-code text-xs transition-colors cursor-pointer"
                   :class="
                     formMaxTokens === tk.value
-                      ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
-                      : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:text-slate-200'
+                      ? 'border-neutral-950 bg-neutral-950 text-white'
+                      : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-neutral-400 hover:text-neutral-950'
                   "
                   :title="tk.value === 0 ? '0（不发送 max_tokens，随模型默认）' : `${tk.value.toLocaleString()} tokens`"
                   @click="formMaxTokens = tk.value"
@@ -1090,8 +1074,8 @@ onMounted(() => {
           <!-- 上下文窗口 Context Window -->
           <div class="sm:col-span-2">
             <div class="mb-1.5 flex flex-wrap items-center justify-between gap-1">
-              <label class="block text-xs font-medium text-slate-200">上下文窗口（Context Window，默认 128K / 128000）</label>
-              <span class="text-[11px] text-slate-500">可自由修改；用于自动上下文压缩（Compaction）阈值计算</span>
+              <label class="block text-xs font-medium text-neutral-700">上下文窗口（Context Window，默认 128K / 128000）</label>
+              <span class="text-[11px] text-neutral-500">可自由修改；用于自动上下文压缩（Compaction）阈值计算</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <Input
@@ -1108,8 +1092,8 @@ onMounted(() => {
                   class="rounded-md border px-2.5 py-1 font-mono-code text-xs transition-colors cursor-pointer"
                   :class="
                     formContextWindow === cw.value
-                      ? 'border-purple-500/60 bg-purple-500/15 text-purple-300'
-                      : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:text-slate-200'
+                      ? 'border-neutral-950 bg-neutral-950 text-white'
+                      : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-neutral-400 hover:text-neutral-950'
                   "
                   :title="`${cw.value.toLocaleString()} tokens`"
                   @click="formContextWindow = cw.value"
@@ -1121,16 +1105,16 @@ onMounted(() => {
           </div>
 
           <!-- 深度思考与思考强度 -->
-          <div class="sm:col-span-2 rounded-xl border border-[#1E293B] bg-[#020617]/70 p-3.5 space-y-3">
+          <div class="sm:col-span-2 space-y-3 rounded-xl border border-neutral-200 bg-neutral-50 p-3.5">
             <div class="flex items-start justify-between gap-2">
               <div class="flex items-center gap-2">
-                <Brain class="h-4 w-4 text-purple-400" />
+                <Brain class="h-4 w-4 text-neutral-700" />
                 <div>
-                  <div class="text-xs font-semibold text-slate-100">深度思考与推理强度（Thinking / Reasoning）</div>
-                  <div class="text-[11px] text-slate-400">
+                  <div class="text-xs font-semibold text-neutral-950">深度思考与推理强度（Thinking / Reasoning）</div>
+                  <div class="text-[11px] text-neutral-500">
                     选「默认（不发送）」时请求体不附带任何思考参数（兼容 DeepSeek / GPT-4o / 中转站）；选「低~极高」时自动映射 OpenAI
-                    <code class="font-mono-code text-cyan-300">reasoning_effort</code> 或 Anthropic
-                    <code class="font-mono-code text-purple-300">thinking.budget_tokens</code>
+                    <code class="font-mono-code text-neutral-800">reasoning_effort</code> 或 Anthropic
+                    <code class="font-mono-code text-neutral-800">thinking.budget_tokens</code>
                   </div>
                 </div>
               </div>
@@ -1147,15 +1131,18 @@ onMounted(() => {
                 class="rounded-lg border px-2.5 py-2 text-left transition-all cursor-pointer"
                 :class="
                   formReasoningEffort === opt.value
-                    ? opt.value === 'default' || opt.value === 'off'
-                      ? 'border-cyan-500/60 bg-cyan-500/12 text-cyan-200'
-                      : 'border-purple-500/60 bg-purple-500/15 text-purple-200'
-                    : 'border-[#1E293B] bg-[#0F172A]/60 text-slate-400 hover:border-slate-600'
+                    ? 'border-neutral-950 bg-neutral-950 text-white'
+                    : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400 hover:text-neutral-950'
                 "
                 @click="formReasoningEffort = opt.value"
               >
                 <div class="text-[11px] font-semibold">{{ opt.label }}</div>
-                <div class="mt-0.5 text-[10px] opacity-75">{{ opt.desc }}</div>
+                <div
+                  class="mt-0.5 text-[10px]"
+                  :class="formReasoningEffort === opt.value ? 'text-neutral-300' : 'text-neutral-500'"
+                >
+                  {{ opt.desc }}
+                </div>
               </button>
             </div>
           </div>

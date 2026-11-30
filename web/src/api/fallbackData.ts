@@ -136,35 +136,35 @@ export const REASONING_EFFORT_META: Record<
 
 export const BROADCAST_LEVEL_META: Record<
   BroadcastLevel,
-  { label: string; badge: 'cyan' | 'emerald' | 'amber' | 'coral'; border: string; bg: string; dot: string }
+  { label: string; badge: 'cyan' | 'emerald' | 'amber' | 'coral' | 'slate'; border: string; bg: string; dot: string }
 > = {
   critical: {
     label: '关键发现',
     badge: 'coral',
-    border: 'border-red-500/40',
-    bg: 'bg-red-500/8',
-    dot: 'bg-red-400',
+    border: 'border-red-300',
+    bg: 'bg-red-50',
+    dot: 'bg-red-600',
   },
   success: {
     label: '里程碑',
     badge: 'emerald',
-    border: 'border-emerald-500/35',
-    bg: 'bg-emerald-500/8',
-    dot: 'bg-emerald-400',
+    border: 'border-emerald-300',
+    bg: 'bg-emerald-50',
+    dot: 'bg-emerald-600',
   },
   warn: {
     label: '预警/降级',
     badge: 'amber',
-    border: 'border-amber-500/40',
-    bg: 'bg-amber-500/8',
-    dot: 'bg-amber-400',
+    border: 'border-amber-300',
+    bg: 'bg-amber-50',
+    dot: 'bg-amber-500',
   },
   info: {
     label: '进展播报',
-    badge: 'cyan',
-    border: 'border-cyan-500/30',
-    bg: 'bg-cyan-500/6',
-    dot: 'bg-cyan-400',
+    badge: 'slate',
+    border: 'border-neutral-200',
+    bg: 'bg-neutral-50',
+    dot: 'bg-neutral-500',
   },
 }
 

@@ -1,0 +1,288 @@
+/* ==========================================================================
+ * GatePilot 集中式主题系统（Single Source of Truth）
+ * 以后新增或微调配色主题，只需编辑本文件与 src/lib/themes.ts，无需改动业务页面。
+ * ========================================================================== */
+
+:root,
+:root[data-theme="mono-light"] {
+  color-scheme: light;
+  --gp-canvas: #f3f4f6;
+  --gp-surface: #ffffff;
+  --gp-surface-subtle: #f4f4f5;
+  --gp-surface-hover: #f4f4f5;
+  --gp-table-head: #f4f4f5;
+  --gp-border: #e4e4e7;
+  --gp-border-strong: #d4d4d8;
+  --gp-ink: #09090b;
+  --gp-ink-secondary: #3f3f46;
+  --gp-ink-muted: #52525b;
+  --gp-ink-faint: #71717a;
+  --gp-accent: #09090b;
+  --gp-accent-hover: #27272a;
+  --gp-accent-fg: #ffffff;
+  --gp-card-shadow: 0 1px 2px rgba(9, 9, 11, 0.05);
+  --gp-scroll-track: #f4f4f5;
+  --gp-scroll-thumb: #a1a1aa;
+}
+
+:root[data-theme="warm-paper"] {
+  color-scheme: light;
+  --gp-canvas: #efece6;
+  --gp-surface: #faf8f4;
+  --gp-surface-subtle: #f2eee6;
+  --gp-surface-hover: #eae4da;
+  --gp-table-head: #f2eee6;
+  --gp-border: #ddd7cc;
+  --gp-border-strong: #c8c0b2;
+  --gp-ink: #1c1917;
+  --gp-ink-secondary: #44403c;
+  --gp-ink-muted: #57534e;
+  --gp-ink-faint: #78716c;
+  --gp-accent: #1c1917;
+  --gp-accent-hover: #292524;
+  --gp-accent-fg: #faf8f4;
+  --gp-card-shadow: 0 1px 2px rgba(28, 25, 23, 0.06);
+  --gp-scroll-track: #ece7de;
+  --gp-scroll-thumb: #b5ada0;
+}
+
+:root[data-theme="slate-light"] {
+  color-scheme: light;
+  --gp-canvas: #e8eef5;
+  --gp-surface: #ffffff;
+  --gp-surface-subtle: #f1f5f9;
+  --gp-surface-hover: #f1f5f9;
+  --gp-table-head: #f1f5f9;
+  --gp-border: #cbd5e1;
+  --gp-border-strong: #94a3b8;
+  --gp-ink: #0f172a;
+  --gp-ink-secondary: #334155;
+  --gp-ink-muted: #475569;
+  --gp-ink-faint: #64748b;
+  --gp-accent: #1e3a8a;
+  --gp-accent-hover: #1d4ed8;
+  --gp-accent-fg: #ffffff;
+  --gp-card-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --gp-scroll-track: #e2e8f0;
+  --gp-scroll-thumb: #94a3b8;
+}
+
+:root[data-theme="graphite-dark"] {
+  color-scheme: dark;
+  --gp-canvas: #0e1015;
+  --gp-surface: #171a21;
+  --gp-surface-subtle: #1e222b;
+  --gp-surface-hover: #232833;
+  --gp-table-head: #1c2029;
+  --gp-border: #2a303c;
+  --gp-border-strong: #3a4252;
+  --gp-ink: #f4f4f5;
+  --gp-ink-secondary: #d4d4d8;
+  --gp-ink-muted: #a1a1aa;
+  --gp-ink-faint: #71717a;
+  --gp-accent: #f4f4f5;
+  --gp-accent-hover: #ffffff;
+  --gp-accent-fg: #09090b;
+  --gp-card-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --gp-scroll-track: #14171d;
+  --gp-scroll-thumb: #3a4252;
+}
+
+/* --------------------------------------------------------------------------
+ * 主题语义桥接层：让全站所有页面的标准中性类自动响应 data-theme 切换
+ * -------------------------------------------------------------------------- */
+body {
+  background-color: var(--gp-canvas);
+  color: var(--gp-ink);
+}
+
+:root[data-theme="warm-paper"],
+:root[data-theme="slate-light"],
+:root[data-theme="graphite-dark"] {
+  .bg-\[\#F3F4F6\],
+  .bg-\[\#F8FAFC\] {
+    background-color: var(--gp-canvas) !important;
+  }
+
+  .bg-white {
+    background-color: var(--gp-surface) !important;
+  }
+
+  .bg-neutral-50,
+  .bg-neutral-50\/60,
+  .bg-neutral-50\/70,
+  .bg-neutral-50\/80,
+  .bg-slate-50,
+  .bg-slate-50\/40,
+  .bg-slate-50\/60,
+  .bg-slate-50\/80,
+  .bg-neutral-100,
+  .bg-neutral-100\/80,
+  .bg-slate-100,
+  .bg-slate-100\/80 {
+    background-color: var(--gp-surface-subtle) !important;
+  }
+
+  .hover\:bg-neutral-50:hover,
+  .hover\:bg-neutral-100:hover,
+  .hover\:bg-slate-50:hover,
+  .hover\:bg-slate-100:hover {
+    background-color: var(--gp-surface-hover) !important;
+  }
+
+  .border-neutral-200,
+  .border-neutral-200\/90,
+  .border-slate-200,
+  .border-slate-200\/90,
+  .divide-neutral-200 > :not(:last-child),
+  .divide-slate-200 > :not(:last-child) {
+    border-color: var(--gp-border) !important;
+  }
+
+  .border-neutral-300,
+  .border-slate-300 {
+    border-color: var(--gp-border-strong) !important;
+  }
+
+  .text-neutral-950,
+  .text-neutral-900,
+  .text-slate-950,
+  .text-slate-900 {
+    color: var(--gp-ink) !important;
+  }
+
+  .text-neutral-800,
+  .text-neutral-700,
+  .text-slate-800,
+  .text-slate-700 {
+    color: var(--gp-ink-secondary) !important;
+  }
+
+  .text-neutral-600,
+  .text-neutral-500,
+  .text-slate-600,
+  .text-slate-500 {
+    color: var(--gp-ink-muted) !important;
+  }
+
+  .text-neutral-400,
+  .text-slate-400 {
+    color: var(--gp-ink-faint) !important;
+  }
+
+  /* 主题主强调色（纯黑主按钮、选中导航、激活 Tabs、筛选胶囊） */
+  .bg-neutral-950,
+  .bg-neutral-900 {
+    background-color: var(--gp-accent) !important;
+    color: var(--gp-accent-fg) !important;
+  }
+
+  .bg-neutral-950 svg,
+  .bg-neutral-900 svg {
+    color: var(--gp-accent-fg) !important;
+  }
+
+  .border-neutral-950,
+  .border-neutral-900 {
+    border-color: var(--gp-accent) !important;
+  }
+
+  .hover\:bg-neutral-800:hover {
+    background-color: var(--gp-accent-hover) !important;
+  }
+}
+
+/* 沉静石墨暗色专属语义色微调（避免白底红/绿/黄刺眼） */
+:root[data-theme="graphite-dark"] {
+  .bg-neutral-200,
+  .bg-neutral-200\/70,
+  .bg-neutral-200\/80 {
+    background-color: #252a36 !important;
+  }
+
+  .bg-red-50,
+  .bg-red-50\/40,
+  .bg-red-50\/70 {
+    background-color: rgba(239, 68, 68, 0.12) !important;
+  }
+  .border-red-200,
+  .border-red-300 {
+    border-color: rgba(239, 68, 68, 0.35) !important;
+  }
+  .text-red-700,
+  .text-red-800,
+  .text-red-600 {
+    color: #fca5a5 !important;
+  }
+
+  .bg-amber-50,
+  .bg-amber-50\/70 {
+    background-color: rgba(245, 158, 11, 0.12) !important;
+  }
+  .border-amber-200,
+  .border-amber-300 {
+    border-color: rgba(245, 158, 11, 0.35) !important;
+  }
+  .text-amber-700,
+  .text-amber-800,
+  .text-amber-900,
+  .text-amber-600 {
+    color: #fcd34d !important;
+  }
+
+  .bg-emerald-50 {
+    background-color: rgba(16, 185, 129, 0.12) !important;
+  }
+  .border-emerald-200,
+  .border-emerald-300 {
+    border-color: rgba(16, 185, 129, 0.35) !important;
+  }
+  .text-emerald-700,
+  .text-emerald-800,
+  .text-emerald-600 {
+    color: #6ee7b7 !important;
+  }
+
+  .bg-blue-50,
+  .bg-blue-50\/40,
+  .bg-blue-50\/50,
+  .bg-blue-50\/60 {
+    background-color: rgba(59, 130, 246, 0.14) !important;
+  }
+  .border-blue-200,
+  .border-blue-300 {
+    border-color: rgba(96, 165, 250, 0.35) !important;
+  }
+  .text-blue-600,
+  .text-blue-700 {
+    color: #93c5fd !important;
+  }
+
+  .bg-violet-50,
+  .bg-violet-50\/70 {
+    background-color: rgba(139, 92, 246, 0.14) !important;
+  }
+  .border-violet-200 {
+    border-color: rgba(167, 139, 250, 0.35) !important;
+  }
+  .text-violet-700,
+  .text-violet-900 {
+    color: #c4b5fd !important;
+  }
+
+  .vue-flow__background {
+    background-color: var(--gp-canvas) !important;
+  }
+  .vue-flow__controls,
+  .vue-flow__controls-button {
+    background-color: var(--gp-surface) !important;
+    border-color: var(--gp-border) !important;
+    fill: var(--gp-ink-secondary) !important;
+  }
+  .vue-flow__edge-textbg {
+    fill: var(--gp-surface) !important;
+  }
+  .vue-flow__edge-text {
+    fill: var(--gp-ink-muted) !important;
+  }
+}

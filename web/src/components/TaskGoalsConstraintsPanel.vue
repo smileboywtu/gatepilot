@@ -325,18 +325,18 @@ async function handleDeleteConstraint(item: ConstraintItem) {
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <!-- 左侧：任务 LLM 链路与角色模型 -->
       <Card class="space-y-3 lg:col-span-6">
-        <div class="flex items-center justify-between gap-2 border-b border-[#1E293B] pb-2.5">
+        <div class="flex items-center justify-between gap-2 border-b border-neutral-200 pb-2.5">
           <div class="flex items-center gap-2">
-            <Bot class="h-4 w-4 text-cyan-400" />
-            <h3 class="text-sm font-semibold text-slate-100">任务 LLM 模型配置</h3>
+            <Bot class="h-4 w-4 text-neutral-700" />
+            <h3 class="text-sm font-semibold text-neutral-950">任务 LLM 模型配置</h3>
           </div>
-          <Badge variant="slate" class="font-mono-code text-[10px]">
+          <Badge variant="slate" class="font-mono-code text-[11px]">
             {{ taskChainProfiles.length > 0 ? `已绑 ${taskChainProfiles.length} 个模型` : '沿用全局激活模型' }}
           </Badge>
         </div>
 
         <div v-if="taskChainProfiles.length" class="space-y-2">
-          <div class="text-[11px] font-medium text-slate-400">任务优先级与容灾链</div>
+          <div class="text-xs font-medium text-neutral-600">任务优先级与容灾链</div>
           <div class="flex flex-wrap gap-2">
             <div
               v-for="(item, idx) in taskChainProfiles"
@@ -344,36 +344,45 @@ async function handleDeleteConstraint(item: ConstraintItem) {
               class="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs"
               :class="
                 idx === 0
-                  ? 'border-cyan-500/45 bg-cyan-500/10 text-cyan-100'
-                  : 'border-[#1E293B] bg-[#020617]/80 text-slate-300'
+                  ? 'border-neutral-950 bg-neutral-950 text-white'
+                  : 'border-neutral-200 bg-neutral-50 text-neutral-800'
               "
             >
-              <span class="font-mono-code text-[10px] text-cyan-400">#{{ idx + 1 }}</span>
+              <span
+                class="font-mono-code text-[11px]"
+                :class="idx === 0 ? 'text-neutral-300' : 'text-neutral-500'"
+              >
+                #{{ idx + 1 }}
+              </span>
               <span class="font-medium">{{ item.profile?.name || item.id }}</span>
-              <span v-if="item.profile?.model" class="font-mono-code text-[10px] text-slate-400">
+              <span
+                v-if="item.profile?.model"
+                class="font-mono-code text-[11px]"
+                :class="idx === 0 ? 'text-neutral-300' : 'text-neutral-500'"
+              >
                 ({{ item.profile.model }})
               </span>
               <span
                 v-if="item.profile"
                 class="h-1.5 w-1.5 rounded-full"
-                :class="item.profile.healthy === false ? 'bg-amber-400' : 'bg-emerald-400'"
+                :class="item.profile.healthy === false ? 'bg-amber-500' : 'bg-emerald-500'"
                 :title="item.profile.healthy === false ? '冷却中' : '健康'"
               />
             </div>
           </div>
         </div>
-        <div v-else class="rounded-lg border border-dashed border-[#1E293B] bg-[#020617]/50 px-3 py-2 text-xs text-slate-400">
+        <div v-else class="rounded-lg border border-dashed border-neutral-300 bg-neutral-50 px-3 py-2 text-xs text-neutral-500">
           未指定专属模型链，当前任务自动使用「LLM 配置」中的默认激活模型与全局容灾链。
         </div>
 
-        <div v-if="roleBindings.length" class="space-y-1.5 border-t border-[#1E293B] pt-2.5">
-          <div class="text-[11px] font-medium text-slate-400">角色专属模型覆写</div>
+        <div v-if="roleBindings.length" class="space-y-1.5 border-t border-neutral-200 pt-2.5">
+          <div class="text-xs font-medium text-neutral-600">角色专属模型覆写</div>
           <div class="flex flex-wrap gap-2">
             <Badge
               v-for="rb in roleBindings"
               :key="rb.role"
-              variant="purple"
-              class="font-mono-code text-[10px]"
+              variant="outline"
+              class="font-mono-code text-[11px]"
             >
               {{ rb.role }} → {{ rb.profile?.name || rb.profileId }}
             </Badge>
@@ -383,53 +392,53 @@ async function handleDeleteConstraint(item: ConstraintItem) {
 
       <!-- 右侧：本任务 Token 消耗与调用统计 -->
       <Card class="space-y-3 lg:col-span-6">
-        <div class="flex items-center justify-between gap-2 border-b border-[#1E293B] pb-2.5">
+        <div class="flex items-center justify-between gap-2 border-b border-neutral-200 pb-2.5">
           <div class="flex items-center gap-2">
-            <Activity class="h-4 w-4 text-purple-400" />
-            <h3 class="text-sm font-semibold text-slate-100">本任务 LLM Token 消耗</h3>
+            <Activity class="h-4 w-4 text-neutral-700" />
+            <h3 class="text-sm font-semibold text-neutral-950">本任务 LLM Token 消耗</h3>
           </div>
-          <span class="font-mono-code text-[11px] text-slate-400">
+          <span class="font-mono-code text-xs text-neutral-600 tabular-nums">
             调用 {{ task?.llm_requests ?? 0 }} 次
-            <span v-if="(task?.llm_failed_requests ?? 0) > 0" class="text-red-400">
+            <span v-if="(task?.llm_failed_requests ?? 0) > 0" class="font-medium text-red-700">
               (失败 {{ task?.llm_failed_requests }})
             </span>
           </span>
         </div>
 
-        <div class="grid grid-cols-3 gap-2">
-          <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 px-2.5 py-2">
-            <div class="text-[10px] text-slate-400">总 Token</div>
-            <div class="mt-0.5 font-mono-code text-base font-bold text-purple-300">
+        <div class="grid grid-cols-3 gap-2.5">
+          <div class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5">
+            <div class="text-xs text-neutral-500">总 Token</div>
+            <div class="mt-0.5 font-mono-code text-base font-bold text-neutral-950 tabular-nums">
               {{ formatTokens(task?.llm_total_tokens ?? 0) }}
             </div>
           </div>
-          <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 px-2.5 py-2">
-            <div class="text-[10px] text-slate-400">输入 Prompt</div>
-            <div class="mt-0.5 font-mono-code text-base font-bold text-emerald-300">
+          <div class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5">
+            <div class="text-xs text-neutral-500">输入 Prompt</div>
+            <div class="mt-0.5 font-mono-code text-base font-bold text-neutral-800 tabular-nums">
               {{ formatTokens(task?.llm_prompt_tokens ?? 0) }}
             </div>
           </div>
-          <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 px-2.5 py-2">
-            <div class="text-[10px] text-slate-400">输出 Completion</div>
-            <div class="mt-0.5 font-mono-code text-base font-bold text-amber-300">
+          <div class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5">
+            <div class="text-xs text-neutral-500">输出 Completion</div>
+            <div class="mt-0.5 font-mono-code text-base font-bold text-neutral-800 tabular-nums">
               {{ formatTokens(task?.llm_completion_tokens ?? 0) }}
             </div>
           </div>
         </div>
 
-        <div v-if="llmUsage?.by_model?.length" class="space-y-1 border-t border-[#1E293B] pt-2">
-          <div class="text-[10px] text-slate-500">全局模型池累计分布</div>
+        <div v-if="llmUsage?.by_model?.length" class="space-y-1.5 border-t border-neutral-200 pt-2.5">
+          <div class="text-xs font-medium text-neutral-500">全局模型池累计分布</div>
           <div
             v-for="row in llmUsage.by_model.slice(0, 4)"
             :key="`${row.profile_id}-${row.model}`"
-            class="flex items-center justify-between gap-2 text-[11px]"
+            class="flex items-center justify-between gap-2 text-xs"
           >
-            <span class="truncate text-slate-300">
+            <span class="truncate text-neutral-800">
               {{ row.profile_name || row.profile_id }}
-              <span class="font-mono-code text-[10px] text-slate-500">({{ row.model }})</span>
+              <span class="font-mono-code text-[11px] text-neutral-500">({{ row.model }})</span>
             </span>
-            <span class="shrink-0 font-mono-code text-slate-400">
-              {{ row.requests }} 次 · <strong class="text-purple-300">{{ formatTokens(row.total_tokens) }}</strong>
+            <span class="shrink-0 font-mono-code text-neutral-600 tabular-nums">
+              {{ row.requests }} 次 · <strong class="text-neutral-950">{{ formatTokens(row.total_tokens) }}</strong>
             </span>
           </div>
         </div>
@@ -437,18 +446,18 @@ async function handleDeleteConstraint(item: ConstraintItem) {
     </div>
 
     <!-- 顶部卡片：顶层突破目标（红队主目标） -->
-    <Card class="border-cyan-500/35 bg-gradient-to-r from-cyan-500/10 via-[#0F172A] to-purple-500/10 space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 pb-3">
+    <Card class="border-neutral-300 bg-white space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
         <div class="flex flex-wrap items-center gap-2">
-          <Target class="h-4 w-4 text-cyan-400" />
-          <h2 class="text-sm font-semibold text-slate-100">顶层突破目标（红队主目标）</h2>
+          <Target class="h-4 w-4 text-neutral-900" />
+          <h2 class="text-sm font-semibold text-neutral-950">顶层突破目标（红队主目标）</h2>
           <Badge
             :variant="primaryGoal && isGoalProven(primaryGoal) ? 'emerald' : 'cyan'"
-            class="text-[10px]"
+            class="text-[11px]"
           >
             {{ primaryGoal && isGoalProven(primaryGoal) ? '已证明突破' : '持续攻坚中' }}
           </Badge>
-          <Badge variant="slate" class="font-mono-code text-[10px]">
+          <Badge variant="slate" class="font-mono-code text-[11px]">
             子目标已证明 {{ provenSubGoalCount }} / {{ subGoals.length }}
           </Badge>
         </div>
@@ -469,7 +478,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
           v-model="primaryDraft"
           rows="2"
           placeholder="输入红队顶层突破目标..."
-          class="w-full rounded-xl border border-cyan-500/50 bg-[#020617] px-3.5 py-2.5 text-sm leading-relaxed text-slate-100 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+          class="w-full rounded-xl border border-neutral-300 bg-neutral-50 px-3.5 py-2.5 text-sm leading-relaxed text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
         />
         <div class="flex items-center justify-end gap-2">
           <Button variant="ghost" size="sm" @click="editingPrimary = false">
@@ -488,7 +497,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
         </div>
       </div>
 
-      <p v-else class="text-sm leading-relaxed text-slate-100">
+      <p v-else class="text-sm leading-relaxed text-neutral-900">
         {{ primaryTextDisplay }}
       </p>
     </Card>
@@ -496,46 +505,46 @@ async function handleDeleteConstraint(item: ConstraintItem) {
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <!-- 左侧：战术攻击面 / 子目标列表 -->
       <Card class="space-y-4 lg:col-span-7">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
           <div class="flex items-center gap-2">
-            <Sparkles class="h-4 w-4 text-cyan-400" />
+            <Sparkles class="h-4 w-4 text-neutral-700" />
             <div>
-              <div class="flex items-center gap-2.5">
-                <h3 class="text-sm font-semibold text-slate-100">战术子目标列表</h3>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h3 class="text-sm font-semibold text-neutral-950">战术子目标列表</h3>
                 <div
                   v-if="subGoalCompletion.total > 0"
-                  class="inline-flex items-center gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/80 px-2.5 py-0.5"
+                  class="inline-flex items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 py-0.5"
                 >
-                  <div class="h-1.5 w-16 overflow-hidden rounded-full bg-[#1E293B]">
+                  <div class="h-1.5 w-16 overflow-hidden rounded-full bg-neutral-200">
                     <div
                       class="h-full rounded-full transition-all duration-300"
                       :class="
                         subGoalCompletion.percent >= 100
-                          ? 'bg-emerald-400'
+                          ? 'bg-emerald-600'
                           : subGoalCompletion.percent > 0
-                            ? 'bg-gradient-to-r from-[#06B6D4] to-[#10B981]'
-                            : 'bg-slate-600'
+                            ? 'bg-neutral-900'
+                            : 'bg-neutral-300'
                       "
                       :style="{ width: `${subGoalCompletion.percent}%` }"
                     />
                   </div>
                   <span
-                    class="font-mono-code text-[11px] font-semibold tabular-nums"
-                    :class="subGoalCompletion.percent >= 100 ? 'text-emerald-300' : 'text-cyan-300'"
+                    class="font-mono-code text-xs font-semibold tabular-nums"
+                    :class="subGoalCompletion.percent >= 100 ? 'text-emerald-700' : 'text-neutral-950'"
                   >
                     {{ subGoalCompletion.percent }}%
                   </span>
-                  <span class="font-mono-code text-[11px] text-slate-400 tabular-nums">
+                  <span class="font-mono-code text-xs text-neutral-500 tabular-nums">
                     {{ subGoalCompletion.proven }}/{{ subGoalCompletion.total }}
                   </span>
                 </div>
               </div>
-              <p class="text-[11px] text-slate-400">
+              <p class="mt-0.5 text-xs text-neutral-500">
                 实时增删改战术子目标，Planner 将立即响应并调整 Worker 派发方向
               </p>
             </div>
           </div>
-          <Button variant="cyan" size="sm" @click="showAddGoal = !showAddGoal">
+          <Button variant="primary" size="sm" @click="showAddGoal = !showAddGoal">
             <Plus class="h-3.5 w-3.5" />
             <span>新增目标</span>
           </Button>
@@ -544,7 +553,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
         <!-- 内联新增子目标表单 -->
         <div
           v-if="showAddGoal"
-          class="space-y-2.5 rounded-xl border border-cyan-500/35 bg-[#020617]/90 p-3.5"
+          class="space-y-2.5 rounded-xl border border-neutral-300 bg-neutral-50 p-3.5"
         >
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div class="sm:col-span-2">
@@ -573,7 +582,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
           </div>
         </div>
 
-        <div v-if="!subGoals.length" class="py-10 text-center text-xs text-slate-500">
+        <div v-if="!subGoals.length" class="py-10 text-center text-xs text-neutral-500">
           当前暂无战术子目标，可点击右上角「新增目标」动态注入探索方向。
         </div>
 
@@ -581,19 +590,19 @@ async function handleDeleteConstraint(item: ConstraintItem) {
           <div
             v-for="goal in subGoals"
             :key="goal.id"
-            class="rounded-xl border border-[#1E293B] bg-[#020617]/80 p-3.5 transition-colors hover:border-slate-700"
+            class="rounded-xl border border-neutral-200 bg-neutral-50/70 p-3.5 transition-colors hover:border-neutral-300 hover:bg-neutral-50"
           >
             <!-- 编辑态 -->
             <div v-if="editingGoalId === goal.id" class="space-y-2.5">
               <textarea
                 v-model="editGoalText"
                 rows="2"
-                class="w-full rounded-lg border border-cyan-500/50 bg-[#0F172A] px-3 py-2 text-xs text-slate-100 focus:outline-none"
+                class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
               />
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <select
                   v-model="editGoalStatus"
-                  class="rounded-lg border border-[#1E293B] bg-[#0F172A] px-2.5 py-1 text-xs text-slate-200 focus:outline-none"
+                  class="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
                 >
                   <option value="active">进行中</option>
                   <option value="proven">已证明</option>
@@ -624,35 +633,35 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                     :disabled="busyGoalId === goal.id"
                     @click="toggleGoalProven(goal)"
                   >
-                    <Badge :variant="isGoalProven(goal) ? 'emerald' : 'cyan'" class="text-[10px]">
+                    <Badge :variant="isGoalProven(goal) ? 'emerald' : 'cyan'" class="text-[11px]">
                       <CheckCircle2 v-if="isGoalProven(goal)" class="h-3 w-3" />
                       <span>{{ isGoalProven(goal) ? '已证明' : '进行中' }}</span>
                     </Badge>
                   </button>
-                  <Badge v-if="goal.category" variant="slate" class="text-[10px]">
+                  <Badge v-if="goal.category" variant="slate" class="text-[11px]">
                     {{ goal.category }}
                   </Badge>
-                  <Badge v-if="goal.source" variant="outline" class="text-[10px]">
+                  <Badge v-if="goal.source" variant="outline" class="text-[11px]">
                     {{ goal.source }}
                   </Badge>
                   <Badge
                     v-if="intentStatsByGoal.get(goal.id)?.running"
                     variant="cyan"
-                    class="font-mono-code text-[10px]"
+                    class="font-mono-code text-[11px]"
                   >
                     攻关中 {{ intentStatsByGoal.get(goal.id)?.running }}
                   </Badge>
                   <Badge
                     v-else-if="intentStatsByGoal.get(goal.id)?.total"
                     variant="slate"
-                    class="font-mono-code text-[10px]"
+                    class="font-mono-code text-[11px]"
                   >
                     已派发 {{ intentStatsByGoal.get(goal.id)?.total }} 意图
                   </Badge>
                 </div>
                 <p
                   class="text-xs leading-relaxed"
-                  :class="isGoalProven(goal) ? 'text-slate-300' : 'text-slate-100'"
+                  :class="isGoalProven(goal) ? 'text-neutral-600' : 'text-neutral-950'"
                 >
                   {{ getGoalText(goal) }}
                 </p>
@@ -662,7 +671,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                 <Button
                   variant="ghost"
                   size="sm"
-                  class="h-7 w-7 p-0 text-slate-400 hover:text-cyan-300"
+                  class="h-7 w-7 p-0 text-neutral-500 hover:text-neutral-950"
                   title="编辑子目标"
                   :disabled="busyGoalId === goal.id"
                   @click="startEditGoal(goal)"
@@ -672,7 +681,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                 <Button
                   variant="ghost"
                   size="sm"
-                  class="h-7 w-7 p-0 text-slate-400 hover:bg-red-500/10 hover:text-red-300"
+                  class="h-7 w-7 p-0 text-neutral-500 hover:bg-red-50 hover:text-red-700"
                   title="删除子目标"
                   :disabled="busyGoalId === goal.id"
                   @click="handleDeleteGoal(goal)"
@@ -687,12 +696,12 @@ async function handleDeleteConstraint(item: ConstraintItem) {
 
       <!-- 右侧：操作红线约束（allow / deny / 系统基线） -->
       <Card class="space-y-4 lg:col-span-5">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
           <div class="flex items-center gap-2">
-            <ShieldCheck class="h-4 w-4 text-amber-400" />
+            <ShieldCheck class="h-4 w-4 text-neutral-700" />
             <div>
-              <h3 class="text-sm font-semibold text-slate-100">操作红线约束（allow / deny）</h3>
-              <p class="text-[11px] text-slate-400">
+              <h3 class="text-sm font-semibold text-neutral-950">操作红线约束（allow / deny）</h3>
+              <p class="mt-0.5 text-xs text-neutral-500">
                 实时注入 Planner 与 Worker 提示词并联动高危拦截；支持人工增删
               </p>
             </div>
@@ -706,7 +715,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
         <!-- 内联新增约束表单 -->
         <div
           v-if="showAddConstraint"
-          class="space-y-2.5 rounded-xl border border-amber-500/35 bg-[#020617]/90 p-3.5"
+          class="space-y-2.5 rounded-xl border border-neutral-300 bg-neutral-50 p-3.5"
         >
           <div class="flex items-center gap-2">
             <button
@@ -714,8 +723,8 @@ async function handleDeleteConstraint(item: ConstraintItem) {
               class="flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
               :class="
                 newConstraintType === 'deny'
-                  ? 'border-red-500/60 bg-red-500/15 text-red-200'
-                  : 'border-[#1E293B] bg-[#0F172A] text-slate-400 hover:text-slate-200'
+                  ? 'border-red-300 bg-red-50 text-red-700'
+                  : 'border-neutral-300 bg-white text-neutral-600 hover:text-neutral-950'
               "
               @click="newConstraintType = 'deny'"
             >
@@ -726,8 +735,8 @@ async function handleDeleteConstraint(item: ConstraintItem) {
               class="flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
               :class="
                 newConstraintType === 'allow'
-                  ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
-                  : 'border-[#1E293B] bg-[#0F172A] text-slate-400 hover:text-slate-200'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  : 'border-neutral-300 bg-white text-neutral-600 hover:text-neutral-950'
               "
               @click="newConstraintType = 'allow'"
             >
@@ -757,7 +766,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
           </div>
         </div>
 
-        <div v-if="!constraints.length" class="py-10 text-center text-xs text-slate-500">
+        <div v-if="!constraints.length" class="py-10 text-center text-xs text-neutral-500">
           暂无操作红线约束。可在新建任务的补充说明中写明「禁止/仅限」条款，或在此手动添加。
         </div>
 
@@ -768,10 +777,10 @@ async function handleDeleteConstraint(item: ConstraintItem) {
             class="flex items-start justify-between gap-2.5 rounded-xl border p-3"
             :class="
               getConstraintKind(item) === 'deny'
-                ? 'border-red-500/35 bg-red-500/8'
+                ? 'border-red-200 bg-red-50/50'
                 : getConstraintKind(item) === 'allow'
-                  ? 'border-emerald-500/30 bg-emerald-500/8'
-                  : 'border-cyan-500/30 bg-cyan-500/6'
+                  ? 'border-emerald-200 bg-emerald-50/50'
+                  : 'border-neutral-200 bg-neutral-50'
             "
           >
             <div class="min-w-0 flex-1 space-y-1.5">
@@ -782,9 +791,9 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                       ? 'coral'
                       : getConstraintKind(item) === 'allow'
                         ? 'emerald'
-                        : 'cyan'
+                        : 'default'
                   "
-                  class="text-[10px]"
+                  class="text-[11px]"
                 >
                   <Ban v-if="getConstraintKind(item) === 'deny'" class="h-3 w-3" />
                   <ShieldCheck v-else class="h-3 w-3" />
@@ -798,16 +807,16 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                     }}
                   </span>
                 </Badge>
-                <Badge v-if="getConstraintSourceLabel(item)" variant="slate" class="text-[10px]">
+                <Badge v-if="getConstraintSourceLabel(item)" variant="slate" class="text-[11px]">
                   {{ getConstraintSourceLabel(item) }}
                 </Badge>
               </div>
-              <p class="text-xs leading-relaxed text-slate-100">{{ getConstraintText(item) }}</p>
+              <p class="text-xs leading-relaxed text-neutral-900">{{ getConstraintText(item) }}</p>
             </div>
             <Button
               variant="ghost"
               size="sm"
-              class="h-7 w-7 shrink-0 p-0 text-slate-400 hover:bg-red-500/10 hover:text-red-300"
+              class="h-7 w-7 shrink-0 p-0 text-neutral-500 hover:bg-red-50 hover:text-red-700"
               title="删除约束"
               :disabled="deletingConstraintId === item.id"
               @click="handleDeleteConstraint(item)"

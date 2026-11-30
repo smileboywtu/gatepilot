@@ -4,24 +4,23 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@/lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60 disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
+  'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900/30 disabled:pointer-events-none disabled:opacity-45 cursor-pointer',
   {
     variants: {
       variant: {
-        default: 'bg-[#1E293B] text-slate-100 hover:bg-[#334155] border border-[#334155]',
-        primary:
-          'bg-gradient-to-r from-[#06B6D4] to-[#10B981] text-slate-950 font-semibold hover:brightness-110 shadow-[0_0_20px_rgba(6,182,212,0.22)]',
-        cyan: 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/25',
-        emerald: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25',
-        destructive: 'bg-red-500/15 text-red-300 border border-red-500/40 hover:bg-red-500/25',
-        outline: 'border border-[#1E293B] bg-transparent text-slate-200 hover:bg-[#0F172A] hover:border-slate-600',
-        ghost: 'bg-transparent text-slate-300 hover:bg-[#1E293B]/70 hover:text-slate-100',
+        default: 'bg-white text-neutral-900 border border-neutral-300 hover:bg-neutral-100 shadow-[0_1px_2px_rgba(0,0,0,0.05)]',
+        primary: 'bg-neutral-950 text-white border border-neutral-950 hover:bg-neutral-800 shadow-[0_1px_2px_rgba(0,0,0,0.14)]',
+        cyan: 'bg-neutral-900 text-white border border-neutral-900 hover:bg-neutral-800',
+        emerald: 'bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100',
+        destructive: 'bg-red-50 text-red-700 border border-red-300 hover:bg-red-100',
+        outline: 'bg-white text-neutral-800 border border-neutral-300 hover:bg-neutral-100 hover:text-neutral-950',
+        ghost: 'bg-transparent text-neutral-700 hover:bg-neutral-200/70 hover:text-neutral-950',
       },
       size: {
         sm: 'h-8 px-3 text-xs',
-        md: 'h-9 px-4 text-sm',
-        lg: 'h-10 px-5 text-sm',
-        icon: 'h-9 w-9 p-0',
+        md: 'h-9 px-3.5 text-sm',
+        lg: 'h-10 px-4 text-sm',
+        icon: 'h-8 w-8 p-0',
       },
     },
     defaultVariants: {

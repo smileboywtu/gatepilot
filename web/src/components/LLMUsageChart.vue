@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
+import { useTheme } from '@/lib/themes'
 import type { LLMUsageByModel } from '@/api/types'
+
+const { currentTheme } = useTheme()
 
 const props = defineProps<{
   items: LLMUsageByModel[]
@@ -16,6 +19,7 @@ function renderChart() {
     instance = echarts.init(chartRef.value)
   }
 
+  const c = currentTheme.value.chart
   const list = props.items.slice(0, 8)
   const labels = list.map((item) => item.profile_name || item.model)
   const promptData = list.map((item) => item.prompt_tokens)
@@ -25,15 +29,19 @@ function renderChart() {
     backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: 'shadow' },
-      backgroundColor: '#0F172A',
-      borderColor: '#1E293B',
-      textStyle: { color: '#F1F5F9', fontSize: 12 },
+      axisPointer: {
+        type: 'shadow',
+        shadowStyle: { color: currentTheme.value.isDark ? 'rgba(255,255,255,0.05)' : 'rgba(24, 24, 27, 0.05)' },
+      },
+      backgroundColor: c.tooltipBg,
+      borderColor: c.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: c.tooltipText, fontSize: 12 },
     },
     legend: {
       top: 0,
       right: 0,
-      textStyle: { color: '#94A3B8', fontSize: 11 },
+      textStyle: { color: c.textMuted, fontSize: 11 },
       itemWidth: 10,
       itemHeight: 10,
     },
@@ -41,14 +49,14 @@ function renderChart() {
     xAxis: {
       type: 'category',
       data: labels,
-      axisLabel: { color: '#94A3B8', fontSize: 11, interval: 0, width: 88, overflow: 'truncate' },
-      axisLine: { lineStyle: { color: '#1E293B' } },
+      axisLabel: { color: c.text, fontSize: 11, interval: 0, width: 88, overflow: 'truncate' },
+      axisLine: { lineStyle: { color: c.grid } },
       axisTick: { show: false },
     },
     yAxis: {
       type: 'value',
-      axisLabel: { color: '#64748B', fontSize: 10 },
-      splitLine: { lineStyle: { color: '#1E293B', type: 'dashed' } },
+      axisLabel: { color: c.textMuted, fontSize: 10 },
+      splitLine: { lineStyle: { color: c.grid, type: 'dashed' } },
     },
     series: [
       {
@@ -56,7 +64,7 @@ function renderChart() {
         type: 'bar',
         stack: 'tokens',
         barMaxWidth: 26,
-        itemStyle: { color: '#06B6D4', borderRadius: [0, 0, 3, 3] },
+        itemStyle: { color: c.accent, borderRadius: [0, 0, 3, 3] },
         data: promptData,
       },
       {
@@ -64,7 +72,7 @@ function renderChart() {
         type: 'bar',
         stack: 'tokens',
         barMaxWidth: 26,
-        itemStyle: { color: '#A855F7', borderRadius: [3, 3, 0, 0] },
+        itemStyle: { color: c.accentSecondary, borderRadius: [3, 3, 0, 0] },
         data: completionData,
       },
     ],
@@ -81,7 +89,7 @@ onMounted(() => {
 })
 
 watch(
-  () => props.items,
+  () => [props.items, currentTheme.value.id],
   () => {
     renderChart()
   },
@@ -96,7 +104,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="!items.length" class="flex h-52 items-center justify-center text-xs text-slate-500">
+  <div v-if="!items.length" class="flex h-52 items-center justify-center text-xs text-neutral-500">
     暂无模型调用 Token 消耗记录
   </div>
   <div v-else ref="chartRef" class="h-52 w-full" />

@@ -13,12 +13,15 @@ import {
   Radio,
   RefreshCw,
   Sparkles,
-  X,
 } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import Drawer from '@/components/ui/Drawer.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
 import MarkdownContent from '@/components/ui/MarkdownContent.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import StatCard from '@/components/ui/StatCard.vue'
 import SeverityChart from '@/components/SeverityChart.vue'
 import LLMUsageChart from '@/components/LLMUsageChart.vue'
 import {
@@ -163,109 +166,83 @@ defineExpose({ refresh: loadDashboard })
 
 <template>
   <div class="space-y-6">
-    <!-- 顶部标题栏 -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-semibold text-slate-100">仪表盘</h1>
-        <p class="mt-0.5 text-xs text-slate-400">
-          全局掌握注册防护 AI 自主探索任务、木桶短板分布、资产覆盖、LLM Token 消耗与实时战况播报
-        </p>
-      </div>
-      <div class="flex items-center gap-2">
+    <PageHeader
+      title="仪表盘"
+      subtitle="全局掌握注册防护 AI 自主探索任务、木桶短板分布、资产覆盖、LLM Token 消耗与实时战况播报"
+    >
+      <template #actions>
         <Button variant="outline" size="sm" :disabled="loading" @click="loadDashboard">
           <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />
-          <span>刷新数据</span>
+          <span>刷新</span>
         </Button>
         <Button variant="primary" size="sm" @click="emit('openCreateTask')">
           <Plus class="h-4 w-4" />
           <span>新建评估任务</span>
         </Button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- 5 个核心 KPI 卡片 -->
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
-      <Card class="relative overflow-hidden">
-        <div class="flex items-start justify-between">
-          <div>
-            <div class="text-xs font-medium text-slate-400">运行中任务</div>
-            <div class="mt-2 font-mono-code text-2xl font-bold text-cyan-300">{{ runningTasksCount }}</div>
-            <div class="mt-1.5 text-[11px] text-slate-500">累计任务 {{ tasks.length }} 个</div>
-          </div>
-          <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10">
-            <Play class="h-4 w-4 text-cyan-400" />
-          </div>
-        </div>
-      </Card>
+      <StatCard
+        label="运行中任务"
+        :value="runningTasksCount"
+        :hint="`累计任务 ${tasks.length} 个`"
+        :tone="runningTasksCount > 0 ? 'blue' : 'default'"
+      >
+        <template #icon><Play class="h-4 w-4" /></template>
+      </StatCard>
 
-      <Card class="relative overflow-hidden">
-        <div class="flex items-start justify-between">
-          <div>
-            <div class="text-xs font-medium text-slate-400">累计发现短板</div>
-            <div class="mt-2 font-mono-code text-2xl font-bold text-red-300">{{ totalFindingsCount }}</div>
-            <div class="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-400">
-              <span class="text-red-400">危 {{ severityCounts.critical }}</span>
-              <span class="text-amber-400">高 {{ severityCounts.high }}</span>
-              <span class="text-cyan-400">中 {{ severityCounts.medium }}</span>
-            </div>
+      <StatCard
+        label="累计发现短板"
+        :value="totalFindingsCount"
+        :tone="severityCounts.critical + severityCounts.high > 0 ? 'red' : 'default'"
+      >
+        <template #icon><AlertTriangle class="h-4 w-4" /></template>
+        <template #footer>
+          <div class="flex items-center gap-2 text-xs text-slate-500 tabular-nums">
+            <span class="text-red-600">危 {{ severityCounts.critical }}</span>
+            <span class="text-amber-600">高 {{ severityCounts.high }}</span>
+            <span class="text-blue-600">中 {{ severityCounts.medium }}</span>
           </div>
-          <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10">
-            <AlertTriangle class="h-4 w-4 text-red-400" />
-          </div>
-        </div>
-      </Card>
+        </template>
+      </StatCard>
 
-      <Card class="relative overflow-hidden">
-        <div class="flex items-start justify-between">
-          <div>
-            <div class="text-xs font-medium text-slate-400">注册资产节点</div>
-            <div class="mt-2 font-mono-code text-2xl font-bold text-emerald-300">{{ assetsCount }}</div>
-            <div class="mt-1.5 text-[11px] text-slate-500">公司 / 域名 / URL / 防护</div>
-          </div>
-          <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10">
-            <Network class="h-4 w-4 text-emerald-400" />
-          </div>
-        </div>
-      </Card>
+      <StatCard
+        label="注册资产节点"
+        :value="assetsCount"
+        hint="公司 / 域名 / URL / 防护"
+        tone="emerald"
+      >
+        <template #icon><Network class="h-4 w-4" /></template>
+      </StatCard>
 
-      <Card class="relative overflow-hidden">
-        <div class="flex items-start justify-between">
-          <div>
-            <div class="text-xs font-medium text-slate-400">累计染色请求</div>
-            <div class="mt-2 font-mono-code text-2xl font-bold text-amber-300">{{ trafficCount }}</div>
-            <div class="mt-1.5 text-[11px] text-slate-500">全程护栏限速与脱敏</div>
-          </div>
-          <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10">
-            <Radio class="h-4 w-4 text-amber-400" />
-          </div>
-        </div>
-      </Card>
+      <StatCard
+        label="累计染色请求"
+        :value="trafficCount"
+        hint="全程护栏限速与脱敏"
+      >
+        <template #icon><Radio class="h-4 w-4" /></template>
+      </StatCard>
 
-      <Card class="relative overflow-hidden cursor-pointer hover:border-purple-500/40" @click="emit('navigate', 'llm')">
-        <div class="flex items-start justify-between">
-          <div>
-            <div class="text-xs font-medium text-slate-400">LLM 总 Token 消耗</div>
-            <div class="mt-2 font-mono-code text-2xl font-bold text-purple-300">
-              {{ formatNumber(llmUsage.total.total_tokens) }}
-            </div>
-            <div class="mt-1.5 text-[11px] text-slate-500">
-              调用 {{ llmUsage.total.requests }} 次 · 失败 {{ llmUsage.total.failed_requests }}
-            </div>
-          </div>
-          <div class="flex h-9 w-9 items-center justify-center rounded-xl border border-purple-500/30 bg-purple-500/10">
-            <Cpu class="h-4 w-4 text-purple-400" />
-          </div>
-        </div>
-      </Card>
+      <StatCard
+        label="LLM 总 Token 消耗"
+        :value="formatNumber(llmUsage.total.total_tokens)"
+        :hint="`调用 ${llmUsage.total.requests} 次 · 失败 ${llmUsage.total.failed_requests}`"
+        clickable
+        @click="emit('navigate', 'llm')"
+      >
+        <template #icon><Cpu class="h-4 w-4" /></template>
+      </StatCard>
     </div>
 
     <!-- 中间两栏：短板严重度 + 按模型 Token 消耗图表 -->
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <Card class="lg:col-span-5">
-        <div class="mb-2 flex items-center justify-between">
+        <div class="mb-3 flex items-center justify-between">
           <div>
-            <h2 class="text-sm font-semibold text-slate-100">短板严重度分布</h2>
-            <p class="text-[11px] text-slate-400">按危急 / 高危 / 中危 / 低危统计</p>
+            <h2 class="text-sm font-semibold text-slate-900">短板严重度分布</h2>
+            <p class="mt-0.5 text-xs text-slate-500">按危急 / 高危 / 中危 / 低危统计</p>
           </div>
         </div>
         <SeverityChart
@@ -277,11 +254,11 @@ defineExpose({ refresh: loadDashboard })
       </Card>
 
       <Card class="lg:col-span-7">
-        <div class="mb-2 flex items-center justify-between">
+        <div class="mb-3 flex items-center justify-between gap-2">
           <div>
-            <h2 class="text-sm font-semibold text-slate-100">LLM 模型 Token 消耗统计</h2>
-            <p class="text-[11px] text-slate-400">
-              按模型分类统计输入/输出 Token（总计输入 {{ formatNumber(llmUsage.total.prompt_tokens) }} / 输出 {{ formatNumber(llmUsage.total.completion_tokens) }}）
+            <h2 class="text-sm font-semibold text-slate-900">LLM 模型 Token 消耗统计</h2>
+            <p class="mt-0.5 text-xs text-slate-500">
+              输入 {{ formatNumber(llmUsage.total.prompt_tokens) }} / 输出 {{ formatNumber(llmUsage.total.completion_tokens) }}
             </p>
           </div>
           <Button variant="ghost" size="sm" @click="emit('navigate', 'llm')">
@@ -299,8 +276,8 @@ defineExpose({ refresh: loadDashboard })
       <Card class="lg:col-span-6">
         <div class="mb-4 flex items-center justify-between">
           <div>
-            <h2 class="text-sm font-semibold text-slate-100">最近评估任务</h2>
-            <p class="text-[11px] text-slate-400">点击任意任务直接进入自主探索工作台</p>
+            <h2 class="text-sm font-semibold text-slate-900">最近评估任务</h2>
+            <p class="mt-0.5 text-xs text-slate-500">点击任意任务直接进入自主探索工作台</p>
           </div>
           <Button variant="ghost" size="sm" @click="emit('navigate', 'tasks')">
             <span>查看全部</span>
@@ -308,50 +285,50 @@ defineExpose({ refresh: loadDashboard })
           </Button>
         </div>
 
-        <div
+        <EmptyState
           v-if="!tasks.length"
-          class="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#1E293B] py-12 text-center"
+          compact
+          title="尚未创建任何评估任务"
+          description="点击「新建评估任务」，填写目标 URL 并勾选测试模板，AI 引擎即可自动开始测绘与短板探测。"
         >
-          <div class="text-sm font-medium text-slate-300">尚未创建任何评估任务</div>
-          <p class="mt-1 max-w-sm text-xs text-slate-500">
-            点击右上角「新建评估任务」，只需填写目标 URL 并勾选测试模板，AI 引擎即可自动开始测绘与短板探测。
-          </p>
-          <Button variant="cyan" size="sm" class="mt-4" @click="emit('openCreateTask')">
-            <Plus class="h-3.5 w-3.5" />
-            <span>立即新建评估任务</span>
-          </Button>
-        </div>
+          <template #action>
+            <Button variant="primary" size="sm" @click="emit('openCreateTask')">
+              <Plus class="h-3.5 w-3.5" />
+              <span>新建评估任务</span>
+            </Button>
+          </template>
+        </EmptyState>
 
-        <div v-else class="space-y-2.5">
+        <div v-else class="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200">
           <div
             v-for="task in tasks.slice(0, 6)"
             :key="task.id"
-            class="group flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E293B] bg-[#020617]/70 px-3.5 py-3 transition-all hover:border-cyan-500/40 cursor-pointer"
+            class="group flex items-center justify-between gap-3 bg-white px-3.5 py-3 transition-colors hover:bg-slate-50 cursor-pointer"
             @click="emit('openTask', task.id)"
           >
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
-                <span class="truncate text-xs font-semibold text-slate-100 group-hover:text-cyan-300">
+                <span class="truncate text-xs font-semibold text-slate-900 group-hover:text-blue-700">
                   {{ task.name }}
                 </span>
-                <Badge :variant="TASK_STATUS_META[task.status]?.badge ?? 'slate'" class="text-[10px]">
+                <Badge :variant="TASK_STATUS_META[task.status]?.badge ?? 'slate'">
                   {{ TASK_STATUS_META[task.status]?.label ?? task.status }}
                 </Badge>
               </div>
-              <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                <span class="max-w-[200px] truncate font-mono-code text-cyan-400/90">{{ task.target_url }}</span>
+              <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-neutral-500">
+                <span class="max-w-[220px] truncate font-mono-code text-neutral-700">{{ task.target_url }}</span>
                 <span>·</span>
                 <span class="truncate">{{ (task.template_ids || []).slice(0, 2).map((id) => getTemplateName(id, templates)).join('、') }}</span>
               </div>
             </div>
-            <div class="flex items-center gap-3 text-xs">
-              <div class="text-right">
-                <div class="font-mono-code text-slate-200">{{ task.findings_count ?? 0 }} 条发现</div>
-                <div class="font-mono-code text-[11px] text-slate-500">
+            <div class="flex shrink-0 items-center gap-3 text-xs">
+              <div class="text-right tabular-nums">
+                <div class="font-mono-code font-semibold text-neutral-900">{{ task.findings_count ?? 0 }} 条发现</div>
+                <div class="font-mono-code text-xs text-neutral-500">
                   {{ task.requests_used ?? 0 }}/{{ task.max_requests ?? 80 }}
                 </div>
               </div>
-              <ArrowRight class="h-4 w-4 text-slate-500 transition-transform group-hover:translate-x-0.5 group-hover:text-cyan-400" />
+              <ArrowRight class="h-4 w-4 text-neutral-400 transition-transform group-hover:translate-x-0.5 group-hover:text-neutral-900" />
             </div>
           </div>
         </div>
@@ -361,50 +338,50 @@ defineExpose({ refresh: loadDashboard })
       <Card class="lg:col-span-6">
         <div class="mb-4 flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <Sparkles class="h-4 w-4 text-cyan-400" />
+            <Sparkles class="h-4 w-4 text-slate-400" />
             <div>
-              <h2 class="text-sm font-semibold text-slate-100">全局实时播报板</h2>
-              <p class="text-[11px] text-slate-400">汇聚各评估任务的关键进展、短板发现、LLM 降级与收尾总结</p>
+              <h2 class="text-sm font-semibold text-slate-900">全局实时播报板</h2>
+              <p class="mt-0.5 text-xs text-slate-500">汇聚各评估任务的关键进展、短板发现、LLM 降级与收尾总结</p>
             </div>
           </div>
-          <Badge variant="cyan" class="font-mono-code text-[10px]">{{ broadcasts.length }} 条</Badge>
+          <Badge variant="slate" class="font-mono-code tabular-nums">{{ broadcasts.length }} 条</Badge>
         </div>
 
-        <div
+        <EmptyState
           v-if="!broadcasts.length"
-          class="rounded-xl border border-dashed border-[#1E293B] py-12 text-center text-xs text-slate-500"
-        >
-          暂无全局战况播报，启动探索任务后将实时汇总关键进展与发现。
-        </div>
+          compact
+          title="暂无全局战况播报"
+          description="启动探索任务后将实时汇总关键进展与发现。"
+        />
 
-        <div v-else class="max-h-[420px] divide-y divide-[#1E293B]/75 overflow-y-auto rounded-xl border border-[#1E293B] bg-[#020617]/70">
+        <div v-else class="max-h-[420px] divide-y divide-slate-200 overflow-y-auto rounded-xl border border-slate-200 bg-white">
           <div
             v-for="item in broadcasts"
             :key="item.id"
-            class="flex h-11 items-center justify-between gap-2.5 px-3 text-xs transition-colors hover:bg-[#0F172A]/85 cursor-pointer"
-            :class="selectedBroadcast?.id === item.id ? 'bg-cyan-500/10' : ''"
+            class="flex h-11 items-center justify-between gap-2.5 px-3 text-xs transition-colors hover:bg-slate-50 cursor-pointer"
+            :class="selectedBroadcast?.id === item.id ? 'bg-blue-50/60' : ''"
             @click="selectedBroadcast = item"
           >
             <div class="flex min-w-0 flex-1 items-center gap-2">
-              <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="shrink-0 text-[10px]">
+              <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="shrink-0">
                 {{ BROADCAST_LEVEL_META[item.level]?.label ?? item.level }}
               </Badge>
-              <Badge variant="slate" class="shrink-0 text-[10px]">
+              <Badge variant="slate" class="shrink-0">
                 {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
               </Badge>
-              <span class="truncate font-medium text-slate-100" :title="item.title">
+              <span class="truncate font-medium text-slate-800" :title="item.title">
                 {{ item.title }}
               </span>
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <span
                 v-if="item.task_id"
-                class="hidden max-w-[110px] truncate text-[10px] text-slate-500 sm:inline"
+                class="hidden max-w-[110px] truncate text-xs text-slate-400 sm:inline"
                 :title="getTaskNameById(item.task_id, item.task_name)"
               >
                 {{ getTaskNameById(item.task_id, item.task_name) }}
               </span>
-              <span class="font-mono-code text-[10px] text-slate-400 tabular-nums">
+              <span class="font-mono-code text-xs text-slate-400 tabular-nums">
                 {{ formatTime(item.created_at) }}
               </span>
             </div>
@@ -413,30 +390,25 @@ defineExpose({ refresh: loadDashboard })
       </Card>
     </div>
 
-    <!-- 全局播报右侧详情抽屉 -->
-    <div
-      v-if="selectedBroadcast"
-      class="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[2px]"
-      @click.self="selectedBroadcast = null"
+    <!-- 全局播报右侧详情抽屉（使用统一 Drawer 组件） -->
+    <Drawer
+      :open="Boolean(selectedBroadcast)"
+      :title="selectedBroadcast?.title || '播报详情'"
+      :subtitle="selectedBroadcast ? formatTime(selectedBroadcast.created_at) : ''"
+      max-width-class="max-w-xl"
+      @close="selectedBroadcast = null"
     >
-      <div class="flex h-full w-full max-w-xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-2xl">
-        <div class="flex items-start justify-between gap-3 border-b border-[#1E293B] px-5 py-4">
-          <div class="min-w-0 space-y-1.5">
-            <div class="flex flex-wrap items-center gap-2">
-              <Badge :variant="BROADCAST_LEVEL_META[selectedBroadcast.level]?.badge ?? 'cyan'" class="text-[10px]">
-                {{ BROADCAST_LEVEL_META[selectedBroadcast.level]?.label ?? selectedBroadcast.level }}
-              </Badge>
-              <Badge variant="slate" class="text-[10px]">
-                {{ BROADCAST_CATEGORY_META[selectedBroadcast.category] ?? selectedBroadcast.category }}
-              </Badge>
-              <span class="font-mono-code text-[11px] text-slate-400">
-                {{ formatTime(selectedBroadcast.created_at) }}
-              </span>
-            </div>
-            <h3 class="text-sm font-semibold text-slate-100">{{ selectedBroadcast.title }}</h3>
+      <div v-if="selectedBroadcast" class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <Badge :variant="BROADCAST_LEVEL_META[selectedBroadcast.level]?.badge ?? 'cyan'">
+              {{ BROADCAST_LEVEL_META[selectedBroadcast.level]?.label ?? selectedBroadcast.level }}
+            </Badge>
+            <Badge variant="slate">
+              {{ BROADCAST_CATEGORY_META[selectedBroadcast.category] ?? selectedBroadcast.category }}
+            </Badge>
           </div>
-
-          <div class="flex shrink-0 items-center gap-1">
+          <div class="flex items-center gap-1.5">
             <Button
               variant="outline"
               size="sm"
@@ -457,33 +429,31 @@ defineExpose({ refresh: loadDashboard })
             >
               <ChevronRight class="h-3.5 w-3.5" />
             </Button>
-            <Button variant="ghost" size="sm" class="h-7 w-7 p-0" title="关闭" @click="selectedBroadcast = null">
-              <X class="h-4 w-4" />
-            </Button>
           </div>
         </div>
 
-        <div class="flex-1 space-y-4 overflow-y-auto p-5">
-          <div v-if="selectedBroadcast.task_id" class="flex items-center justify-between rounded-xl border border-[#1E293B] bg-[#0F172A]/80 px-3.5 py-2.5 text-xs">
-            <span class="truncate text-slate-300">
-              所属任务：{{ getTaskNameById(selectedBroadcast.task_id, selectedBroadcast.task_name) }}
-            </span>
-            <Button
-              variant="cyan"
-              size="sm"
-              class="h-7 px-2.5 text-[11px]"
-              @click="emit('openTask', selectedBroadcast.task_id); selectedBroadcast = null"
-            >
-              <ExternalLink class="h-3 w-3" />
-              <span>进入工作台</span>
-            </Button>
-          </div>
+        <div
+          v-if="selectedBroadcast.task_id"
+          class="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs"
+        >
+          <span class="truncate text-slate-600">
+            所属任务：<span class="font-medium text-slate-900">{{ getTaskNameById(selectedBroadcast.task_id, selectedBroadcast.task_name) }}</span>
+          </span>
+          <Button
+            variant="cyan"
+            size="sm"
+            class="h-7 px-2.5 text-xs"
+            @click="emit('openTask', selectedBroadcast.task_id); selectedBroadcast = null"
+          >
+            <ExternalLink class="h-3 w-3" />
+            <span>进入工作台</span>
+          </Button>
+        </div>
 
-          <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4">
-            <MarkdownContent :content="selectedBroadcast.detail || selectedBroadcast.title" />
-          </div>
+        <div class="rounded-xl border border-slate-200 bg-white p-4">
+          <MarkdownContent :content="selectedBroadcast.detail || selectedBroadcast.title" />
         </div>
       </div>
-    </div>
+    </Drawer>
   </div>
 </template>

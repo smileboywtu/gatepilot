@@ -36,13 +36,13 @@ function onChange(event: Event) {
     :disabled="disabled"
     :class="
       cn(
-        'flex h-9 w-full rounded-lg border border-[#1E293B] bg-[#020617] px-3 py-1.5 text-sm text-slate-100 transition-colors focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20 disabled:cursor-not-allowed disabled:opacity-50',
+        'flex h-9 w-full rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-neutral-950 transition-colors focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15 disabled:cursor-not-allowed disabled:bg-neutral-100 disabled:text-neutral-400',
         props.class,
       )
     "
     @change="onChange"
   >
-    <option v-for="opt in options" :key="opt.value" :value="opt.value" class="bg-[#0F172A] text-slate-100">
+    <option v-for="opt in options" :key="opt.value" :value="opt.value" class="bg-white text-neutral-950">
       {{ opt.label }}
     </option>
   </select>

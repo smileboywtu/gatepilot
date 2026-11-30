@@ -2,48 +2,54 @@
 @import "@vue-flow/core/dist/style.css";
 @import "@vue-flow/core/dist/theme-default.css";
 @import "@vue-flow/controls/dist/style.css";
+@import "./styles/themes.css";
 
 @theme {
-  --color-obsidian-950: #020617;
-  --color-obsidian-900: #0f172a;
-  --color-obsidian-800: #1e293b;
-  --color-obsidian-700: #334155;
-  --color-pilot-cyan: #06b6d4;
-  --color-guard-emerald: #10b981;
-  --color-weak-amber: #f59e0b;
-  --color-breach-coral: #ef4444;
-  --color-slate-muted: #64748b;
+  --color-canvas: #f3f4f6;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f4f4f5;
+  --color-border-subtle: #d4d4d8;
+  --color-border-strong: #a1a1aa;
+  --color-ink-primary: #09090b;
+  --color-ink-secondary: #3f3f46;
+  --color-ink-muted: #52525b;
 
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+  --color-accent: #18181b;
+  --color-accent-hover: #27272a;
+  --color-guard-emerald: #047857;
+  --color-weak-amber: #b45309;
+  --color-breach-coral: #b91c1c;
+
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 :root {
-  color-scheme: dark;
-  scrollbar-color: #1e293b #0f172a;
+  color-scheme: light;
+  scrollbar-color: #a1a1aa #f4f4f5;
   scrollbar-width: thin;
 }
 
 body {
   font-family: var(--font-sans);
-  background-color: #020617;
-  color: #f1f5f9;
+  background-color: #f3f4f6;
+  color: #09090b;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
 ::selection {
-  background-color: rgba(6, 182, 212, 0.28);
-  color: #f8fafc;
+  background-color: #18181b;
+  color: #ffffff;
 }
 
 ::-moz-selection {
-  background-color: rgba(6, 182, 212, 0.28);
-  color: #f8fafc;
+  background-color: #18181b;
+  color: #ffffff;
 }
 
 :focus-visible {
-  outline: 2px solid rgba(6, 182, 212, 0.55);
+  outline: 2px solid #18181b;
   outline-offset: 2px;
 }
 
@@ -55,59 +61,59 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Slim dark custom scrollbars */
+/* 极简黑白灰滚动条 */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0f172a;
+  background: #f4f4f5;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #a1a1aa;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #71717a;
 }
 
 ::-webkit-scrollbar-corner {
-  background: #0f172a;
+  background: #f4f4f5;
 }
 
-/* Vue Flow dark obsidian overrides */
+/* Vue Flow 黑白灰画布覆盖 */
 .vue-flow__background {
-  background-color: #020617;
+  background-color: #f4f4f5;
 }
 
 .vue-flow__controls {
-  background: #0f172a;
-  border: 1px solid #1e293b;
+  background: #ffffff;
+  border: 1px solid #d4d4d8;
   border-radius: 0.5rem;
-  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.7);
+  box-shadow: 0 2px 8px rgba(9, 9, 11, 0.08);
   overflow: hidden;
 }
 
 .vue-flow__controls-button {
-  background: #0f172a;
-  border-bottom: 1px solid #1e293b;
-  fill: #94a3b8;
+  background: #ffffff;
+  border-bottom: 1px solid #e4e4e7;
+  fill: #27272a;
 }
 
 .vue-flow__controls-button:hover {
-  background: #1e293b;
-  fill: #06b6d4;
+  background: #f4f4f5;
+  fill: #09090b;
 }
 
 .vue-flow__edge-textbg {
-  fill: #0f172a;
+  fill: #ffffff;
 }
 
 .vue-flow__edge-text {
-  fill: #94a3b8;
+  fill: #27272a;
   font-size: 11px;
   font-family: var(--font-mono);
 }

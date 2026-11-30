@@ -452,18 +452,18 @@ async function handleSubmit() {
       <!-- 错误提示 -->
       <div
         v-if="errorMsg"
-        class="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs text-red-300"
+        class="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs text-red-700"
       >
         {{ errorMsg }}
       </div>
 
       <!-- Section 1: 核心目标信息 -->
-      <div class="space-y-3 rounded-xl border border-[#1E293B] bg-[#020617]/65 p-3.5">
+      <div class="space-y-3 rounded-xl border border-neutral-200 bg-neutral-50 p-3.5">
         <div>
-          <label class="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-            <Target class="h-3.5 w-3.5 text-cyan-400" />
+          <label class="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-neutral-950">
+            <Target class="h-3.5 w-3.5 text-neutral-700" />
             <span>目标 URL 或域名</span>
-            <span class="text-red-400">*</span>
+            <span class="text-red-600">*</span>
           </label>
           <Input
             v-model="targetUrl"
@@ -472,7 +472,7 @@ async function handleSubmit() {
         </div>
 
         <div>
-          <label class="mb-1 block text-[11px] font-medium text-slate-300">任务名称</label>
+          <label class="mb-1 block text-[11px] font-medium text-neutral-700">任务名称</label>
           <Input
             v-model="taskName"
             placeholder="自动根据目标域名生成，可自定义"
@@ -482,14 +482,14 @@ async function handleSubmit() {
 
         <div>
           <div class="mb-1 flex items-center justify-between gap-2">
-            <label class="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
-              <Sparkles class="h-3 w-3 text-cyan-400" />
+            <label class="flex items-center gap-1.5 text-[11px] font-medium text-neutral-700">
+              <Sparkles class="h-3 w-3 text-neutral-700" />
               <span>顶层突破目标（红队主目标）</span>
             </label>
             <button
               v-if="primaryObjective !== DEFAULT_PRIMARY_OBJECTIVE"
               type="button"
-              class="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-300 cursor-pointer"
+              class="inline-flex items-center gap-1 text-[11px] text-neutral-600 hover:text-neutral-950 cursor-pointer"
               @click="primaryObjective = DEFAULT_PRIMARY_OBJECTIVE"
             >
               <RotateCcw class="h-3 w-3" />
@@ -504,14 +504,14 @@ async function handleSubmit() {
       </div>
 
       <!-- Section 2: 场景预设 + 7 项中文战术模板 -->
-      <div class="space-y-2.5 rounded-xl border border-[#1E293B] bg-[#020617]/65 p-3.5">
+      <div class="space-y-2.5 rounded-xl border border-neutral-200 bg-neutral-50 p-3.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-1.5">
-            <span class="text-xs font-semibold text-slate-100">战术模板</span>
-            <Badge variant="cyan" class="font-mono-code text-[10px]">
+            <span class="text-xs font-semibold text-neutral-950">战术模板</span>
+            <Badge variant="default" class="font-mono-code text-[10px]">
               {{ selectedTemplateIds.length }}/{{ templates.length }}
             </Badge>
-            <span class="mx-0.5 text-slate-600">|</span>
+            <span class="mx-0.5 text-neutral-300">|</span>
             <button
               v-for="preset in presets"
               :key="preset.id"
@@ -519,8 +519,8 @@ async function handleSubmit() {
               class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer"
               :class="
                 activePresetId === preset.id
-                  ? 'border-cyan-500/70 bg-cyan-500/15 text-cyan-200'
-                  : 'border-[#1E293B] bg-[#0F172A]/80 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-200'
+                  ? 'border-neutral-950 bg-neutral-950 text-white'
+                  : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-900 hover:text-neutral-950'
               "
               :title="preset.description"
               @click="applyPreset(preset)"
@@ -530,11 +530,11 @@ async function handleSubmit() {
           </div>
 
           <div class="flex items-center gap-2 text-[11px]">
-            <button type="button" class="text-cyan-400 hover:underline cursor-pointer" @click="selectAllTemplates">
+            <button type="button" class="font-medium text-neutral-900 hover:underline cursor-pointer" @click="selectAllTemplates">
               全选
             </button>
-            <span class="text-slate-600">/</span>
-            <button type="button" class="text-slate-400 hover:text-slate-200 cursor-pointer" @click="clearTemplates">
+            <span class="text-neutral-300">/</span>
+            <button type="button" class="text-neutral-500 hover:text-neutral-900 cursor-pointer" @click="clearTemplates">
               清空
             </button>
           </div>
@@ -548,8 +548,8 @@ async function handleSubmit() {
             class="group flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-all cursor-pointer"
             :class="
               selectedTemplateIds.includes(tpl.id)
-                ? 'border-cyan-500/60 bg-cyan-500/10'
-                : 'border-[#1E293B] bg-[#0F172A]/50 hover:border-slate-600'
+                ? 'border-neutral-950 bg-white ring-1 ring-neutral-950'
+                : 'border-neutral-200 bg-white hover:border-neutral-400'
             "
             @click="toggleTemplate(tpl.id)"
           >
@@ -557,18 +557,18 @@ async function handleSubmit() {
               class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors"
               :class="
                 selectedTemplateIds.includes(tpl.id)
-                  ? 'border-cyan-400 bg-cyan-500 text-slate-950'
-                  : 'border-slate-600 bg-[#020617]'
+                  ? 'border-neutral-950 bg-neutral-950 text-white'
+                  : 'border-neutral-300 bg-white'
               "
             >
               <Check v-if="selectedTemplateIds.includes(tpl.id)" class="h-3 w-3 stroke-[3]" />
             </span>
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-1.5">
-                <span class="truncate text-xs font-medium text-slate-100">{{ tpl.name }}</span>
+                <span class="truncate text-xs font-medium text-neutral-950">{{ tpl.name }}</span>
                 <Badge variant="slate" class="shrink-0 text-[10px]">{{ tpl.category }}</Badge>
               </div>
-              <p class="mt-0.5 line-clamp-1 text-[11px] text-slate-400" :title="tpl.description">
+              <p class="mt-0.5 line-clamp-1 text-[11px] text-neutral-500" :title="tpl.description">
                 {{ tpl.description }}
               </p>
             </div>
@@ -577,11 +577,11 @@ async function handleSubmit() {
       </div>
 
       <!-- Section 3: LLM 模型链与角色模型（基础配置） -->
-      <div class="space-y-2.5 rounded-xl border border-[#1E293B] bg-[#020617]/65 p-3.5">
+      <div class="space-y-2.5 rounded-xl border border-neutral-200 bg-neutral-50 p-3.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-1.5">
-            <GitBranch class="h-3.5 w-3.5 text-cyan-400" />
-            <span class="text-xs font-semibold text-slate-100">LLM 模型链与角色模型</span>
+            <GitBranch class="h-3.5 w-3.5 text-neutral-700" />
+            <span class="text-xs font-semibold text-neutral-950">LLM 模型链与角色模型</span>
             <Badge variant="emerald" class="text-[10px]">
               {{ primaryTaskModelLabel }}<span v-if="taskLlmChain.length > 1"> +{{ taskLlmChain.length - 1 }}</span>
             </Badge>
@@ -589,7 +589,7 @@ async function handleSubmit() {
           <div v-if="availableForChain.length" class="flex items-center gap-1.5">
             <select
               v-model="addChainProfileId"
-              class="rounded-lg border border-[#1E293B] bg-[#0F172A] px-2 py-1 text-[11px] text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+              class="rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
             >
               <option value="">添加备选模型...</option>
               <option v-for="p in availableForChain" :key="p.id" :value="p.id">
@@ -603,7 +603,7 @@ async function handleSubmit() {
           </div>
         </div>
 
-        <div v-if="!enabledProfiles.length" class="text-[11px] text-amber-300">
+        <div v-if="!enabledProfiles.length" class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
           暂未配置已启用的 LLM 模型，请先前往侧边栏「LLM 配置」添加模型。
         </div>
 
@@ -616,16 +616,25 @@ async function handleSubmit() {
               class="rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer"
               :class="
                 taskLlmChain.includes(p.id)
-                  ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
-                  : 'border-[#1E293B] bg-[#0F172A]/80 text-slate-400 hover:text-slate-200'
+                  ? 'border-neutral-950 bg-neutral-950 text-white'
+                  : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400 hover:text-neutral-950'
               "
               @click="toggleChainProfile(p.id)"
             >
-              <span v-if="taskLlmChain.includes(p.id)" class="mr-1 font-mono-code text-cyan-400">
+              <span
+                v-if="taskLlmChain.includes(p.id)"
+                class="mr-1 font-mono-code text-neutral-300"
+              >
                 #{{ taskLlmChain.indexOf(p.id) + 1 }}
               </span>
               <span>{{ p.name }}</span>
-              <span v-if="p.id === activeProfileId" class="ml-1 text-[10px] text-emerald-400">(已激活)</span>
+              <span
+                v-if="p.id === activeProfileId"
+                class="ml-1 text-[10px]"
+                :class="taskLlmChain.includes(p.id) ? 'text-emerald-300' : 'text-emerald-700'"
+              >
+                (已激活)
+              </span>
             </button>
           </div>
 
@@ -633,23 +642,23 @@ async function handleSubmit() {
             <div
               v-for="(profileId, idx) in taskLlmChain"
               :key="profileId"
-              class="flex items-center justify-between gap-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/60 px-2.5 py-1.5"
+              class="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5"
             >
               <div class="flex min-w-0 items-center gap-2">
                 <span
                   class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono-code text-[11px] font-semibold"
                   :class="
                     idx === 0
-                      ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
-                      : 'bg-[#1E293B] text-slate-300'
+                      ? 'bg-neutral-950 text-white'
+                      : 'bg-neutral-200 text-neutral-700'
                   "
                 >
                   {{ idx + 1 }}
                 </span>
-                <span class="truncate text-xs font-medium text-slate-100">
+                <span class="truncate text-xs font-medium text-neutral-950">
                   {{ getProfileById(profileId)?.name || profileId }}
                 </span>
-                <span class="hidden truncate font-mono-code text-[11px] text-slate-400 sm:inline">
+                <span class="hidden truncate font-mono-code text-[11px] text-neutral-500 sm:inline">
                   {{ getProfileById(profileId)?.model }}
                 </span>
                 <Badge v-if="idx === 0" variant="cyan" class="text-[10px]">首选</Badge>
@@ -679,7 +688,7 @@ async function handleSubmit() {
                 <Button
                   variant="ghost"
                   size="sm"
-                  class="h-6 w-6 p-0 text-red-400 hover:bg-red-500/10"
+                  class="h-6 w-6 p-0 text-red-600 hover:bg-red-50 hover:text-red-700"
                   title="从链中移除"
                   @click="removeChainItem(profileId)"
                 >
@@ -688,17 +697,17 @@ async function handleSubmit() {
               </div>
             </div>
           </div>
-          <p v-else class="text-[11px] text-slate-500">
+          <p v-else class="text-[11px] text-neutral-500">
             未显式选择时将自动使用当前已激活模型（{{ activeProfile?.name || '池中首个可用模型' }}）。
           </p>
 
           <!-- 角色专属模型覆盖（可选，3 列紧凑布局） -->
-          <div class="grid grid-cols-1 gap-2 border-t border-[#1E293B] pt-2.5 sm:grid-cols-3">
+          <div class="grid grid-cols-1 gap-2 border-t border-neutral-200 pt-2.5 sm:grid-cols-3">
             <div>
-              <label class="mb-1 block text-[11px] font-medium text-slate-300">Planner 主控模型</label>
+              <label class="mb-1 block text-[11px] font-medium text-neutral-700">Planner 主控模型</label>
               <select
                 v-model="plannerProfileId"
-                class="w-full rounded-lg border border-[#1E293B] bg-[#0F172A] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                class="w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
               >
                 <option value="">跟随本任务 LLM 链</option>
                 <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
@@ -707,10 +716,10 @@ async function handleSubmit() {
               </select>
             </div>
             <div>
-              <label class="mb-1 block text-[11px] font-medium text-slate-300">Worker 执行模型</label>
+              <label class="mb-1 block text-[11px] font-medium text-neutral-700">Worker 执行模型</label>
               <select
                 v-model="workerProfileId"
-                class="w-full rounded-lg border border-[#1E293B] bg-[#0F172A] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                class="w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
               >
                 <option value="">跟随本任务 LLM 链</option>
                 <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
@@ -719,10 +728,10 @@ async function handleSubmit() {
               </select>
             </div>
             <div>
-              <label class="mb-1 block text-[11px] font-medium text-slate-300">Retester 复测模型</label>
+              <label class="mb-1 block text-[11px] font-medium text-neutral-700">Retester 复测模型</label>
               <select
                 v-model="retesterProfileId"
-                class="w-full rounded-lg border border-[#1E293B] bg-[#0F172A] px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                class="w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
               >
                 <option value="">跟随本任务 LLM 链</option>
                 <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
@@ -735,18 +744,18 @@ async function handleSubmit() {
       </div>
 
       <!-- Section 4: 补充说明（1 行） + HAR/cURL 折叠开关 -->
-      <div class="space-y-2.5 rounded-xl border border-[#1E293B] bg-[#020617]/65 p-3.5">
+      <div class="space-y-2.5 rounded-xl border border-neutral-200 bg-neutral-50 p-3.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <label class="text-xs font-medium text-slate-200">
+          <label class="text-xs font-medium text-neutral-700">
             补充说明（可选，第 0 轮自动抽取为硬约束）
           </label>
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors cursor-pointer"
+            class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer"
             :class="
               showHarInput || harOrCurl.trim()
-                ? 'border-cyan-500/50 bg-cyan-500/12 text-cyan-300'
-                : 'border-[#1E293B] bg-[#0F172A] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                ? 'border-neutral-950 bg-neutral-950 text-white'
+                : 'border-neutral-300 bg-white text-neutral-700 hover:border-neutral-900 hover:text-neutral-950'
             "
             @click="showHarInput = !showHarInput"
           >
@@ -765,7 +774,7 @@ async function handleSubmit() {
             v-for="sample in quickNotes"
             :key="sample"
             type="button"
-            class="rounded-md border border-[#1E293B] bg-[#0F172A]/80 px-2 py-0.5 text-[10px] text-slate-400 transition-colors hover:border-cyan-500/40 hover:text-cyan-300 cursor-pointer"
+            class="rounded-md border border-neutral-200 bg-white px-2 py-0.5 text-[10px] text-neutral-600 transition-colors hover:border-neutral-900 hover:text-neutral-950 cursor-pointer"
             @click="note = sample"
           >
             + {{ sample }}
@@ -777,22 +786,22 @@ async function handleSubmit() {
             v-model="harOrCurl"
             rows="3"
             placeholder="直接粘贴注册或发码请求的 cURL 命令，或浏览器导出的 HAR JSON 片段，帮助 AI 更快定位隐藏接口"
-            class="w-full rounded-lg border border-[#1E293B] bg-[#020617] px-3 py-2 font-mono-code text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/70 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+            class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 font-mono-code text-xs text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
           />
         </div>
       </div>
 
       <!-- Section 5: 折叠式高级配置条（并发 / 总超时 / 拦截模式 / 护栏与染色） -->
-      <div class="rounded-xl border border-cyan-500/30 bg-[#020617]/75">
+      <div class="rounded-xl border border-neutral-300 bg-neutral-50">
         <button
           type="button"
           class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left cursor-pointer"
           @click="showAdvanced = !showAdvanced"
         >
           <div class="flex flex-wrap items-center gap-1.5">
-            <Sliders class="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-            <span class="text-xs font-semibold text-slate-100">高级配置</span>
-            <Badge variant="cyan" class="font-mono-code text-[10px]">
+            <Sliders class="h-3.5 w-3.5 shrink-0 text-neutral-700" />
+            <span class="text-xs font-semibold text-neutral-950">高级配置</span>
+            <Badge variant="default" class="font-mono-code text-[10px]">
               {{ workerConcurrency }}W · {{ timeoutMinutes }}m
             </Badge>
             <Badge :variant="INTERCEPT_MODE_META[interceptMode].badge" class="text-[10px]">
@@ -802,23 +811,23 @@ async function handleSubmit() {
               QPS {{ maxQps }}
             </Badge>
           </div>
-          <div class="flex shrink-0 items-center gap-1 text-[11px] text-cyan-300">
+          <div class="flex shrink-0 items-center gap-1 text-[11px] font-medium text-neutral-700">
             <span>{{ showAdvanced ? '收起' : '展开微调' }}</span>
             <ChevronUp v-if="showAdvanced" class="h-4 w-4" />
             <ChevronDown v-else class="h-4 w-4" />
           </div>
         </button>
 
-        <div v-if="showAdvanced" class="space-y-4 border-t border-[#1E293B] px-3.5 py-3.5">
+        <div v-if="showAdvanced" class="space-y-4 border-t border-neutral-200 px-3.5 py-3.5">
           <!-- 1. Worker 并发数 & 任务总超时 -->
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div class="space-y-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+            <div class="space-y-2 rounded-lg border border-neutral-200 bg-white p-3">
               <div class="flex items-center justify-between text-xs">
-                <span class="flex items-center gap-1.5 font-medium text-slate-200">
-                  <Cpu class="h-3.5 w-3.5 text-cyan-400" />
+                <span class="flex items-center gap-1.5 font-medium text-neutral-700">
+                  <Cpu class="h-3.5 w-3.5 text-neutral-700" />
                   <span>Worker 并发数</span>
                 </span>
-                <Badge variant="cyan" class="font-mono-code text-[10px]">{{ workerConcurrency }} 个</Badge>
+                <Badge variant="default" class="font-mono-code text-[10px]">{{ workerConcurrency }} 个</Badge>
               </div>
               <div class="flex items-center gap-2.5">
                 <input
@@ -827,7 +836,7 @@ async function handleSubmit() {
                   min="1"
                   max="8"
                   step="1"
-                  class="h-2 flex-1 cursor-pointer accent-cyan-500"
+                  class="h-2 flex-1 cursor-pointer accent-neutral-900"
                 />
                 <Input
                   :model-value="String(workerConcurrency)"
@@ -838,13 +847,13 @@ async function handleSubmit() {
               </div>
             </div>
 
-            <div class="space-y-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+            <div class="space-y-2 rounded-lg border border-neutral-200 bg-white p-3">
               <div class="flex items-center justify-between text-xs">
-                <span class="flex items-center gap-1.5 font-medium text-slate-200">
-                  <Clock class="h-3.5 w-3.5 text-amber-400" />
+                <span class="flex items-center gap-1.5 font-medium text-neutral-700">
+                  <Clock class="h-3.5 w-3.5 text-neutral-700" />
                   <span>任务总超时（0 = 不限时）</span>
                 </span>
-                <span class="font-mono-code text-amber-300">{{ timeoutMinutes > 0 ? `${timeoutMinutes}m` : '不限时' }}</span>
+                <span class="font-mono-code font-medium text-neutral-950">{{ timeoutMinutes > 0 ? `${timeoutMinutes}m` : '不限时' }}</span>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
                 <button
@@ -854,8 +863,8 @@ async function handleSubmit() {
                   class="rounded-md border px-2 py-1 font-mono-code text-xs transition-colors cursor-pointer"
                   :class="
                     timeoutMinutes === m
-                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
-                      : 'border-[#1E293B] bg-[#020617] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                      ? 'border-neutral-950 bg-neutral-950 text-white'
+                      : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-neutral-400 hover:text-neutral-950'
                   "
                   @click="timeoutMinutes = m"
                 >
@@ -872,10 +881,10 @@ async function handleSubmit() {
           </div>
 
           <!-- 2. 高危动作拦截模式 -->
-          <div class="space-y-2 rounded-lg border border-amber-500/25 bg-[#0F172A]/60 p-3">
+          <div class="space-y-2 rounded-lg border border-neutral-200 bg-white p-3">
             <div class="flex items-center justify-between gap-2">
-              <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-                <ShieldAlert class="h-3.5 w-3.5 text-amber-400" />
+              <span class="flex items-center gap-1.5 text-xs font-semibold text-neutral-950">
+                <ShieldAlert class="h-3.5 w-3.5 text-amber-600" />
                 <span>高危动作拦截模式</span>
               </span>
               <Badge :variant="INTERCEPT_MODE_META[interceptMode].badge" class="text-[10px]">
@@ -890,12 +899,8 @@ async function handleSubmit() {
                 class="rounded-xl border p-2.5 text-left transition-all cursor-pointer"
                 :class="
                   interceptMode === opt.value
-                    ? opt.value === 'custody'
-                      ? 'border-purple-500/70 bg-purple-500/12 text-slate-100'
-                      : opt.value === 'manual'
-                        ? 'border-amber-500/70 bg-amber-500/12 text-slate-100'
-                        : 'border-cyan-500/70 bg-cyan-500/12 text-slate-100'
-                    : 'border-[#1E293B] bg-[#020617]/75 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                    ? 'border-neutral-950 bg-neutral-50 text-neutral-950 ring-1 ring-neutral-950'
+                    : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400 hover:text-neutral-950'
                 "
                 @click="interceptMode = opt.value"
               >
@@ -905,23 +910,23 @@ async function handleSubmit() {
                     class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border"
                     :class="
                       interceptMode === opt.value
-                        ? 'border-cyan-400 bg-cyan-500 text-slate-950'
-                        : 'border-slate-600 bg-[#0F172A]'
+                        ? 'border-neutral-950 bg-neutral-950 text-white'
+                        : 'border-neutral-300 bg-white'
                     "
                   >
                     <Check v-if="interceptMode === opt.value" class="h-2.5 w-2.5 stroke-[3]" />
                   </span>
                 </div>
-                <p class="mt-1 text-[11px] leading-relaxed text-slate-400">{{ opt.subtitle }}</p>
+                <p class="mt-1 text-[11px] leading-relaxed text-neutral-500">{{ opt.subtitle }}</p>
               </button>
             </div>
           </div>
 
           <!-- 3. 安全护栏与流量染色 -->
-          <div class="space-y-3 rounded-lg border border-[#1E293B] bg-[#0F172A]/50 p-3">
+          <div class="space-y-3 rounded-lg border border-neutral-200 bg-white p-3">
             <div class="flex items-center justify-between gap-2">
-              <span class="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                <ShieldCheck class="h-3.5 w-3.5 text-emerald-400" />
+              <span class="flex items-center gap-1.5 text-xs font-semibold text-neutral-950">
+                <ShieldCheck class="h-3.5 w-3.5 text-emerald-700" />
                 <span>安全护栏与流量染色</span>
               </span>
               <Badge variant="slate" class="font-mono-code text-[10px]">
@@ -929,7 +934,7 @@ async function handleSubmit() {
               </Badge>
             </div>
             <div>
-              <label class="mb-1 block text-[11px] text-slate-300">授权 Host 白名单（逗号或换行分隔）</label>
+              <label class="mb-1 block text-[11px] text-neutral-700">授权 Host 白名单（逗号或换行分隔）</label>
               <Input
                 v-model="allowedHostsText"
                 placeholder="自动由目标 URL 带出，例如：app.example.com, api.example.com"
@@ -938,7 +943,7 @@ async function handleSubmit() {
             </div>
             <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <div>
-                <label class="mb-1 block text-[11px] text-slate-300">最大 QPS</label>
+                <label class="mb-1 block text-[11px] text-neutral-700">最大 QPS</label>
                 <Input
                   :model-value="String(maxQps)"
                   type="number"
@@ -947,7 +952,7 @@ async function handleSubmit() {
                 />
               </div>
               <div>
-                <label class="mb-1 block text-[11px] text-slate-300">最大请求数（0 = 不限）</label>
+                <label class="mb-1 block text-[11px] text-neutral-700">最大请求数（0 = 不限）</label>
                 <Input
                   :model-value="String(maxRequests)"
                   type="number"
@@ -956,11 +961,11 @@ async function handleSubmit() {
                 />
               </div>
               <div>
-                <label class="mb-1 block text-[11px] text-slate-300">流量染色请求头</label>
+                <label class="mb-1 block text-[11px] text-neutral-700">流量染色请求头</label>
                 <Input v-model="dyeHeader" placeholder="X-GatePilot-Dye" />
               </div>
               <div>
-                <label class="mb-1 block text-[11px] text-slate-300">染色标识值</label>
+                <label class="mb-1 block text-[11px] text-neutral-700">染色标识值</label>
                 <Input v-model="dyeValue" placeholder="gatepilot-oss-eval" />
               </div>
             </div>
@@ -971,11 +976,11 @@ async function handleSubmit() {
 
     <template #footer>
       <div class="flex w-full flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-          <span>已选 <strong class="font-mono-code text-cyan-300">{{ selectedTemplateIds.length }}</strong> 项模板</span>
-          <span class="text-slate-600">·</span>
+        <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-500">
+          <span>已选 <strong class="font-mono-code text-neutral-950">{{ selectedTemplateIds.length }}</strong> 项模板</span>
+          <span class="text-neutral-300">·</span>
           <span class="font-mono-code">{{ workerConcurrency }}W / {{ timeoutMinutes }}m</span>
-          <span class="text-slate-600">·</span>
+          <span class="text-neutral-300">·</span>
           <span>{{ INTERCEPT_MODE_META[interceptMode].shortLabel }}</span>
         </div>
         <div class="flex items-center gap-2">

@@ -12,7 +12,7 @@ const props = withDefaults(
 </script>
 
 <template>
-  <div :class="cn('w-full overflow-x-auto rounded-xl border border-[#1E293B]', props.class)">
+  <div :class="cn('w-full overflow-x-auto rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(9,9,11,0.05)]', props.class)">
     <table class="w-full border-collapse text-left text-sm">
       <slot />
     </table>
