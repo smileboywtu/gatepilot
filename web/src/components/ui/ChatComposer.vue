@@ -218,7 +218,7 @@ defineExpose({
         :rows="rows"
         :disabled="busy"
         :placeholder="placeholder"
-        class="block w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-65"
+        class="gp-composer-textarea block w-full resize-none border-0 bg-transparent px-3.5 pt-2.5 pb-1.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-65"
         @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
         @keydown="onKeydown"
       />
@@ -289,3 +289,13 @@ defineExpose({
     </p>
   </div>
 </template>
+
+<style scoped>
+.gp-composer-textarea,
+.gp-composer-textarea:focus,
+.gp-composer-textarea:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border: 0 !important;
+}
+</style>
