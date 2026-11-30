@@ -21,6 +21,8 @@ import (
 type apiTask struct {
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
+	TargetID          string   `json:"target_id,omitempty"`
+	MainDomain        string   `json:"main_domain,omitempty"`
 	Company           string   `json:"company,omitempty"`
 	TargetURL         string   `json:"target_url"`
 	PrimaryObjective  string   `json:"primary_objective,omitempty"`
@@ -1173,6 +1175,8 @@ func (s *Server) toAPITask(t engine.Task) apiTask {
 	out := apiTask{
 		ID:                t.ID,
 		Name:              s.getTaskName(t.ID, t.TargetURL),
+		TargetID:          t.TargetID,
+		MainDomain:        t.MainDomain,
 		Company:           t.Company,
 		TargetURL:         t.TargetURL,
 		PrimaryObjective:  t.PrimaryObjective,

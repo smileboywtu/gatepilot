@@ -5,6 +5,7 @@ import {
   BookOpen,
   Bot,
   Cpu,
+  Crosshair,
   LayoutDashboard,
   ListChecks,
   Mail,
@@ -24,6 +25,7 @@ import TasksView from '@/views/TasksView.vue'
 import TaskWorkbenchView from '@/views/TaskWorkbenchView.vue'
 import ApprovalsView from '@/views/ApprovalsView.vue'
 import AssetsView from '@/views/AssetsView.vue'
+import TargetsView from '@/views/TargetsView.vue'
 import TrafficView from '@/views/TrafficView.vue'
 import AgentsView from '@/views/AgentsView.vue'
 import ToolsView from '@/views/ToolsView.vue'
@@ -43,6 +45,7 @@ type NavView =
   | 'dashboard'
   | 'tasks'
   | 'approvals'
+  | 'targets'
   | 'assets'
   | 'traffic'
   | 'agents'
@@ -55,6 +58,7 @@ type NavView =
 
 const activeView = ref<NavView>('dashboard')
 const activeTaskId = ref<string | null>(null)
+const activeTargetKey = ref<string | null>(null)
 const activeTaskInitialTab = ref<'goals' | 'mainagent' | 'broadcast' | 'approvals'>('goals')
 const createModalOpen = ref(false)
 const createModalDraft = ref<CreateTaskDraft | null>(null)
@@ -79,6 +83,7 @@ const navGroups: Array<{
       { id: 'dashboard', label: '仪表盘', icon: LayoutDashboard },
       { id: 'tasks', label: '任务', icon: ListChecks },
       { id: 'approvals', label: '拦截审批', icon: ShieldAlert },
+      { id: 'targets', label: '目标工作区', icon: Crosshair },
       { id: 'assets', label: '资产库', icon: Network },
       { id: 'traffic', label: '流量录制', icon: Radio },
     ],
@@ -100,7 +105,16 @@ const navGroups: Array<{
 function navigateTo(view: NavView) {
   activeView.value = view
   activeTaskId.value = null
+  if (view !== 'targets') {
+    activeTargetKey.value = null
+  }
   activeTaskInitialTab.value = 'goals'
+}
+
+function openTargetWorkspace(targetKey: string) {
+  activeTargetKey.value = targetKey
+  activeTaskId.value = null
+  activeView.value = 'targets'
 }
 
 function openTask(taskId: string, initialTab: 'goals' | 'mainagent' | 'broadcast' | 'approvals' = 'goals') {
@@ -382,6 +396,8 @@ onBeforeUnmount(() => {
               activeTaskInitialTab = 'goals'
             }
           "
+          @open-target="openTargetWorkspace"
+          @open-task="(id) => openTask(id, 'goals')"
         />
 
         <TasksView
@@ -397,6 +413,14 @@ onBeforeUnmount(() => {
           v-else-if="activeView === 'approvals'"
           @open-task="(id) => openTask(id, 'approvals')"
           @pending-count-change="(count) => (pendingApprovalsCount = count)"
+        />
+
+        <TargetsView
+          v-else-if="activeView === 'targets'"
+          :initial-target-key="activeTargetKey"
+          @open-task="(id) => openTask(id, 'goals')"
+          @launch-task-from-url="openTaskFromUrl"
+          @clear-initial-target="activeTargetKey = null"
         />
 
         <AssetsView

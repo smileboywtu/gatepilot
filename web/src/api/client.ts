@@ -6,6 +6,7 @@ import type {
   ApprovalRecord,
   AssetGraphResponse,
   BroadcastItem,
+  CentralFinding,
   ChatMessage,
   ConstraintItem,
   ConstraintType,
@@ -40,6 +41,9 @@ import type {
   TaskDetail,
   TaskGoalsResponse,
   TaskGraphResponse,
+  TaskHistoryContextResponse,
+  TargetSummary,
+  TargetWorkspaceResponse,
   TaskQAItem,
   TemplatesResponse,
   ToolSpec,
@@ -878,4 +882,38 @@ export async function updateInterceptConfig(config: InterceptConfig): Promise<In
     method: 'PUT',
     body: JSON.stringify(config),
   })
+}
+
+// Target Workspace & Centralized Findings APIs (Plan B)
+export async function listTargets(): Promise<{ targets: TargetSummary[]; total: number }> {
+  const data = await requestJson<{ targets?: TargetSummary[]; total?: number }>('/api/v1/targets')
+  const targets = data.targets ?? []
+  return { targets, total: data.total ?? targets.length }
+}
+
+export async function getTargetWorkspace(key: string): Promise<TargetWorkspaceResponse> {
+  return requestJson<TargetWorkspaceResponse>(`/api/v1/targets/${encodeURIComponent(key)}`)
+}
+
+export async function listCentralFindings(params?: {
+  target?: string
+  status?: string
+  severity?: string
+  limit?: number
+}): Promise<{ findings: CentralFinding[]; total: number }> {
+  const sp = new URLSearchParams()
+  if (params?.target) sp.set('target', params.target)
+  if (params?.status && params.status !== 'all') sp.set('status', params.status)
+  if (params?.severity && params.severity !== 'all') sp.set('severity', params.severity)
+  if (params?.limit) sp.set('limit', String(params.limit))
+  const qs = sp.toString() ? `?${sp.toString()}` : ''
+  const data = await requestJson<{ findings?: CentralFinding[]; total?: number }>(`/api/v1/findings${qs}`)
+  const findings = data.findings ?? []
+  return { findings, total: data.total ?? findings.length }
+}
+
+export async function getTaskHistoryContext(taskId: string): Promise<TaskHistoryContextResponse> {
+  return requestJson<TaskHistoryContextResponse>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/history-context`,
+  )
 }

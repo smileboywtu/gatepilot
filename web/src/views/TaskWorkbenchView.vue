@@ -11,11 +11,13 @@ import {
   Clock,
   Copy,
   Cpu,
+  Crosshair,
   Download,
   ExternalLink,
   FileText,
   GitBranch,
   Globe,
+  History,
   Info,
   Link2,
   ListTodo,
@@ -60,6 +62,7 @@ import {
   getTaskFindings,
   getTaskGoals,
   getTaskGraph,
+  getTaskHistoryContext,
   listLLMProfiles,
   listTaskApprovals,
   listTaskChat,
@@ -103,6 +106,7 @@ import type {
   TaskGraphResponse,
   TestTemplate,
   TodoItem,
+  TaskHistoryContextResponse,
   TrafficRecord,
 } from '@/api/types'
 
@@ -125,6 +129,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   back: []
+  openTarget: [targetKey: string]
+  openTask: [taskId: string]
 }>()
 
 const activeTab = ref<WorkbenchTab>(props.initialTab || 'goals')
@@ -145,6 +151,8 @@ const assetGraphEdges = ref<AssetEdge[]>([])
 const assetGraphLoading = ref(false)
 const selectedTaskAssetId = ref<string | null>(null)
 const findings = ref<Finding[]>([])
+const taskHistoryContext = ref<TaskHistoryContextResponse | null>(null)
+const historyContextExpanded = ref(false)
 const trafficRecords = ref<TrafficRecord[]>([])
 const trafficTotal = ref(0)
 const trafficFilteredTotal = ref(0)
@@ -1125,7 +1133,7 @@ async function loadAll() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const [detail, graph, findingList, traffic, goalsRes, approvalsRes, chatList, globalAssets, poolRes, usageRes] =
+    const [detail, graph, findingList, traffic, goalsRes, approvalsRes, chatList, globalAssets, poolRes, usageRes, historyCtx] =
       await Promise.all([
         getTask(props.taskId),
         getTaskGraph(props.taskId).catch(() => ({ nodes: [], edges: [], anchors: [] })),
@@ -1143,6 +1151,7 @@ async function loadAll() {
         getAssetGraph().catch(() => ({ nodes: [], edges: [] })),
         listLLMProfiles().catch(() => ({ profiles: [], routing: { default_chain: [], planner_profile_id: '', worker_profile_id: '', retester_profile_id: '' } })),
         getLLMUsage().catch(() => null),
+        getTaskHistoryContext(props.taskId).catch(() => null),
       ])
     if (JSON.stringify(detail.task) !== JSON.stringify(task.value)) {
       task.value = detail.task
@@ -1169,6 +1178,7 @@ async function loadAll() {
     assetGraphEdges.value = globalAssets.edges
     llmProfiles.value = poolRes.profiles || []
     llmUsage.value = usageRes
+    taskHistoryContext.value = historyCtx
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '加载任务详情失败'
   } finally {
@@ -1745,6 +1755,144 @@ onBeforeUnmount(() => {
     >
       {{ feedbackMsg }}
     </div>
+
+    <!-- 继承的同目标历史上下文（主域名聚合资产 / 历史未修复漏洞） -->
+    <Card
+      v-if="taskHistoryContext?.context?.main_domain"
+      :padded="false"
+      class="overflow-hidden border-neutral-300 bg-white"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <History class="h-3.5 w-3.5 text-neutral-700" />
+          <span class="font-semibold text-neutral-950">同目标历史基线</span>
+          <Badge variant="slate" class="font-mono-code text-[11px]">
+            {{ taskHistoryContext.context.main_domain }}
+          </Badge>
+          <Badge variant="amber" class="text-[11px]">历史参考（非本次实测）</Badge>
+          <span class="text-neutral-600">
+            已知资产 <strong class="font-mono-code text-neutral-950">{{ taskHistoryContext.context.known_asset_count }}</strong> 个 ·
+            历史未修复漏洞 <strong class="font-mono-code text-neutral-950">{{ taskHistoryContext.context.open_finding_count + taskHistoryContext.context.regressed_finding_count }}</strong> 条 ·
+            历史任务 <strong class="font-mono-code text-neutral-950">{{ taskHistoryContext.context.historical_task_count }}</strong> 次
+          </span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <Button
+            v-if="taskHistoryContext.context.has_history"
+            variant="outline"
+            size="sm"
+            @click="historyContextExpanded = !historyContextExpanded"
+          >
+            <span>{{ historyContextExpanded ? '收起历史明细' : '查看历史漏洞与资产' }}</span>
+            <ChevronDown
+              class="h-3.5 w-3.5 transition-transform"
+              :class="historyContextExpanded && 'rotate-180'"
+            />
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            @click="emit('openTarget', taskHistoryContext.context.main_domain)"
+          >
+            <Crosshair class="h-3.5 w-3.5" />
+            <span>目标工作区</span>
+          </Button>
+        </div>
+      </div>
+
+      <div
+        v-if="historyContextExpanded && taskHistoryContext.context.has_history"
+        class="space-y-3 border-t border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 text-neutral-600">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-neutral-500">归并主机：</span>
+            <Badge
+              v-for="h in taskHistoryContext.context.hosts"
+              :key="h"
+              variant="slate"
+              class="font-mono-code text-[11px]"
+            >
+              {{ h }}
+            </Badge>
+          </div>
+          <button
+            v-if="taskHistoryContext.context.last_task_id"
+            type="button"
+            class="inline-flex items-center gap-1 font-medium text-neutral-700 hover:text-neutral-950 cursor-pointer"
+            @click="emit('openTask', taskHistoryContext.context.last_task_id)"
+          >
+            <span>上次任务 {{ taskHistoryContext.context.last_task_id }}</span>
+            <ExternalLink class="h-3 w-3" />
+          </button>
+        </div>
+
+        <p v-if="taskHistoryContext.context.last_summary" class="text-neutral-700">
+          <span class="font-medium text-neutral-900">上次结论：</span>{{ taskHistoryContext.context.last_summary }}
+        </p>
+
+        <div class="grid gap-3 lg:grid-cols-2">
+          <!-- 历史未修复漏洞 Top -->
+          <div class="rounded-lg border border-neutral-200 bg-white p-3">
+            <div class="mb-2 flex items-center justify-between">
+              <span class="font-semibold text-neutral-900">历史未修复漏洞（Top {{ taskHistoryContext.context.top_open_findings.length }}）</span>
+              <span class="text-[11px] text-neutral-400">Planner 首轮已注入摘要</span>
+            </div>
+            <div v-if="!taskHistoryContext.context.top_open_findings.length" class="text-neutral-400">
+              暂无历史未修复漏洞
+            </div>
+            <ul v-else class="space-y-1.5">
+              <li
+                v-for="hf in taskHistoryContext.context.top_open_findings.slice(0, 6)"
+                :key="hf.id"
+                class="flex items-start justify-between gap-2 rounded border border-neutral-100 bg-neutral-50/70 px-2.5 py-1.5"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5">
+                    <Badge :variant="(SEVERITY_META[hf.severity] || SEVERITY_META.info).badge" class="text-[10px]">
+                      {{ (SEVERITY_META[hf.severity] || SEVERITY_META.info).label }}
+                    </Badge>
+                    <span class="truncate font-medium text-neutral-900">{{ hf.title }}</span>
+                  </div>
+                  <div class="mt-0.5 truncate font-mono-code text-[11px] text-neutral-500">
+                    {{ hf.entry_point || `${hf.host}${hf.path}` }} · 验证 {{ hf.verify_count }} 次
+                  </div>
+                </div>
+                <button
+                  v-if="hf.last_task_id || hf.source_task_id"
+                  type="button"
+                  class="shrink-0 text-[11px] text-neutral-500 hover:text-neutral-950 cursor-pointer"
+                  @click="emit('openTask', hf.last_task_id || hf.source_task_id)"
+                >
+                  溯源
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <!-- 历史已知资产样本 -->
+          <div class="rounded-lg border border-neutral-200 bg-white p-3">
+            <div class="mb-2 flex items-center justify-between">
+              <span class="font-semibold text-neutral-900">历史已知资产样本</span>
+              <span class="text-[11px] text-neutral-400">本轮将按任务维度重新追踪覆盖</span>
+            </div>
+            <div v-if="!taskHistoryContext.context.sample_assets.length" class="text-neutral-400">
+              暂无历史端点资产
+            </div>
+            <ul v-else class="space-y-1">
+              <li
+                v-for="sa in taskHistoryContext.context.sample_assets.slice(0, 8)"
+                :key="sa.id"
+                class="flex items-center justify-between gap-2 truncate rounded bg-neutral-50/70 px-2 py-1 font-mono-code text-[11px] text-neutral-700"
+              >
+                <span class="truncate">{{ sa.url || sa.name }}</span>
+                <span class="shrink-0 text-neutral-400">{{ sa.domain }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </Card>
 
     <!-- 清晰页签导航 -->
     <div class="overflow-x-auto">

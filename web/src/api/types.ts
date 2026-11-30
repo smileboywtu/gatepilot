@@ -51,6 +51,8 @@ export type InterceptMode = 'off' | 'manual' | 'custody'
 export interface Task {
   id: string
   name: string
+  target_id?: string
+  main_domain?: string
   company?: string
   target_url: string
   primary_objective?: PrimaryObjective
@@ -746,4 +748,134 @@ export interface InterceptConfig {
   custody_timeout_seconds: number
   manual_timeout_seconds: number
   custody_system_prompt: string
+}
+
+// Target Workspace & Centralized Findings (Plan B)
+export interface TargetSummary {
+  id: string
+  main_domain: string
+  company: string
+  hosts: string[]
+  assets_count: number
+  open_findings_count: number
+  fixed_findings_count: number
+  regressed_findings_count: number
+  total_findings_count: number
+  tasks_count: number
+  last_task_id?: string
+  last_score: number
+  last_summary?: string
+  first_seen_at: string
+  last_seen_at: string
+}
+
+export interface FindingEvidenceItem {
+  task_id: string
+  traffic_ids?: string[]
+  summary?: string
+  recorded_at: string
+}
+
+export interface FindingStatusHistoryRecord {
+  id: string
+  finding_id: string
+  task_id?: string
+  from_status?: string
+  to_status: string
+  reason?: string
+  changed_by: string
+  created_at: string
+}
+
+export interface CentralFinding {
+  id: string
+  project_id: string
+  run_id: string
+  target_id: string
+  main_domain: string
+  host: string
+  path: string
+  param_name?: string
+  vuln_type: string
+  fingerprint: string
+  status: 'open' | 'fixed' | 'regressed' | string
+  retest_status: string
+  severity: Severity
+  title: string
+  entry_point: string
+  auth_method: string
+  summary: string
+  remediation: string
+  asset_id?: string
+  source_task_id: string
+  last_task_id: string
+  verify_count: number
+  evidence_ids: string[]
+  evidence?: FindingEvidenceItem[]
+  retest_note?: string
+  first_seen_at: string
+  last_seen_at: string
+  retested_at?: string | null
+  created_at: string
+  status_history?: FindingStatusHistoryRecord[]
+}
+
+export interface TargetTaskBrief {
+  id: string
+  target_url: string
+  host: string
+  status: TaskStatus
+  score: number
+  findings_count: number
+  requests_used: number
+  wrapup_summary?: string
+  created_at: string
+  finished_at?: string | null
+}
+
+export interface TargetWorkspaceResponse {
+  target: TargetSummary
+  assets: AssetNode[]
+  findings: CentralFinding[]
+  tasks: TargetTaskBrief[]
+}
+
+export interface TargetHistoryAssetSample {
+  id: string
+  node_type: string
+  name: string
+  company?: string
+  domain?: string
+  url?: string
+  tested?: boolean
+}
+
+export interface TargetHistoryContext {
+  target_id: string
+  main_domain: string
+  company: string
+  hosts: string[]
+  known_asset_count: number
+  sample_assets: TargetHistoryAssetSample[]
+  open_finding_count: number
+  fixed_finding_count: number
+  regressed_finding_count: number
+  total_finding_count: number
+  top_open_findings: CentralFinding[]
+  historical_task_count: number
+  historical_tasks?: TargetTaskBrief[]
+  last_task_id?: string
+  last_score: number
+  last_tested_at?: string | null
+  last_summary?: string
+  first_seen_at?: string | null
+  last_seen_at?: string | null
+  has_history: boolean
+}
+
+export interface TaskHistoryContextResponse {
+  task_id: string
+  disclaimer: string
+  context: TargetHistoryContext
+  planner_preview?: string
 }
