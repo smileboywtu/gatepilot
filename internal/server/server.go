@@ -172,6 +172,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/graph", s.handleGetTaskGraph)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/findings", s.handleGetTaskFindings)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/report", s.handleGetTaskReport)
+	s.mux.HandleFunc("GET /api/tasks/{id}/report", s.handleGetTaskReport)
 
 	// High-Risk Intercept Approvals (Global Audit Log, Decision & Rule/Custody Config)
 	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListAllApprovals)

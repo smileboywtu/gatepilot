@@ -827,6 +827,26 @@ func (s *Server) handleRetestFinding(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetTaskReport(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "md"
+	}
+
+	switch format {
+	case "md", "markdown", "json":
+		// supported
+	case "html", "pdf":
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error": fmt.Sprintf("报告格式 %s 暂未实现，当前支持 md", format),
+		})
+		return
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": fmt.Sprintf("不支持的报告格式 %q，当前支持 md", format),
+		})
+		return
+	}
+
 	task, err := s.engine.GetTask(taskID)
 	if errors.Is(err, engine.ErrTaskNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
@@ -838,6 +858,8 @@ func (s *Server) handleGetTaskReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	findings, _ := s.engine.GetTaskFindings(taskID)
+	tg, _ := s.engine.GetTaskGraph(taskID)
+
 	inputs := make([]report.FindingInput, 0, len(findings))
 	actions := make([]string, 0)
 	for _, f := range findings {
@@ -867,17 +889,136 @@ func (s *Server) handleGetTaskReport(w http.ResponseWriter, r *http.Request) {
 
 	taskName := s.getTaskName(task.ID, task.TargetURL)
 	execSummary := fmt.Sprintf(
-		"目标 %s（%s）自主探索任务状态为 %s，共消耗 %d 次染色请求，发现 %d 项安全缺陷，当前防御评分 %d/100（%s 级）。",
+		"目标 %s（%s）自主探索任务状态为 %s，共消耗 %d 次染色请求，发现 %d 项安全短板，当前防御评分 %d/100（%s 级）。",
 		taskName, task.TargetURL, task.Status, task.RequestsUsed, len(findings), task.Score, report.ScoreGrade(task.Score),
 	)
 	summary := report.BuildSummary(task.ProjectID, taskName, task.ID, inputs, execSummary, actions)
 	summary.Score = task.Score
 	summary.Grade = report.ScoreGrade(task.Score)
+	summary.PrimaryObjective = task.PrimaryObjective
+	summary.WrapupSummary = task.WrapupSummary
+	summary.TaskMeta = &report.TaskMetadata{
+		TaskID:         task.ID,
+		TaskName:       taskName,
+		TargetURL:      task.TargetURL,
+		Status:         string(task.Status),
+		TerminalReason: task.TerminalReason,
+		CreatedAt:      task.CreatedAt,
+		StartedAt:      task.StartedAt,
+		FinishedAt:     task.FinishedAt,
+		Duration:       formatTaskDuration(task),
+		RequestsUsed:   task.RequestsUsed,
+		MaxRequests:    task.MaxRequests,
+		LLMRequests:    task.LLMRequests,
+		LLMTotalTokens: task.LLMTotalTokens,
+	}
 
-	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	// 从探索图中索引目标节点的进展摘要（如有）
+	goalNodeSummaries := make(map[string]string)
+	for _, n := range tg.Nodes {
+		if !strings.EqualFold(n.NodeType, engine.NodeTypeGoal) {
+			continue
+		}
+		note := strings.TrimSpace(n.Summary)
+		if note == "" {
+			continue
+		}
+		if gid, ok := n.Metadata["goal_id"].(string); ok && strings.TrimSpace(gid) != "" {
+			goalNodeSummaries[strings.TrimSpace(gid)] = note
+		}
+		if strings.TrimSpace(n.ID) != "" {
+			goalNodeSummaries[strings.TrimSpace(n.ID)] = note
+		}
+	}
+
+	// 组装目标与子目标
+	goalItems := make([]report.GoalReportItem, 0, len(task.Goals))
+	for _, g := range task.Goals {
+		desc := strings.TrimSpace(g.Description)
+		title := strings.TrimSpace(g.Title)
+		if desc == "" {
+			desc = title
+		} else if title != "" && title != desc && !strings.HasSuffix(title, "...") && !strings.HasPrefix(desc, title) {
+			desc = title + "：" + desc
+		}
+		progressNote := goalNodeSummaries[g.ID]
+		if progressNote == "" && strings.TrimSpace(g.Category) != "" {
+			progressNote = strings.TrimSpace(g.Category)
+		}
+		goalItems = append(goalItems, report.GoalReportItem{
+			ID:           g.ID,
+			Description:  desc,
+			Priority:     g.Priority,
+			Status:       g.Status,
+			IsPrimary:    g.IsPrimary,
+			ProgressNote: progressNote,
+		})
+	}
+	summary.Goals = goalItems
+
+	// 从探索图组装关键结论与事实（facts）
+	factItems := make([]report.FactReportItem, 0)
+	for _, n := range tg.Nodes {
+		if !strings.EqualFold(n.NodeType, engine.NodeTypeFact) {
+			continue
+		}
+		topic, _ := n.Metadata["topic"].(string)
+		confidence, _ := n.Metadata["confidence"].(string)
+		trafficIDs := extractStringSliceMeta(n.Metadata, "traffic_ids")
+		if len(trafficIDs) == 0 {
+			if tid, ok := n.Metadata["traffic_id"].(string); ok && strings.TrimSpace(tid) != "" {
+				trafficIDs = []string{strings.TrimSpace(tid)}
+			}
+		}
+		factItems = append(factItems, report.FactReportItem{
+			ID:         n.ID,
+			Title:      n.Label,
+			Topic:      topic,
+			Summary:    n.Summary,
+			Confidence: confidence,
+			TrafficIDs: trafficIDs,
+		})
+	}
+	summary.Facts = factItems
+
+	// 从任务关联资产图组装资产表格
+	assetItems := make([]report.AssetReportItem, 0, len(tg.Assets.Nodes))
+	for _, an := range tg.Assets.Nodes {
+		urlVal, _ := an.Metadata["url"].(string)
+		domainVal, _ := an.Metadata["domain"].(string)
+		if domainVal == "" && strings.EqualFold(an.NodeType, "domain") {
+			domainVal = an.Name
+		}
+		if domainVal == "" && urlVal != "" {
+			if parsed, pErr := url.Parse(urlVal); pErr == nil && parsed.Host != "" {
+				domainVal = parsed.Host
+			}
+		}
+		methodVal, _ := an.Metadata["method"].(string)
+		tested, _ := an.Metadata["tested"].(bool)
+		defenses := extractStringSliceMeta(an.Metadata, "defenses")
+		assetItems = append(assetItems, report.AssetReportItem{
+			ID:       an.ID,
+			Kind:     an.NodeType,
+			Name:     an.Name,
+			Domain:   domainVal,
+			URL:      urlVal,
+			Method:   methodVal,
+			Tested:   tested,
+			Defenses: defenses,
+		})
+	}
+	summary.Assets = assetItems
+
+	dateTag := summary.GeneratedAt.UTC().Format("20060102")
+	safeTaskID := sanitizeReportFilenamePart(task.ID)
+
 	if format == "markdown" || format == "md" {
 		md := report.RenderMarkdown(summary)
+		filename := fmt.Sprintf("gatepilot-report-%s-%s.md", safeTaskID, dateTag)
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(md))
 		return
@@ -888,9 +1029,87 @@ func (s *Server) handleGetTaskReport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
+	filename := fmt.Sprintf("gatepilot-report-%s-%s.json", safeTaskID, dateTag)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+func formatTaskDuration(t engine.Task) string {
+	var start time.Time
+	if t.StartedAt != nil && !t.StartedAt.IsZero() {
+		start = *t.StartedAt
+	} else if t.Status != engine.TaskStatusPending && !t.CreatedAt.IsZero() {
+		start = t.CreatedAt
+	} else {
+		return "—"
+	}
+	end := time.Now().UTC()
+	if t.FinishedAt != nil && !t.FinishedAt.IsZero() {
+		end = *t.FinishedAt
+	}
+	d := end.Sub(start)
+	if d < 0 {
+		d = 0
+	}
+	sec := int(d.Seconds())
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	mins := sec / 60
+	remSec := sec % 60
+	if mins < 60 {
+		return fmt.Sprintf("%dm %02ds", mins, remSec)
+	}
+	hrs := mins / 60
+	remMin := mins % 60
+	return fmt.Sprintf("%dh %02dm %02ds", hrs, remMin, remSec)
+}
+
+func sanitizeReportFilenamePart(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "task"
+	}
+	return b.String()
+}
+
+func extractStringSliceMeta(meta map[string]any, key string) []string {
+	if len(meta) == 0 {
+		return nil
+	}
+	val, ok := meta[key]
+	if !ok || val == nil {
+		return nil
+	}
+	switch typed := val.(type) {
+	case []string:
+		out := make([]string, 0, len(typed))
+		for _, s := range typed {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if s, ok := item.(string); ok {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 // --- Mapping Helpers ---

@@ -13,7 +13,6 @@ import {
   Cpu,
   Download,
   ExternalLink,
-  FileJson,
   FileText,
   GitBranch,
   Globe,
@@ -54,13 +53,13 @@ import TaskApprovalsPanel from '@/components/TaskApprovalsPanel.vue'
 import TaskAgentsConsole from '@/components/TaskAgentsConsole.vue'
 import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import {
+  downloadTaskReport,
   getAssetGraph,
   getLLMUsage,
   getTask,
   getTaskFindings,
   getTaskGoals,
   getTaskGraph,
-  getTaskReport,
   listLLMProfiles,
   listTaskApprovals,
   listTaskChat,
@@ -72,6 +71,7 @@ import {
   stopTask,
   subscribeTaskEvents,
   updateTaskInterceptMode,
+  type ReportFormat,
 } from '@/api/client'
 import {
   BROADCAST_CATEGORY_META,
@@ -82,7 +82,7 @@ import {
   TASK_STATUS_META,
   TERMINAL_REASON_META,
 } from '@/api/fallbackData'
-import { downloadTextFile, formatTime } from '@/lib/utils'
+import { formatTime } from '@/lib/utils'
 import { broadcastCategoryToSemanticKind } from '@/lib/themes'
 import type {
   ActivityEvent,
@@ -226,6 +226,11 @@ watch(trafficSearch, () => {
 watch(trafficPage, () => {
   loadTaskTrafficPage()
 })
+const REPORT_FORMAT_OPTIONS: Array<{ id: ReportFormat; label: string; ext: string }> = [
+  { id: 'md', label: 'Markdown 报告', ext: '.md' },
+]
+const selectedReportFormat = ref<ReportFormat>('md')
+const downloadingReport = ref(false)
 const exportMenuOpen = ref(false)
 const exportMenuRef = ref<HTMLElement | null>(null)
 
@@ -1411,17 +1416,19 @@ async function handleControl(action: 'start' | 'pause' | 'resume' | 'stop') {
   }
 }
 
-async function handleExport(format: 'markdown' | 'json') {
+async function handleDownloadReport(format: ReportFormat = selectedReportFormat.value) {
   exportMenuOpen.value = false
+  if (downloadingReport.value) return
+  downloadingReport.value = true
   errorMsg.value = ''
+  feedbackMsg.value = ''
   try {
-    const content = await getTaskReport(props.taskId, format)
-    const ext = format === 'markdown' ? 'md' : 'json'
-    const mime = format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8'
-    downloadTextFile(`gatepilot-report-${props.taskId}.${ext}`, content, mime)
-    feedbackMsg.value = `已导出 ${format === 'markdown' ? 'Markdown' : 'JSON'} 评估报告`
+    const { filename } = await downloadTaskReport(props.taskId, format)
+    feedbackMsg.value = `已开始下载报告：${filename}`
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '导出报告失败'
+    errorMsg.value = err instanceof Error ? err.message : '下载报告失败，请稍后重试'
+  } finally {
+    downloadingReport.value = false
   }
 }
 
@@ -1673,37 +1680,52 @@ onBeforeUnmount(() => {
           <span class="hidden sm:inline">旁路提问</span>
         </Button>
 
-        <!-- 合并导出下拉菜单 -->
-        <div ref="exportMenuRef" class="relative">
+        <!-- 下载报告（直接下载 + 预留格式扩展下拉） -->
+        <div ref="exportMenuRef" class="relative inline-flex items-center">
           <Button
             variant="outline"
             size="sm"
-            title="导出评估报告或结构化数据"
+            class="rounded-r-none border-r-0"
+            :disabled="downloadingReport"
+            title="下载当前任务 Markdown 评估报告"
+            @click="handleDownloadReport(selectedReportFormat)"
+          >
+            <Download class="h-3.5 w-3.5" :class="downloadingReport && 'animate-bounce'" />
+            <span>{{ downloadingReport ? '生成中...' : '下载报告' }}</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            class="rounded-l-none px-1.5"
+            :disabled="downloadingReport"
+            title="选择报告导出格式"
+            aria-label="选择报告导出格式"
             @click.stop="exportMenuOpen = !exportMenuOpen"
           >
-            <Download class="h-3.5 w-3.5" />
-            <span>导出</span>
-            <ChevronDown class="h-3 w-3 text-neutral-500 transition-transform" :class="exportMenuOpen && 'rotate-180'" />
+            <ChevronDown class="h-3.5 w-3.5 text-neutral-500 transition-transform" :class="exportMenuOpen && 'rotate-180'" />
           </Button>
           <div
             v-if="exportMenuOpen"
-            class="absolute right-0 z-30 mt-1.5 w-44 overflow-hidden rounded-xl border border-neutral-200 bg-white py-1 shadow-[0_12px_32px_rgba(9,9,11,0.12)]"
+            class="absolute top-full right-0 z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-neutral-200 bg-white py-1 shadow-[0_12px_32px_rgba(9,9,11,0.12)]"
           >
+            <div class="px-3 py-1 text-[11px] font-medium text-neutral-400">选择报告格式</div>
             <button
+              v-for="opt in REPORT_FORMAT_OPTIONS"
+              :key="opt.id"
               type="button"
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-800 transition-colors hover:bg-neutral-100 hover:text-neutral-950 cursor-pointer"
-              @click="handleExport('markdown')"
+              class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-neutral-800 transition-colors hover:bg-neutral-100 hover:text-neutral-950 cursor-pointer"
+              @click="
+                () => {
+                  selectedReportFormat = opt.id
+                  handleDownloadReport(opt.id)
+                }
+              "
             >
-              <FileText class="h-3.5 w-3.5 text-neutral-600" />
-              <span>导出 Markdown 报告</span>
-            </button>
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-800 transition-colors hover:bg-neutral-100 hover:text-neutral-950 cursor-pointer"
-              @click="handleExport('json')"
-            >
-              <FileJson class="h-3.5 w-3.5 text-neutral-600" />
-              <span>导出 JSON 数据</span>
+              <span class="flex items-center gap-2">
+                <FileText class="h-3.5 w-3.5 text-neutral-600" />
+                <span>{{ opt.label }}</span>
+              </span>
+              <span class="font-mono-code text-[11px] text-neutral-400">{{ opt.ext }}</span>
             </button>
           </div>
         </div>
@@ -2424,14 +2446,26 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <div class="relative w-full sm:w-64">
-            <Search class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
-            <input
-              v-model="findingSearch"
-              type="text"
-              placeholder="搜索漏洞标题、业务风险或入口..."
-              class="h-8 w-full rounded-lg border border-neutral-300 bg-white pr-3 pl-8 text-xs text-neutral-950 placeholder:text-neutral-400 outline-none focus:border-neutral-900"
-            />
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="relative w-full sm:w-64">
+              <Search class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
+              <input
+                v-model="findingSearch"
+                type="text"
+                placeholder="搜索漏洞标题、业务风险或入口..."
+                class="h-8 w-full rounded-lg border border-neutral-300 bg-white pr-3 pl-8 text-xs text-neutral-950 placeholder:text-neutral-400 outline-none focus:border-neutral-900"
+              />
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              :disabled="downloadingReport"
+              title="下载当前任务 Markdown 评估报告"
+              @click="handleDownloadReport(selectedReportFormat)"
+            >
+              <Download class="h-3.5 w-3.5" />
+              <span>{{ downloadingReport ? '生成中...' : '下载报告' }}</span>
+            </Button>
           </div>
         </div>
 

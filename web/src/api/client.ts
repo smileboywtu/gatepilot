@@ -258,12 +258,98 @@ export async function retestFinding(
   )
 }
 
-export async function getTaskReport(id: string, format: 'markdown' | 'json'): Promise<string> {
-  const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}/report?format=${format}`)
+export type ReportFormat = 'md' | 'html' | 'pdf'
+
+export interface DownloadedReport {
+  filename: string
+  format: ReportFormat
+}
+
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null
+  // 优先解析 RFC 5987: filename*=UTF-8''...
+  const starMatch = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;]+)/i)
+  if (starMatch?.[1]) {
+    try {
+      return decodeURIComponent(starMatch[1].trim().replace(/^"|"$/g, ''))
+    } catch {
+      return starMatch[1].trim().replace(/^"|"$/g, '')
+    }
+  }
+  const plainMatch = header.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;]+)/i)
+  const raw = (plainMatch?.[1] || plainMatch?.[2] || '').trim()
+  return raw || null
+}
+
+function buildFallbackReportFilename(taskId: string, format: ReportFormat): string {
+  const now = new Date()
+  const yyyy = now.getUTCFullYear()
+  const mm = String(now.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(now.getUTCDate()).padStart(2, '0')
+  const safeId = taskId.replace(/[^a-zA-Z0-9_-]/g, '') || 'task'
+  return `gatepilot-report-${safeId}-${yyyy}${mm}${dd}.${format}`
+}
+
+export async function getTaskReport(id: string, format: 'markdown' | 'md' | 'json' = 'md'): Promise<string> {
+  const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}/report?format=${encodeURIComponent(format)}`)
   if (!res.ok) {
-    throw new Error(`导出报告失败（HTTP ${res.status}）`)
+    let message = `导出报告失败（HTTP ${res.status}）`
+    try {
+      const payload = (await res.json()) as { error?: string; message?: string }
+      if (payload.error || payload.message) {
+        message = payload.error || payload.message || message
+      }
+    } catch {
+      // ignore parse failure
+    }
+    throw new Error(message)
   }
   return await res.text()
+}
+
+export async function downloadTaskReport(
+  id: string,
+  format: ReportFormat = 'md',
+): Promise<DownloadedReport> {
+  const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}/report?format=${encodeURIComponent(format)}`, {
+    method: 'GET',
+    headers: {
+      Accept: format === 'md' ? 'text/markdown, text/plain;q=0.9, */*;q=0.8' : '*/*',
+    },
+  })
+
+  if (!res.ok) {
+    let message = `下载报告失败（HTTP ${res.status}）`
+    try {
+      const payload = (await res.json()) as { error?: string; message?: string }
+      if (payload.error || payload.message) {
+        message = payload.error || payload.message || message
+      }
+    } catch {
+      const text = await res.text().catch(() => '')
+      if (text) message = text
+    }
+    throw new Error(message)
+  }
+
+  const blob = await res.blob()
+  const filename =
+    parseContentDispositionFilename(res.headers.get('Content-Disposition')) ||
+    buildFallbackReportFilename(id, format)
+
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const anchor = document.createElement('a')
+    anchor.href = objectUrl
+    anchor.download = filename
+    document.body.appendChild(anchor)
+    anchor.click()
+    document.body.removeChild(anchor)
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+
+  return { filename, format }
 }
 
 export async function listBroadcasts(limit = 30): Promise<BroadcastItem[]> {
