@@ -71,15 +71,23 @@ func TestTaskReportMarkdownDownloadAndFormatExt(t *testing.T) {
 			"## 一、任务基本信息",
 			task.ID,
 			"https://auth.example.test/register",
+			"## 二、执行摘要与关键结论",
 			"## 三、目标与子目标",
 			"验证注册入口验证码与频控防线是否存在短板",
-			"## 四、关键结论与探索事实（Facts）",
-			"## 五、发现的安全短板（Findings）",
-			"## 六、发现资产列表（Assets）",
+			"发现共 **0** 条，其中危急 0 / 高危 0 / 中危 0 / 低危 0",
+			"## 四、发现资产列表（Assets）",
 			"报告生成时间",
 		} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("GET %s markdown missing %q:\n%s", path, want, body)
+			}
+		}
+		for _, forbidden := range []string{
+			"关键结论与探索事实（Facts）",
+			"发现的安全短板（Findings）",
+		} {
+			if strings.Contains(body, forbidden) {
+				t.Fatalf("GET %s markdown should not contain removed section %q:\n%s", path, forbidden, body)
 			}
 		}
 	}

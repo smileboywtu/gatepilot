@@ -557,90 +557,34 @@ func RenderTaskMarkdown(s Summary) string {
 		b.WriteString("\n")
 	}
 
-	// 4. 关键探索事实与发现（Facts）
-	b.WriteString("## 四、关键结论与探索事实（Facts）\n\n")
-	if len(s.Facts) == 0 {
-		b.WriteString("暂无已沉淀的关键探索事实。\n\n")
-	} else {
-		for i, fact := range s.Facts {
-			heading := nonEmpty(fact.Title, fact.ID)
-			if fact.Topic != "" && !strings.Contains(heading, fact.Topic) {
-				heading = fmt.Sprintf("[%s] %s", fact.Topic, heading)
-			}
-			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, heading)
-			metaParts := make([]string, 0, 3)
-			if fact.ID != "" {
-				metaParts = append(metaParts, fmt.Sprintf("**事实 ID**：`%s`", fact.ID))
-			}
-			if fact.Confidence != "" {
-				metaParts = append(metaParts, fmt.Sprintf("**置信度**：`%s`", fact.Confidence))
-			}
-			if len(fact.TrafficIDs) > 0 {
-				metaParts = append(metaParts, fmt.Sprintf("**关联流量**：`%s`", strings.Join(fact.TrafficIDs, "`, `")))
-			}
-			if len(metaParts) > 0 {
-				b.WriteString("- " + strings.Join(metaParts, " | ") + "\n")
-			}
-			if strings.TrimSpace(fact.Summary) != "" {
-				b.WriteString("\n" + strings.TrimSpace(fact.Summary) + "\n")
-			}
-			b.WriteString("\n")
+	// 在目标章节末尾保留一句发现汇总统计（不再单列 Facts / Findings 详细章节）
+	var critCnt, highCnt, medCnt, lowCnt, infoCnt int
+	for _, f := range s.Findings {
+		switch normalizeSeverity(f.Severity) {
+		case "critical":
+			critCnt++
+		case "high":
+			highCnt++
+		case "medium":
+			medCnt++
+		case "low":
+			lowCnt++
+		default:
+			infoCnt++
 		}
 	}
-
-	// 5. 安全短板明细（Findings）
-	b.WriteString("## 五、发现的安全短板（Findings）\n\n")
-	if len(s.Findings) == 0 {
-		b.WriteString("本次评估未发现确认的安全短板。\n\n")
-	} else {
-		fmt.Fprintf(&b, "共发现 **%d** 项安全短板（危急 %d / 高危 %d / 中危 %d / 低危 %d / 提示 %d）。\n\n",
-			len(s.Findings),
-			s.SeverityCounts["critical"],
-			s.SeverityCounts["high"],
-			s.SeverityCounts["medium"],
-			s.SeverityCounts["low"],
-			s.SeverityCounts["info"],
+	if infoCnt > 0 {
+		fmt.Fprintf(&b, "发现汇总：发现共 **%d** 条，其中危急 %d / 高危 %d / 中危 %d / 低危 %d / 提示 %d。\n\n",
+			len(s.Findings), critCnt, highCnt, medCnt, lowCnt, infoCnt,
 		)
-		b.WriteString("| 严重度 | 标题 | 入口 / 认证方式 | 复测状态 | 证据流量 |\n")
-		b.WriteString("| --- | --- | --- | --- | --- |\n")
-		for _, f := range s.Findings {
-			evText := "—"
-			if len(f.EvidenceIDs) > 0 {
-				evText = "`" + strings.Join(f.EvidenceIDs, "`, `") + "`"
-			}
-			fmt.Fprintf(&b, "| %s | %s | %s / %s | %s | %s |\n",
-				formatSeverityCN(f.Severity),
-				escapeMDCell(f.Title),
-				escapeMDCell(f.EntryPoint),
-				escapeMDCell(f.AuthMethod),
-				escapeMDCell(formatRetestStatusCN(f.RetestStatus)),
-				evText,
-			)
-		}
-		b.WriteString("\n")
-
-		for i, f := range s.Findings {
-			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, formatSeverityCN(f.Severity), f.Title)
-			fmt.Fprintf(&b, "- **入口点**：`%s` | **认证方式**：`%s` | **复测状态**：%s\n",
-				nonEmpty(f.EntryPoint, "—"),
-				nonEmpty(f.AuthMethod, "unknown"),
-				formatRetestStatusCN(f.RetestStatus),
-			)
-			if len(f.EvidenceIDs) > 0 {
-				fmt.Fprintf(&b, "- **染色流量证据**：`%s`\n", strings.Join(f.EvidenceIDs, "`, `"))
-			}
-			if strings.TrimSpace(f.Summary) != "" {
-				b.WriteString("\n**详细分析与复现说明**：\n\n" + strings.TrimSpace(f.Summary) + "\n")
-			}
-			if strings.TrimSpace(f.Remediation) != "" {
-				b.WriteString("\n**修复建议**：" + strings.TrimSpace(f.Remediation) + "\n")
-			}
-			b.WriteString("\n")
-		}
+	} else {
+		fmt.Fprintf(&b, "发现汇总：发现共 **%d** 条，其中危急 %d / 高危 %d / 中危 %d / 低危 %d。\n\n",
+			len(s.Findings), critCnt, highCnt, medCnt, lowCnt,
+		)
 	}
 
-	// 6. 资产列表（表格）
-	b.WriteString("## 六、发现资产列表（Assets）\n\n")
+	// 4. 资产列表（表格）
+	b.WriteString("## 四、发现资产列表（Assets）\n\n")
 	if len(s.Assets) == 0 {
 		b.WriteString("暂无本任务关联的资产节点记录。\n\n")
 	} else {
@@ -738,38 +682,6 @@ func formatGoalStatusCN(status string) string {
 		return "受阻"
 	default:
 		return "待验证"
-	}
-}
-
-func formatSeverityCN(sev string) string {
-	switch normalizeSeverity(sev) {
-	case "critical":
-		return "危急"
-	case "high":
-		return "高危"
-	case "medium":
-		return "中危"
-	case "low":
-		return "低危"
-	default:
-		return "提示"
-	}
-}
-
-func formatRetestStatusCN(status string) string {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "fixed":
-		return "已修复"
-	case "regressed":
-		return "已回归"
-	case "running":
-		return "复测中"
-	case "pending":
-		return "排队复测"
-	case "open":
-		return "仍存在"
-	default:
-		return "未复测"
 	}
 }
 
