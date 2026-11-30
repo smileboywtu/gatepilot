@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -408,6 +409,154 @@ func TestDomainToolsWorkerTraces(t *testing.T) {
 	_ = json.Unmarshal([]byte(traceRaw), &traceResp)
 	if !traceResp.OK || traceResp.TotalSteps != 2 || len(traceResp.Steps) != 1 || traceResp.Steps[0].ToolName != "http_probe" || traceResp.Steps[0].StepID != "step_2" {
 		t.Fatalf("unexpected filtered get_worker_trace response: %+v", traceResp)
+	}
+}
+
+func TestWorkerTraceProgressiveDisclosureAndSelfExclusion(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(ManagerConfig{})
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		TargetURL:  "https://trace-v2.acme.test/register",
+		Authorized: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	runner, _ := mgr.getRunner(task.ID)
+
+	_ = runner.frontier.EnqueueIntent(ctx, Intent{
+		ID: "int_a", TaskID: task.ID, Title: "探测注册接口", Status: "queued", Priority: "high",
+	})
+	_, _ = runner.frontier.ClaimNextIntent(ctx, task.ID, "worker-1")
+
+	_ = runner.frontier.EnqueueIntent(ctx, Intent{
+		ID: "int_b", TaskID: task.ID, Title: "探测短信接口", Status: "queued", Priority: "high",
+	})
+	_, _ = runner.frontier.ClaimNextIntent(ctx, task.ID, "worker-2")
+
+	// Append 7 tool steps + 1 thinking noise step + 1 final result step on int_a.
+	runner.appendTrace(agent.TraceEntry{
+		WorkerID: "worker-1", IntentID: "int_a", Kind: "thinking",
+		Summary: "内部思考不该出现", Detail: "internal thinking noise", Timestamp: time.Now().UTC(),
+	})
+	longChinese := strings.Repeat("中文摘要超长内容测试", 20) + "\n第二行不应出现在单行摘要里"
+	deepDetail := strings.Repeat("A", 400) + " SECRET_TOKEN_XYZ_999 " + strings.Repeat("B", 400)
+	for i := 1; i <= 7; i++ {
+		det := fmt.Sprintf("step %d full output body", i)
+		if i == 3 {
+			det = deepDetail
+		}
+		runner.appendTrace(agent.TraceEntry{
+			StepID:    fmt.Sprintf("step_%d", i),
+			WorkerID:  "worker-1",
+			IntentID:  "int_a",
+			Kind:      "tool_result",
+			ToolName:  "http_probe",
+			IsError:   i == 5,
+			Arguments: fmt.Sprintf(`{"url":"https://trace-v2.acme.test/ep%d"}`, i),
+			Summary:   longChinese,
+			Detail:    det,
+			Timestamp: time.Now().UTC(),
+		})
+	}
+	runner.appendTrace(agent.TraceEntry{
+		StepID:    "step_result",
+		WorkerID:  "worker-1",
+		IntentID:  "int_a",
+		Kind:      "result",
+		Summary:   "确认存在验证码绕过",
+		Detail:    "完整最终结论：/api/register 接受空 captcha 参数并直接返回 200 OK。",
+		Timestamp: time.Now().UTC(),
+	})
+	// Own step on int_b with same keyword to test self-exclusion in SearchTraces.
+	runner.appendTrace(agent.TraceEntry{
+		StepID: "step_b1", WorkerID: "worker-2", IntentID: "int_b", Kind: "tool_result",
+		ToolName: "http_probe", Summary: "own step", Detail: "SECRET_TOKEN_XYZ_999 on self",
+		Timestamp: time.Now().UTC(),
+	})
+
+	// 1) Mode ①: summary-only stream (excludes thinking, strips detail/arguments, compresses summary <= 101 runes single-line)
+	sumRaw, err := runner.ExecuteDomainTool(ctx, "get_worker_trace", `{"intent_id":"int_a"}`)
+	if err != nil {
+		t.Fatalf("get_worker_trace summary mode: %v", err)
+	}
+	var sumResp struct {
+		OK         bool               `json:"ok"`
+		Mode       string             `json:"mode"`
+		TotalSteps int                `json:"total_steps"`
+		Steps      []agent.TraceEntry `json:"steps"`
+	}
+	_ = json.Unmarshal([]byte(sumRaw), &sumResp)
+	if !sumResp.OK || sumResp.Mode != "summary" || sumResp.TotalSteps != 8 || len(sumResp.Steps) != 8 {
+		t.Fatalf("unexpected summary mode response: %+v", sumResp)
+	}
+	for _, st := range sumResp.Steps {
+		if st.Kind == "thinking" {
+			t.Fatalf("thinking step leaked into get_worker_trace: %+v", st)
+		}
+		if st.Detail != "" || st.Arguments != "" {
+			t.Fatalf("summary mode must omit detail & arguments, got: %+v", st)
+		}
+		if strings.Contains(st.Summary, "\n") || len([]rune(st.Summary)) > 101 {
+			t.Fatalf("summary must be single-line <=100 runes (+ellipsis), got len=%d %q", len([]rune(st.Summary)), st.Summary)
+		}
+	}
+
+	// 2) Mode ②: keyword search hits deep inside detail (>400B) while returning summary-only
+	qRaw, err := runner.ExecuteDomainTool(ctx, "get_worker_trace", `{"intent_id":"int_a","q":"SECRET_TOKEN_XYZ_999"}`)
+	if err != nil {
+		t.Fatalf("get_worker_trace search mode: %v", err)
+	}
+	var qResp struct {
+		OK           bool               `json:"ok"`
+		Mode         string             `json:"mode"`
+		MatchedSteps int                `json:"matched_steps"`
+		Steps        []agent.TraceEntry `json:"steps"`
+	}
+	_ = json.Unmarshal([]byte(qRaw), &qResp)
+	if !qResp.OK || qResp.Mode != "search" || qResp.MatchedSteps != 1 || len(qResp.Steps) != 1 || qResp.Steps[0].StepID != "step_3" || qResp.Steps[0].Detail != "" {
+		t.Fatalf("unexpected search mode response: %+v", qResp)
+	}
+
+	// 3) Mode ③: drill-down with 7 step_ids (incl. numeric & duplicate) -> capped at 5 + omitted_step_ids + full detail
+	detRaw, err := runner.ExecuteDomainTool(ctx, "get_worker_trace", `{"intent_id":"int_a","step_ids":["1","step_2","step_2","step_3","step_4","step_5","step_6","step_7"]}`)
+	if err != nil {
+		t.Fatalf("get_worker_trace detail mode: %v", err)
+	}
+	var detResp struct {
+		OK              bool               `json:"ok"`
+		Mode            string             `json:"mode"`
+		ReturnedStepIDs []string           `json:"returned_step_ids"`
+		OmittedStepIDs  []string           `json:"omitted_step_ids"`
+		Notice          string             `json:"notice"`
+		Steps           []agent.TraceEntry `json:"steps"`
+	}
+	_ = json.Unmarshal([]byte(detRaw), &detResp)
+	if !detResp.OK || detResp.Mode != "detail" || len(detResp.Steps) != 5 || len(detResp.OmittedStepIDs) != 2 || detResp.Notice == "" {
+		t.Fatalf("unexpected detail cap response: %+v", detResp)
+	}
+	if !strings.Contains(detResp.Steps[2].Detail, "SECRET_TOKEN_XYZ_999") {
+		t.Fatalf("expected full detail on step_3, got: %+v", detResp.Steps[2])
+	}
+
+	// 4) Cross-worker SearchTraces excludes caller's own intent (int_b) and returns summary-only from int_a
+	hits := runner.SearchTraces("int_b", "SECRET_TOKEN_XYZ_999", 10)
+	if len(hits) != 1 || hits[0].IntentID != "int_a" || hits[0].StepID != "step_3" || hits[0].Detail != "" {
+		t.Fatalf("expected SearchTraces to exclude self (int_b) and hit int_a summary-only, got: %+v", hits)
+	}
+
+	// 5) get_worker_output returns final result full text directly
+	outRaw, err := runner.ExecuteDomainTool(ctx, "get_worker_output", `{"intent_id":"int_a"}`)
+	if err != nil {
+		t.Fatalf("get_worker_output failed: %v", err)
+	}
+	var outResp struct {
+		OK        bool   `json:"ok"`
+		FinalText string `json:"final_text"`
+	}
+	_ = json.Unmarshal([]byte(outRaw), &outResp)
+	if !outResp.OK || !strings.Contains(outResp.FinalText, "接受空 captcha 参数") {
+		t.Fatalf("unexpected get_worker_output response: %+v", outResp)
 	}
 }
 

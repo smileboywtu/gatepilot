@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/smileboywtu/gatepilot/internal/agent"
 	"github.com/smileboywtu/gatepilot/internal/db"
@@ -3147,10 +3148,30 @@ func (r *TaskRunner) RecordFinding(ctx context.Context, input agent.FindingInput
 	return findingID, nil
 }
 
-func (r *TaskRunner) SearchTraces(keyword string, limit int) []agent.TraceEntry {
+const (
+	maxTraceEntriesInMemory = 2000
+	maxTraceDetailBytes     = 16 * 1024
+	traceStoredSummaryRunes = 200
+	traceViewSummaryRunes   = 100
+)
+
+func isIgnoredTraceKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "thinking", "usage":
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *TaskRunner) SearchTraces(excludeIntentID, keyword string, limit int) []agent.TraceEntry {
 	kw := strings.ToLower(strings.TrimSpace(keyword))
+	excl := strings.TrimSpace(excludeIntentID)
 	if limit <= 0 {
 		limit = 10
+	}
+	if limit > 50 {
+		limit = 50
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -3158,14 +3179,43 @@ func (r *TaskRunner) SearchTraces(keyword string, limit int) []agent.TraceEntry 
 	out := make([]agent.TraceEntry, 0, min(limit, len(r.traces)))
 	for i := len(r.traces) - 1; i >= 0 && len(out) < limit; i-- {
 		tr := r.traces[i]
+		if excl != "" && tr.IntentID == excl {
+			continue
+		}
+		if isIgnoredTraceKind(tr.Kind) {
+			continue
+		}
 		if kw == "" ||
 			strings.Contains(strings.ToLower(tr.Summary), kw) ||
+			strings.Contains(strings.ToLower(tr.Detail), kw) ||
 			strings.Contains(strings.ToLower(tr.ToolName), kw) ||
+			strings.Contains(strings.ToLower(tr.Arguments), kw) ||
 			strings.Contains(strings.ToLower(tr.WorkerID), kw) {
-			out = append(out, tr)
+			out = append(out, projectTraceSummary(tr))
 		}
 	}
 	return out
+}
+
+func projectTraceSummary(tr agent.TraceEntry) agent.TraceEntry {
+	kind := strings.TrimSpace(tr.Kind)
+	if kind == "" {
+		kind = "tool_result"
+	}
+	sum := tr.Summary
+	if strings.TrimSpace(sum) == "" {
+		sum = tr.Detail
+	}
+	return agent.TraceEntry{
+		StepID:    tr.StepID,
+		WorkerID:  tr.WorkerID,
+		IntentID:  tr.IntentID,
+		Kind:      kind,
+		ToolName:  tr.ToolName,
+		IsError:   tr.IsError,
+		Summary:   firstLineRunes(sum, traceViewSummaryRunes),
+		Timestamp: tr.Timestamp,
+	}
 }
 
 func (r *TaskRunner) appendTrace(entry agent.TraceEntry) {
@@ -3177,9 +3227,15 @@ func (r *TaskRunner) appendTrace(entry agent.TraceEntry) {
 		r.intentStepSeq[entry.IntentID]++
 		entry.StepID = fmt.Sprintf("step_%d", r.intentStepSeq[entry.IntentID])
 	}
+	if strings.TrimSpace(entry.Kind) == "" {
+		entry.Kind = "tool_result"
+	}
+	if entry.Detail != "" {
+		entry.Detail = boundUTF8Bytes(entry.Detail, maxTraceDetailBytes)
+	}
 	r.traces = append(r.traces, entry)
-	if len(r.traces) > 500 {
-		r.traces = r.traces[len(r.traces)-500:]
+	if len(r.traces) > maxTraceEntriesInMemory {
+		r.traces = r.traces[len(r.traces)-maxTraceEntriesInMemory:]
 	}
 	r.mu.Unlock()
 }
@@ -3371,6 +3427,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 					"node_detail",
 					"list_worker_traces",
 					"get_worker_trace",
+					"get_worker_output",
 					"query_traffic",
 					"get_traffic_detail",
 					"bind_finding_traffic",
@@ -4265,9 +4322,12 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 			r.appendTrace(agent.TraceEntry{
 				WorkerID:  workerID,
 				IntentID:  intent.ID,
+				Kind:      "tool_result",
 				ToolName:  tc.Name,
-				Arguments: truncateSnippet(tc.Arguments, 240),
-				Summary:   truncateSnippet(toolResult, 300),
+				IsError:   !okFlag,
+				Arguments: truncateSnippet(tc.Arguments, 1200),
+				Summary:   firstLineRunes(toolResult, traceStoredSummaryRunes),
+				Detail:    boundUTF8Bytes(toolResult, maxTraceDetailBytes),
 				Timestamp: time.Now().UTC(),
 			})
 
@@ -4378,9 +4438,12 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 						r.appendTrace(agent.TraceEntry{
 							WorkerID:  workerID,
 							IntentID:  intent.ID,
+							Kind:      "tool_result",
 							ToolName:  tc.Name,
-							Arguments: truncateSnippet(tc.Arguments, 240),
-							Summary:   truncateSnippet(toolResult, 300),
+							IsError:   toolErr != nil,
+							Arguments: truncateSnippet(tc.Arguments, 1200),
+							Summary:   firstLineRunes(toolResult, traceStoredSummaryRunes),
+							Detail:    boundUTF8Bytes(toolResult, maxTraceDetailBytes),
 							Timestamp: time.Now().UTC(),
 						})
 
@@ -4447,6 +4510,21 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 		r.mu.Unlock()
 
 		r.emitBroadcast("warn", "lifecycle", "Worker 意图达到时间预算", fmt.Sprintf("[%s / %s] 达到单意图时间预算（%s），已完成结算收尾并释放槽位", workerID, intent.Title, budgetStr), workerID)
+	}
+	resultText := strings.TrimSpace(finalSummary)
+	if resultText == "" && errMsg != "" {
+		resultText = "执行出错: " + errMsg
+	}
+	if resultText != "" {
+		r.appendTrace(agent.TraceEntry{
+			WorkerID:  workerID,
+			IntentID:  intent.ID,
+			Kind:      "result",
+			IsError:   execErr != nil,
+			Summary:   firstLineRunes(resultText, 400),
+			Detail:    boundUTF8Bytes(resultText, maxTraceDetailBytes),
+			Timestamp: time.Now().UTC(),
+		})
 	}
 	_ = r.frontier.CompleteIntent(context.Background(), intent.ID, status, finalSummary, errMsg)
 
@@ -5296,10 +5374,43 @@ func resolveRetestURL(targetURL, entryPoint string) string {
 }
 
 func truncateSnippet(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	if maxLen <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return string(runes[:maxLen]) + "..."
+}
+
+// firstLineRunes returns a single-line, UTF-8 rune-safe preview for trace summaries.
+func firstLineRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	if before, _, found := strings.Cut(s, "\n"); found {
+		s = strings.TrimRight(before, "\r")
+	}
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return s
+}
+
+// boundUTF8Bytes truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func boundUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "\n…(truncated)"
 }
 
 func mustJSONString(v any) string {

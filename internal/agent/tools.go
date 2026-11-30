@@ -53,14 +53,18 @@ type FindingInput struct {
 	EvidenceIDs []string `json:"evidence_ids,omitempty"`
 }
 
-// TraceEntry is a lightweight worker activity log searchable across concurrent workers.
+// TraceEntry is a worker activity step stored with a compact single-line summary
+// plus an optional bounded full detail blob (returned only on explicit step_ids drill-down).
 type TraceEntry struct {
 	StepID    string    `json:"step_id,omitempty"`
 	WorkerID  string    `json:"worker_id"`
 	IntentID  string    `json:"intent_id"`
-	ToolName  string    `json:"tool_name"`
+	Kind      string    `json:"kind,omitempty"`
+	ToolName  string    `json:"tool_name,omitempty"`
+	IsError   bool      `json:"is_error,omitempty"`
 	Arguments string    `json:"arguments,omitempty"`
 	Summary   string    `json:"summary"`
+	Detail    string    `json:"detail,omitempty"`
 	Timestamp time.Time `json:"timestamp"`
 }
 
@@ -69,7 +73,7 @@ type GraphSink interface {
 	RecordAsset(ctx context.Context, input AssetInput) (string, error)
 	RecordFact(ctx context.Context, input FactInput) (string, error)
 	RecordFinding(ctx context.Context, input FindingInput) (string, error)
-	SearchTraces(keyword string, limit int) []TraceEntry
+	SearchTraces(excludeIntentID, keyword string, limit int) []TraceEntry
 }
 
 // DomainToolHandler is an optional extension implemented by the engine's TaskRunner
@@ -539,17 +543,17 @@ func defaultWorkerToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "search_worker_traces",
-			Description: "按关键词检索同一任务中其他 Worker 的近期操作轨迹，用于共享过程级发现、避免重复探测。",
+			Description: "按关键词检索同一任务中其他 Worker 的执行过程（自动排除自身意图，同时检索摘要与完整输出），仅返回单行摘要（≤100字）与 step_id；如需查看某步完整输出，再用 get_worker_trace(intent_id, step_ids=[...]) 下钻。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"keyword": map[string]any{
 						"type":        "string",
-						"description": "搜索关键词（留空返回最近轨迹）",
+						"description": "搜索关键词（在摘要、完整输出、参数与工具名中检索；留空返回其他 Worker 最近轨迹）",
 					},
 					"limit": map[string]any{
 						"type":        "integer",
-						"description": "返回条数上限（默认 10，最大 30）",
+						"description": "返回条数上限（默认 10，最大 50）",
 					},
 				},
 			},
@@ -595,7 +599,7 @@ func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs stri
 	case "record_finding":
 		return tb.execRecordFinding(ctx, intentID, rawArgs)
 	case "search_worker_traces":
-		return tb.execSearchTraces(rawArgs)
+		return tb.execSearchTraces(intentID, rawArgs)
 	case "get_target_context",
 		"list_untested_assets",
 		"list_assets",
@@ -605,6 +609,7 @@ func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs stri
 		"node_detail",
 		"list_worker_traces",
 		"get_worker_trace",
+		"get_worker_output",
 		"query_traffic",
 		"get_traffic_detail",
 		"bind_finding_traffic":
@@ -1165,24 +1170,35 @@ func (tb *ToolBox) execRecordFinding(ctx context.Context, intentID, rawArgs stri
 	return mustJSON(map[string]any{"finding_id": id}), nil
 }
 
-func (tb *ToolBox) execSearchTraces(rawArgs string) (string, error) {
+func (tb *ToolBox) execSearchTraces(callerIntentID, rawArgs string) (string, error) {
 	if tb.sink == nil {
-		return mustJSON(map[string]any{"traces": []TraceEntry{}}), nil
+		return mustJSON(map[string]any{"ok": true, "total": 0, "traces": []TraceEntry{}}), nil
 	}
 	var args struct {
 		Keyword string `json:"keyword"`
+		Q       string `json:"q"`
 		Limit   int    `json:"limit"`
 	}
 	_ = json.Unmarshal([]byte(rawArgs), &args)
+	kw := strings.TrimSpace(args.Keyword)
+	if kw == "" {
+		kw = strings.TrimSpace(args.Q)
+	}
 	limit := args.Limit
 	if limit <= 0 {
 		limit = 10
 	}
-	if limit > 30 {
-		limit = 30
+	if limit > 50 {
+		limit = 50
 	}
-	traces := tb.sink.SearchTraces(args.Keyword, limit)
-	return mustJSON(map[string]any{"traces": traces}), nil
+	traces := tb.sink.SearchTraces(callerIntentID, kw, limit)
+	return mustJSON(map[string]any{
+		"ok":     true,
+		"query":  kw,
+		"total":  len(traces),
+		"traces": traces,
+		"hint":   "以上为单行摘要（≤100字，已自动排除自身意图）；需看某步完整内容请调 get_worker_trace(intent_id, step_ids=[...])。",
+	}), nil
 }
 
 // --- HTML & JS extraction helpers ---

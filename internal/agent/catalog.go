@@ -80,6 +80,7 @@ func NewAgentRegistry() *AgentRegistry {
 		"node_detail",
 		"list_worker_traces",
 		"get_worker_trace",
+		"get_worker_output",
 		"query_traffic",
 		"get_traffic_detail",
 		"bind_finding_traffic",
@@ -722,16 +723,29 @@ func SharedDomainToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "get_worker_trace",
-			Description: "查看指定意图的分步 Worker 执行轨迹（支持按 step_ids 精确筛选），便于 Planner 纠偏/中止前审查或 Worker 复用历史观测。",
+			Description: "查看指定意图的分步 Worker 执行过程（区别于 get_worker_output 只取最终结论）。三种用法：① 仅传 intent_id → 返回单行摘要流（summary≤100字，含 step_id，不含完整输出）；② intent_id + q → 在摘要与完整输出中按关键字筛选，仍只返单行摘要；③ intent_id + step_ids → 按需下钻取完整 detail（单次最多 5 个，超出返回前 5 个并在 omitted_step_ids 中列出剩余）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"intent_id": map[string]any{"type": "string", "description": "目标意图 ID"},
+					"q":         map[string]any{"type": "string", "description": "可选关键字：在摘要与完整输出中检索（仅返回命中步骤的单行摘要，与 step_ids 互斥）"},
 					"step_ids": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
-						"description": "可选步骤 ID 列表（如 [\"step_1\", \"step_2\"]），留空返回全部步骤",
+						"description": "可选步骤 ID 列表（如 [\"step_1\", \"step_2\"]），用于下钻取完整 detail；单次最多 5 个",
 					},
+					"limit": map[string]any{"type": "integer", "description": "摘要流/搜索返回条数上限（默认 100/50，最大 500）"},
+				},
+				"required": []string{"intent_id"},
+			},
+		},
+		{
+			Name:        "get_worker_output",
+			Description: "快速获取指定意图（work）的最终输出结论（不拉取中间工具步骤，节省上下文）；若仍在运行或异常中止，则返回截至当前的结论或错误信息。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"intent_id": map[string]any{"type": "string", "description": "目标意图 ID"},
 				},
 				"required": []string{"intent_id"},
 			},
@@ -804,6 +818,7 @@ func NewToolRegistry() *ToolRegistry {
 		"node_detail":          {display: "双图谱节点详情", category: "graph", readOnly: true},
 		"list_worker_traces":   {display: "Worker 轨迹索引", category: "collab", readOnly: true},
 		"get_worker_trace":     {display: "Worker 过程轨迹详情", category: "collab", readOnly: true},
+		"get_worker_output":    {display: "Worker 最终结论", category: "collab", readOnly: true},
 		"query_traffic":        {display: "染色流量检索", category: "traffic", readOnly: true},
 		"get_traffic_detail":   {display: "染色流量报文详情", category: "traffic", readOnly: true},
 		"bind_finding_traffic": {display: "绑定缺陷流量证据", category: "traffic"},

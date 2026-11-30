@@ -42,6 +42,8 @@ func (r *TaskRunner) ExecuteDomainTool(ctx context.Context, toolName, rawArgs st
 		return r.toolListWorkerTraces(ctx, rawArgs), nil
 	case "get_worker_trace":
 		return r.toolGetWorkerTrace(ctx, rawArgs), nil
+	case "get_worker_output":
+		return r.toolGetWorkerOutput(ctx, rawArgs), nil
 	case "query_traffic":
 		return r.toolQueryTraffic(ctx, rawArgs), nil
 	case "get_traffic_detail":
@@ -68,6 +70,7 @@ func isReadOnlyDomainTool(name string) bool {
 		"node_detail",
 		"list_worker_traces",
 		"get_worker_trace",
+		"get_worker_output",
 		"query_traffic",
 		"get_traffic_detail",
 		"expand_digest":
@@ -807,6 +810,8 @@ type workerTraceIndexItem struct {
 	Status     string     `json:"status"`
 	Worker     string     `json:"worker"`
 	StepCount  int        `json:"step_count"`
+	HasError   bool       `json:"has_error,omitempty"`
+	Summary    string     `json:"summary,omitempty"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
@@ -826,6 +831,9 @@ func (r *TaskRunner) toolListWorkerTraces(ctx context.Context, rawArgs string) s
 	taskID := r.task.ID
 	stepsByIntent := make(map[string][]agent.TraceEntry)
 	for _, tr := range r.traces {
+		if isIgnoredTraceKind(tr.Kind) {
+			continue
+		}
 		stepsByIntent[tr.IntentID] = append(stepsByIntent[tr.IntentID], tr)
 	}
 	r.mu.RUnlock()
@@ -833,22 +841,31 @@ func (r *TaskRunner) toolListWorkerTraces(ctx context.Context, rawArgs string) s
 	intents := r.frontier.ListIntents(ctx, taskID)
 	items := make([]workerTraceIndexItem, 0, len(intents))
 	for _, it := range intents {
-		// Only include intents that have started/executed (running / done / completed / cancelled / failed).
+		// Only include intents that have started/executed (running / done / completed / cancelled / failed / timed_out).
 		st := strings.ToLower(strings.TrimSpace(it.Status))
 		if st == "" || st == "queued" {
 			continue
 		}
 		steps := stepsByIntent[it.ID]
+		hasErr := strings.TrimSpace(it.Error) != ""
+		for _, tr := range steps {
+			if tr.IsError {
+				hasErr = true
+				break
+			}
+		}
 		if q != "" {
 			matched := strings.Contains(strings.ToLower(it.ID), q) ||
 				strings.Contains(strings.ToLower(it.Title), q) ||
+				strings.Contains(strings.ToLower(it.Summary), q) ||
 				strings.Contains(strings.ToLower(it.WorkerID), q) ||
 				strings.Contains(st, q) ||
 				(st == "done" && strings.Contains("completed", q))
 			if !matched {
 				for _, tr := range steps {
 					if strings.Contains(strings.ToLower(tr.ToolName), q) ||
-						strings.Contains(strings.ToLower(tr.Summary), q) {
+						strings.Contains(strings.ToLower(tr.Summary), q) ||
+						strings.Contains(strings.ToLower(tr.Detail), q) {
 						matched = true
 						break
 					}
@@ -864,6 +881,8 @@ func (r *TaskRunner) toolListWorkerTraces(ctx context.Context, rawArgs string) s
 			Status:     it.Status,
 			Worker:     it.WorkerID,
 			StepCount:  len(steps),
+			HasError:   hasErr,
+			Summary:    firstLineRunes(it.Summary, traceViewSummaryRunes),
 			StartedAt:  it.StartedAt,
 			FinishedAt: it.FinishedAt,
 		})
@@ -881,10 +900,14 @@ func (r *TaskRunner) toolListWorkerTraces(ctx context.Context, rawArgs string) s
 	})
 }
 
+const maxTraceDetailSteps = 5
+
 func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) string {
 	var args struct {
 		IntentID string   `json:"intent_id"`
+		Query    string   `json:"q"`
 		StepIDs  []string `json:"step_ids"`
+		Limit    int      `json:"limit"`
 	}
 	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
 		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
@@ -899,9 +922,10 @@ func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) str
 	r.mu.RLock()
 	allSteps := make([]agent.TraceEntry, 0)
 	for _, tr := range r.traces {
-		if tr.IntentID == intentID {
-			allSteps = append(allSteps, tr)
+		if tr.IntentID != intentID || isIgnoredTraceKind(tr.Kind) {
+			continue
 		}
+		allSteps = append(allSteps, tr)
 	}
 	r.mu.RUnlock()
 
@@ -913,44 +937,213 @@ func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) str
 		})
 	}
 
-	// Ensure every step has a stable step_id.
+	// Ensure every step has a stable step_id and normalized kind.
+	byStepID := make(map[string]agent.TraceEntry, len(allSteps))
 	for i := range allSteps {
 		if strings.TrimSpace(allSteps[i].StepID) == "" {
 			allSteps[i].StepID = fmt.Sprintf("step_%d", i+1)
 		}
+		if strings.TrimSpace(allSteps[i].Kind) == "" {
+			allSteps[i].Kind = "tool_result"
+		}
+		byStepID[strings.ToLower(allSteps[i].StepID)] = allSteps[i]
 	}
 
-	filtered := allSteps
+	// Mode ③: explicit step_ids drill-down -> return full detail + arguments, capped at maxTraceDetailSteps (5).
 	if len(args.StepIDs) > 0 {
-		want := make(map[string]struct{}, len(args.StepIDs)*2)
-		for _, sid := range args.StepIDs {
-			s := strings.ToLower(strings.TrimSpace(sid))
+		orderedIDs := make([]string, 0, len(args.StepIDs))
+		seen := make(map[string]bool, len(args.StepIDs))
+		for _, raw := range args.StepIDs {
+			s := strings.ToLower(strings.TrimSpace(raw))
 			if s == "" {
 				continue
 			}
-			want[s] = struct{}{}
 			if n, err := strconv.Atoi(s); err == nil && n > 0 {
-				want[fmt.Sprintf("step_%d", n)] = struct{}{}
+				s = fmt.Sprintf("step_%d", n)
+			}
+			if seen[s] {
+				continue
+			}
+			seen[s] = true
+			orderedIDs = append(orderedIDs, s)
+		}
+
+		var omitted []string
+		if len(orderedIDs) > maxTraceDetailSteps {
+			omitted = append(omitted, orderedIDs[maxTraceDetailSteps:]...)
+			orderedIDs = orderedIDs[:maxTraceDetailSteps]
+		}
+
+		selected := make([]agent.TraceEntry, 0, len(orderedIDs))
+		returnedIDs := make([]string, 0, len(orderedIDs))
+		for _, sid := range orderedIDs {
+			if st, ok := byStepID[sid]; ok {
+				if st.Detail == "" {
+					st.Detail = st.Summary
+				}
+				selected = append(selected, st)
+				returnedIDs = append(returnedIDs, st.StepID)
 			}
 		}
-		filtered = make([]agent.TraceEntry, 0, len(args.StepIDs))
-		for _, st := range allSteps {
-			if _, ok := want[strings.ToLower(st.StepID)]; ok {
-				filtered = append(filtered, st)
-			}
+
+		resp := map[string]any{
+			"ok":                true,
+			"mode":              "detail",
+			"intent_id":         intentID,
+			"title":             intent.Title,
+			"status":            intent.Status,
+			"worker":            intent.WorkerID,
+			"summary":           firstLineRunes(intent.Summary, traceStoredSummaryRunes),
+			"error":             intent.Error,
+			"total_steps":       len(allSteps),
+			"returned_step_ids": returnedIDs,
+			"steps":             selected,
 		}
+		if len(omitted) > 0 {
+			resp["omitted_step_ids"] = omitted
+			resp["notice"] = fmt.Sprintf(
+				"每次最多取 %d 个步骤的完整内容，本次已返回前 %d 个（%v），未取的 %d 个为 %v。若已足够定位则无需再取；确需继续时用这些 step_id 再调一次。",
+				maxTraceDetailSteps, len(returnedIDs), returnedIDs, len(omitted), omitted,
+			)
+		}
+		return mustJSONString(resp)
 	}
 
+	// Mode ②: keyword search within this work (matches summary + full detail + arguments + tool_name),
+	// returning summary-only rows (≤100 runes single-line).
+	q := strings.ToLower(strings.TrimSpace(args.Query))
+	if q != "" {
+		limit := clampLimit(args.Limit, 50, 500)
+		matched := make([]agent.TraceEntry, 0)
+		for _, st := range allSteps {
+			if strings.Contains(strings.ToLower(st.Summary), q) ||
+				strings.Contains(strings.ToLower(st.Detail), q) ||
+				strings.Contains(strings.ToLower(st.ToolName), q) ||
+				strings.Contains(strings.ToLower(st.Arguments), q) {
+				matched = append(matched, projectTraceSummary(st))
+			}
+		}
+		totalMatched := len(matched)
+		truncated := false
+		if len(matched) > limit {
+			matched = matched[:limit]
+			truncated = true
+		}
+		return mustJSONString(map[string]any{
+			"ok":            true,
+			"mode":          "search",
+			"query":         args.Query,
+			"intent_id":     intentID,
+			"title":         intent.Title,
+			"status":        intent.Status,
+			"worker":        intent.WorkerID,
+			"summary":       firstLineRunes(intent.Summary, traceStoredSummaryRunes),
+			"error":         intent.Error,
+			"total_steps":   len(allSteps),
+			"matched_steps": totalMatched,
+			"truncated":     truncated,
+			"steps":         matched,
+			"hint":          "以上为命中步骤的单行摘要（≤100字）；需查看完整输出请传 step_ids=[...]（单次最多 5 个）。",
+		})
+	}
+
+	// Mode ①: summary-only step stream (≤100 runes single-line, detail/arguments omitted).
+	limit := clampLimit(args.Limit, 100, 500)
+	projected := make([]agent.TraceEntry, 0, min(limit, len(allSteps)))
+	for i := 0; i < len(allSteps) && i < limit; i++ {
+		projected = append(projected, projectTraceSummary(allSteps[i]))
+	}
 	return mustJSONString(map[string]any{
 		"ok":          true,
+		"mode":        "summary",
 		"intent_id":   intentID,
 		"title":       intent.Title,
 		"status":      intent.Status,
 		"worker":      intent.WorkerID,
-		"summary":     intent.Summary,
+		"summary":     firstLineRunes(intent.Summary, traceStoredSummaryRunes),
 		"error":       intent.Error,
 		"total_steps": len(allSteps),
-		"steps":       filtered,
+		"returned":    len(projected),
+		"truncated":   len(allSteps) > limit,
+		"steps":       projected,
+		"hint":        "以上为单行摘要流（≤100字，不含完整输出）；可用 q 按关键字检索完整输出，或用 step_ids=[...] 取最多 5 步完整 detail。",
+	})
+}
+
+func (r *TaskRunner) toolGetWorkerOutput(ctx context.Context, rawArgs string) string {
+	var args struct {
+		IntentID string `json:"intent_id"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	intentID := strings.TrimSpace(args.IntentID)
+	if intentID == "" {
+		return `{"ok":false,"error":"intent_id is required"}`
+	}
+	intent, hasIntent := r.frontier.GetIntent(ctx, intentID)
+
+	r.mu.RLock()
+	var resultStep, textStep *agent.TraceEntry
+	for i := range r.traces {
+		tr := r.traces[i]
+		if tr.IntentID != intentID {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(tr.Kind)) {
+		case "result":
+			cp := tr
+			resultStep = &cp
+		case "text":
+			cp := tr
+			textStep = &cp
+		}
+	}
+	r.mu.RUnlock()
+
+	if !hasIntent && resultStep == nil && textStep == nil {
+		return mustJSONString(map[string]any{
+			"ok":        false,
+			"error":     "worker output not found",
+			"intent_id": intentID,
+		})
+	}
+
+	pick := resultStep
+	if pick == nil {
+		pick = textStep
+	}
+	finalText := strings.TrimSpace(intent.Summary)
+	summary := firstLineRunes(intent.Summary, traceStoredSummaryRunes)
+	isErr := strings.TrimSpace(intent.Error) != "" || strings.EqualFold(intent.Status, "failed")
+	if pick != nil {
+		if strings.TrimSpace(pick.Detail) != "" {
+			finalText = pick.Detail
+		} else if strings.TrimSpace(pick.Summary) != "" {
+			finalText = pick.Summary
+		}
+		if strings.TrimSpace(pick.Summary) != "" {
+			summary = pick.Summary
+		}
+		isErr = isErr || pick.IsError
+	}
+	if finalText == "" && strings.TrimSpace(intent.Error) != "" {
+		finalText = "执行出错: " + strings.TrimSpace(intent.Error)
+	}
+	if finalText == "" {
+		finalText = "（该 work 尚无最终输出）"
+	}
+
+	return mustJSONString(map[string]any{
+		"ok":         true,
+		"intent_id":  intentID,
+		"title":      intent.Title,
+		"status":     intent.Status,
+		"worker":     intent.WorkerID,
+		"final_text": finalText,
+		"summary":    summary,
+		"error":      intent.Error,
+		"is_error":   isErr,
 	})
 }
 
