@@ -222,6 +222,9 @@ h3 {
 /* 暗色主题（沉静石墨 & 北欧夜蓝）专属语义色微调 */
 :root[data-theme="graphite-dark"],
 :root[data-theme="nord-slate"] {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
   .bg-neutral-200,
   .bg-neutral-200\/70,
   .bg-neutral-200\/80 {
