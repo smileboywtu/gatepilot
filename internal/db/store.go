@@ -88,6 +88,7 @@ type Store interface {
 	GetCentralFindingByID(ctx context.Context, id string) (CentralFinding, error)
 	ListCentralFindings(ctx context.Context, q FindingQuery) ([]CentralFinding, error)
 	UpdateCentralFindingStatus(ctx context.Context, findingID, taskID, toStatus, reason, changedBy string) error
+	UpdateCentralFindingTriage(ctx context.Context, findingID string, patch FindingTriagePatch) (CentralFinding, FindingStatusHistoryRecord, error)
 	RecordFindingStatusHistory(ctx context.Context, rec FindingStatusHistoryRecord) (bool, error)
 	ListFindingStatusHistory(ctx context.Context, findingID string) ([]FindingStatusHistoryRecord, error)
 

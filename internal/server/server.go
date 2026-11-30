@@ -175,10 +175,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/report", s.handleGetTaskReport)
 	s.mux.HandleFunc("GET /api/tasks/{id}/report", s.handleGetTaskReport)
 
-	// Target Workspace & Centralized Findings (Plan B)
+	// Target Workspace & Centralized Findings (Plan B / Route A+)
 	s.mux.HandleFunc("GET /api/v1/targets", s.handleListTargets)
 	s.mux.HandleFunc("GET /api/v1/targets/{key}", s.handleGetTargetWorkspace)
 	s.mux.HandleFunc("GET /api/v1/findings", s.handleListCentralFindings)
+	s.mux.HandleFunc("PATCH /api/v1/findings/{id}", s.handlePatchFinding)
 
 	// High-Risk Intercept Approvals (Global Audit Log, Decision & Rule/Custody Config)
 	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListAllApprovals)

@@ -42,6 +42,10 @@ type TargetHistoryContext struct {
 	OpenFindingCount    int                 `json:"open_finding_count"`
 	FixedFindingCount   int                 `json:"fixed_finding_count"`
 	RegressedCount      int                 `json:"regressed_finding_count"`
+	DuplicateCount      int                 `json:"duplicate_finding_count"`
+	FalsePositiveCount  int                 `json:"false_positive_finding_count"`
+	IgnoredCount        int                 `json:"ignored_finding_count"`
+	FoldedOpenCount     int                 `json:"folded_open_finding_count"`
 	TotalFindingCount   int                 `json:"total_finding_count"`
 	TopOpenFindings     []db.CentralFinding `json:"top_open_findings"`
 	HistoricalTaskCount int                 `json:"historical_task_count"`
@@ -162,29 +166,119 @@ func (m *Manager) BuildTargetHistoryContext(ctx context.Context, targetKey, excl
 	slices.Sort(hosts)
 	out.Hosts = hosts
 
-	// 2. Collect centralized findings for this target from Store (excluding findings created solely by excludeTaskID).
+	// 2. Collect centralized findings for this target from Store (excluding findings from excludeTaskID),
+	// exclude duplicate/false_positive/ignored from open counts and read-time fold Top N by fingerprint.
 	if m.store != nil {
 		allFindings, err := m.store.ListCentralFindings(ctx, db.FindingQuery{MainDomain: out.MainDomain})
 		if err == nil {
-			openList := make([]db.CentralFinding, 0)
+			type fpGroup struct {
+				rep      db.CentralFinding
+				taskSeen map[string]struct{}
+			}
+			groups := make(map[string]*fpGroup)
+			groupKeys := make([]string, 0)
+
 			for _, f := range allFindings {
-				if excludeTaskID != "" && f.SourceTaskID == excludeTaskID && f.LastTaskID == excludeTaskID && f.VerifyCount <= 1 {
+				if excludeTaskID != "" && (f.SourceTaskID == excludeTaskID || f.RunID == excludeTaskID) {
 					continue
 				}
 				out.TotalFindingCount++
-				switch db.NormalizeFindingStatus(f.Status) {
+				st := db.NormalizeFindingStatus(f.Status)
+				switch st {
 				case "fixed":
 					out.FixedFindingCount++
+					continue
+				case "duplicate":
+					out.DuplicateCount++
+					continue
+				case "false_positive":
+					out.FalsePositiveCount++
+					continue
+				case "ignored":
+					out.IgnoredCount++
+					continue
 				case "regressed":
 					out.RegressedCount++
-					openList = append(openList, f)
 				default:
 					out.OpenFindingCount++
-					openList = append(openList, f)
+				}
+
+				gKey := strings.TrimSpace(f.Fingerprint)
+				if gKey == "" {
+					gKey = f.ID
+				}
+				taskKey := strings.TrimSpace(f.SourceTaskID)
+				if taskKey == "" {
+					taskKey = strings.TrimSpace(f.RunID)
+				}
+				if taskKey == "" {
+					taskKey = f.ID
+				}
+
+				g, exists := groups[gKey]
+				if !exists {
+					rep := f
+					rep.Status = st
+					rep.RetestStatus = st
+					if rep.LastSeenAt.IsZero() {
+						rep.LastSeenAt = rep.CreatedAt
+					}
+					if rep.FirstSeenAt.IsZero() {
+						rep.FirstSeenAt = rep.CreatedAt
+					}
+					groups[gKey] = &fpGroup{
+						rep:      rep,
+						taskSeen: map[string]struct{}{taskKey: {}},
+					}
+					groupKeys = append(groupKeys, gKey)
+					continue
+				}
+				g.taskSeen[taskKey] = struct{}{}
+				if db.SeverityRank(f.Severity) > db.SeverityRank(g.rep.Severity) {
+					g.rep.Severity = db.NormalizeFindingSeverity(f.Severity)
+				}
+				if st == "regressed" {
+					g.rep.Status = "regressed"
+					g.rep.RetestStatus = "regressed"
+				}
+				fSeen := f.LastSeenAt
+				if fSeen.IsZero() {
+					fSeen = f.CreatedAt
+				}
+				if fSeen.After(g.rep.LastSeenAt) {
+					g.rep.LastSeenAt = fSeen
+					if strings.TrimSpace(f.Title) != "" {
+						g.rep.Title = f.Title
+					}
+					if strings.TrimSpace(f.EntryPoint) != "" {
+						g.rep.EntryPoint = f.EntryPoint
+					}
+					if strings.TrimSpace(f.LastTaskID) != "" {
+						g.rep.LastTaskID = f.LastTaskID
+					}
+				}
+				fFirst := f.FirstSeenAt
+				if fFirst.IsZero() {
+					fFirst = f.CreatedAt
+				}
+				if !fFirst.IsZero() && (g.rep.FirstSeenAt.IsZero() || fFirst.Before(g.rep.FirstSeenAt)) {
+					g.rep.FirstSeenAt = fFirst
 				}
 			}
-			// Sort open/regressed findings by severity DESC, verify_count DESC, last_seen_at DESC.
-			slices.SortFunc(openList, func(a, b db.CentralFinding) int {
+
+			foldedOpen := make([]db.CentralFinding, 0, len(groupKeys))
+			for _, k := range groupKeys {
+				g := groups[k]
+				g.rep.VerifyCount = len(g.taskSeen)
+				if g.rep.VerifyCount <= 0 {
+					g.rep.VerifyCount = 1
+				}
+				foldedOpen = append(foldedOpen, g.rep)
+			}
+			out.FoldedOpenCount = len(foldedOpen)
+
+			// Sort folded open/regressed groups by severity DESC, distinct task count DESC, last_seen_at DESC.
+			slices.SortFunc(foldedOpen, func(a, b db.CentralFinding) int {
 				ra, rb := db.SeverityRank(a.Severity), db.SeverityRank(b.Severity)
 				if ra != rb {
 					return rb - ra
@@ -200,10 +294,10 @@ func (m *Manager) BuildTargetHistoryContext(ctx context.Context, targetKey, excl
 				}
 				return strings.Compare(a.ID, b.ID)
 			})
-			if len(openList) > topFindingsLimit {
-				out.TopOpenFindings = openList[:topFindingsLimit]
+			if len(foldedOpen) > topFindingsLimit {
+				out.TopOpenFindings = foldedOpen[:topFindingsLimit]
 			} else {
-				out.TopOpenFindings = openList
+				out.TopOpenFindings = foldedOpen
 			}
 		}
 	}
@@ -334,8 +428,17 @@ func FormatPlannerTargetContextDigest(hctx TargetHistoryContext) string {
 	}
 
 	openTotal := hctx.OpenFindingCount + hctx.RegressedCount
-	fmt.Fprintf(&b, "- 历史未修复漏洞（open/regressed）: 共 %d 条（累计 %d 条，已修复 %d 条）\n",
-		openTotal, hctx.TotalFindingCount, hctx.FixedFindingCount)
+	foldedCount := hctx.FoldedOpenCount
+	if foldedCount <= 0 {
+		foldedCount = len(hctx.TopOpenFindings)
+	}
+	if foldedCount > 0 && foldedCount != openTotal {
+		fmt.Fprintf(&b, "- 历史未修复漏洞（open/regressed）: 共 %d 条（按指纹折叠 %d 类，已修复 %d 条）\n",
+			openTotal, foldedCount, hctx.FixedFindingCount)
+	} else {
+		fmt.Fprintf(&b, "- 历史未修复漏洞（open/regressed）: 共 %d 条（累计 %d 条，已修复 %d 条）\n",
+			openTotal, hctx.TotalFindingCount, hctx.FixedFindingCount)
+	}
 	for i, f := range hctx.TopOpenFindings {
 		if i >= 5 {
 			break
@@ -344,11 +447,23 @@ func FormatPlannerTargetContextDigest(hctx TargetHistoryContext) string {
 		if ep == "" {
 			ep = f.Path
 		}
-		line := fmt.Sprintf("  %d. [%s/%s] %s（入口: %s，历史验证 %d 次）\n",
+		occ := f.VerifyCount
+		if occ <= 0 {
+			occ = 1
+		}
+		recentTS := f.LastSeenAt
+		if recentTS.IsZero() {
+			recentTS = f.CreatedAt
+		}
+		recentDate := "未知"
+		if !recentTS.IsZero() {
+			recentDate = recentTS.UTC().Format("2006-01-02")
+		}
+		line := fmt.Sprintf("  %d. [%s/%s] %s（入口: %s，该洞在 %d 个任务出现，最近 %s）\n",
 			i+1, strings.ToUpper(f.Severity), f.Status,
-			truncateRunes(f.Title, 52), truncateRunes(ep, 42), f.VerifyCount)
-		// Guard against exceeding the 800-1200 rune cap.
-		if len([]rune(b.String()))+len([]rune(line)) > maxPlannerTargetContextRunes-32 {
+			truncateRunes(f.Title, 46), truncateRunes(ep, 38), occ, recentDate)
+		// Guard against exceeding the 1150 rune cap.
+		if len([]rune(b.String()))+len([]rune(line)) > maxPlannerTargetContextRunes-24 {
 			break
 		}
 		b.WriteString(line)

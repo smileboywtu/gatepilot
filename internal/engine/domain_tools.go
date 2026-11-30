@@ -540,6 +540,9 @@ func (r *TaskRunner) toolListFindings(ctx context.Context, rawArgs string) strin
 		})
 		if err == nil {
 			for _, cf := range central {
+				if statusFilter == "" && db.IsExcludedFindingStatus(cf.Status) {
+					continue
+				}
 				isHist := cf.SourceTaskID != taskID && cf.LastTaskID != taskID
 				results = append(results, findingView{
 					ID:           cf.ID,

@@ -116,7 +116,17 @@ type FindingStatusHistoryRecord struct {
 	ToStatus   string    `json:"to_status"`
 	Reason     string    `json:"reason,omitempty"`
 	ChangedBy  string    `json:"changed_by"`
+	Operator   string    `json:"operator"`
 	CreatedAt  time.Time `json:"created_at"`
+}
+
+// FindingTriagePatch describes manual triage updates (status and/or severity) to a finding.
+type FindingTriagePatch struct {
+	Status   string
+	Severity string
+	Reason   string
+	Operator string
+	TaskID   string
 }
 
 // ExtractMainDomain normalizes rawURLOrHost into (mainDomain, host).
@@ -347,15 +357,42 @@ func InferVulnType(title, summary, entryPoint, authMethod string) string {
 	return "custom:" + hex.EncodeToString(sum[:4])
 }
 
-// NormalizeFindingStatus maps status variants into open | fixed | regressed.
+// NormalizeFindingStatus maps status variants into open | fixed | regressed | duplicate | false_positive | ignored.
 func NormalizeFindingStatus(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "fixed":
 		return "fixed"
 	case "regressed":
 		return "regressed"
+	case "duplicate":
+		return "duplicate"
+	case "false_positive":
+		return "false_positive"
+	case "ignored":
+		return "ignored"
 	default:
 		return "open"
+	}
+}
+
+// IsValidFindingStatus reports whether raw is an explicit supported finding status.
+func IsValidFindingStatus(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "open", "fixed", "regressed", "duplicate", "false_positive", "ignored":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsExcludedFindingStatus reports whether a status represents a non-active triaged finding
+// that should be excluded from open counts and Planner historical injection.
+func IsExcludedFindingStatus(raw string) bool {
+	switch NormalizeFindingStatus(raw) {
+	case "duplicate", "false_positive", "ignored":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -372,6 +409,16 @@ func NormalizeFindingSeverity(raw string) string {
 		return "low"
 	default:
 		return "info"
+	}
+}
+
+// IsValidFindingSeverity reports whether raw is an explicit supported finding severity.
+func IsValidFindingSeverity(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "critical", "high", "medium", "low", "info":
+		return true
+	default:
+		return false
 	}
 }
 

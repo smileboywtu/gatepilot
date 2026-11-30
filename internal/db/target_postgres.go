@@ -607,6 +607,104 @@ func (s *PostgresStore) UpdateCentralFindingStatus(ctx context.Context, findingI
 	return tx.Commit(ctx)
 }
 
+func (s *PostgresStore) UpdateCentralFindingTriage(ctx context.Context, findingID string, patch FindingTriagePatch) (CentralFinding, FindingStatusHistoryRecord, error) {
+	id := strings.TrimSpace(findingID)
+	now := time.Now().UTC()
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return CentralFinding{}, FindingStatusHistoryRecord{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var prevStatus, prevSev, sourceTaskID, prevNote string
+	err = tx.QueryRow(ctx, `
+		SELECT status, severity, source_task_id, retest_note
+		FROM findings
+		WHERE id = $1
+		FOR UPDATE
+	`, id).Scan(&prevStatus, &prevSev, &sourceTaskID, &prevNote)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CentralFinding{}, FindingStatusHistoryRecord{}, ErrNotFound
+	}
+	if err != nil {
+		return CentralFinding{}, FindingStatusHistoryRecord{}, err
+	}
+
+	prevStatus = NormalizeFindingStatus(prevStatus)
+	nextStatus := prevStatus
+	if strings.TrimSpace(patch.Status) != "" {
+		nextStatus = NormalizeFindingStatus(patch.Status)
+	}
+	prevSev = NormalizeFindingSeverity(prevSev)
+	nextSev := prevSev
+	if strings.TrimSpace(patch.Severity) != "" {
+		nextSev = NormalizeFindingSeverity(patch.Severity)
+	}
+
+	reason := strings.TrimSpace(patch.Reason)
+	if nextSev != prevSev {
+		sevNote := fmt.Sprintf("severity: %s -> %s", prevSev, nextSev)
+		if reason == "" {
+			reason = sevNote
+		} else if !strings.Contains(reason, sevNote) {
+			reason = sevNote + "; " + reason
+		}
+	}
+	nextNote := prevNote
+	if reason != "" {
+		nextNote = reason
+	}
+
+	_, err = tx.Exec(ctx, `
+		UPDATE findings
+		SET status = $2,
+		    retest_status = $2,
+		    severity = $3,
+		    retest_note = $4,
+		    retested_at = $5,
+		    last_seen_at = GREATEST(last_seen_at, $5)
+		WHERE id = $1
+	`, id, nextStatus, nextSev, nextNote, now)
+	if err != nil {
+		return CentralFinding{}, FindingStatusHistoryRecord{}, err
+	}
+
+	taskID := strings.TrimSpace(patch.TaskID)
+	if taskID == "" {
+		taskID = sourceTaskID
+	}
+	operator := strings.TrimSpace(patch.Operator)
+	histID := DeterministicHistoryID(id, taskID, prevStatus, nextStatus, nextSev, fmt.Sprintf("%d", now.UnixNano()))
+	hist := FindingStatusHistoryRecord{
+		ID:         histID,
+		FindingID:  id,
+		TaskID:     taskID,
+		FromStatus: prevStatus,
+		ToStatus:   nextStatus,
+		Reason:     reason,
+		ChangedBy:  operator,
+		Operator:   operator,
+		CreatedAt:  now,
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO finding_status_history (id, finding_id, task_id, from_status, to_status, reason, changed_by, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	`, hist.ID, hist.FindingID, hist.TaskID, hist.FromStatus, hist.ToStatus, hist.Reason, hist.ChangedBy, hist.CreatedAt)
+	if err != nil {
+		return CentralFinding{}, FindingStatusHistoryRecord{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return CentralFinding{}, FindingStatusHistoryRecord{}, err
+	}
+	updated, err := s.GetCentralFindingByID(ctx, id)
+	if err != nil {
+		return CentralFinding{}, hist, err
+	}
+	return updated, hist, nil
+}
+
 func (s *PostgresStore) RecordFindingStatusHistory(ctx context.Context, rec FindingStatusHistoryRecord) (bool, error) {
 	if strings.TrimSpace(rec.ID) == "" {
 		rec.ID = DeterministicHistoryID(rec.FindingID, rec.TaskID, rec.FromStatus, rec.ToStatus)
@@ -647,6 +745,7 @@ func (s *PostgresStore) ListFindingStatusHistory(ctx context.Context, findingID 
 		if err := rows.Scan(&r.ID, &r.FindingID, &r.TaskID, &r.FromStatus, &r.ToStatus, &r.Reason, &r.ChangedBy, &r.CreatedAt); err != nil {
 			return nil, err
 		}
+		r.Operator = r.ChangedBy
 		out = append(out, r)
 	}
 	return out, rows.Err()

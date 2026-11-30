@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -14,21 +15,24 @@ import (
 )
 
 type apiTargetSummary struct {
-	ID                     string    `json:"id"`
-	MainDomain             string    `json:"main_domain"`
-	Company                string    `json:"company"`
-	Hosts                  []string  `json:"hosts"`
-	AssetsCount            int       `json:"assets_count"`
-	OpenFindingsCount      int       `json:"open_findings_count"`
-	FixedFindingsCount     int       `json:"fixed_findings_count"`
-	RegressedFindingsCount int       `json:"regressed_findings_count"`
-	TotalFindingsCount     int       `json:"total_findings_count"`
-	TasksCount             int       `json:"tasks_count"`
-	LastTaskID             string    `json:"last_task_id,omitempty"`
-	LastScore              int       `json:"last_score"`
-	LastSummary            string    `json:"last_summary,omitempty"`
-	FirstSeenAt            time.Time `json:"first_seen_at"`
-	LastSeenAt             time.Time `json:"last_seen_at"`
+	ID                         string    `json:"id"`
+	MainDomain                 string    `json:"main_domain"`
+	Company                    string    `json:"company"`
+	Hosts                      []string  `json:"hosts"`
+	AssetsCount                int       `json:"assets_count"`
+	OpenFindingsCount          int       `json:"open_findings_count"`
+	FixedFindingsCount         int       `json:"fixed_findings_count"`
+	RegressedFindingsCount     int       `json:"regressed_findings_count"`
+	DuplicateFindingsCount     int       `json:"duplicate_findings_count"`
+	FalsePositiveFindingsCount int       `json:"false_positive_findings_count"`
+	IgnoredFindingsCount       int       `json:"ignored_findings_count"`
+	TotalFindingsCount         int       `json:"total_findings_count"`
+	TasksCount                 int       `json:"tasks_count"`
+	LastTaskID                 string    `json:"last_task_id,omitempty"`
+	LastScore                  int       `json:"last_score"`
+	LastSummary                string    `json:"last_summary,omitempty"`
+	FirstSeenAt                time.Time `json:"first_seen_at"`
+	LastSeenAt                 time.Time `json:"last_seen_at"`
 }
 
 type apiCentralFinding struct {
@@ -83,7 +87,7 @@ func (s *Server) handleListTargets(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	type fCounts struct{ open, fixed, regressed, total int }
+	type fCounts struct{ open, fixed, regressed, duplicate, falsePositive, ignored, total int }
 	findingsByDomain := make(map[string]*fCounts)
 	for _, f := range allFindings {
 		md := strings.ToLower(strings.TrimSpace(f.MainDomain))
@@ -101,6 +105,12 @@ func (s *Server) handleListTargets(w http.ResponseWriter, r *http.Request) {
 			c.fixed++
 		case "regressed":
 			c.regressed++
+		case "duplicate":
+			c.duplicate++
+		case "false_positive":
+			c.falsePositive++
+		case "ignored":
+			c.ignored++
 		default:
 			c.open++
 		}
@@ -125,21 +135,24 @@ func (s *Server) handleListTargets(w http.ResponseWriter, r *http.Request) {
 		}
 		hosts := db.MergeUniqueStrings(t.Hosts, hostsByDomain[t.MainDomain])
 		items = append(items, apiTargetSummary{
-			ID:                     t.ID,
-			MainDomain:             t.MainDomain,
-			Company:                t.Company,
-			Hosts:                  hosts,
-			AssetsCount:            assetCountByDomain[t.MainDomain],
-			OpenFindingsCount:      fc.open,
-			FixedFindingsCount:     fc.fixed,
-			RegressedFindingsCount: fc.regressed,
-			TotalFindingsCount:     fc.total,
-			TasksCount:             tasksCountByDomain[t.MainDomain],
-			LastTaskID:             t.LastTaskID,
-			LastScore:              t.LastScore,
-			LastSummary:            t.LastSummary,
-			FirstSeenAt:            t.FirstSeenAt,
-			LastSeenAt:             t.LastSeenAt,
+			ID:                         t.ID,
+			MainDomain:                 t.MainDomain,
+			Company:                    t.Company,
+			Hosts:                      hosts,
+			AssetsCount:                assetCountByDomain[t.MainDomain],
+			OpenFindingsCount:          fc.open,
+			FixedFindingsCount:         fc.fixed,
+			RegressedFindingsCount:     fc.regressed,
+			DuplicateFindingsCount:     fc.duplicate,
+			FalsePositiveFindingsCount: fc.falsePositive,
+			IgnoredFindingsCount:       fc.ignored,
+			TotalFindingsCount:         fc.total,
+			TasksCount:                 tasksCountByDomain[t.MainDomain],
+			LastTaskID:                 t.LastTaskID,
+			LastScore:                  t.LastScore,
+			LastSummary:                t.LastSummary,
+			FirstSeenAt:                t.FirstSeenAt,
+			LastSeenAt:                 t.LastSeenAt,
 		})
 	}
 
@@ -216,7 +229,7 @@ func (s *Server) handleGetTargetWorkspace(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	var openCnt, fixedCnt, regressedCnt int
+	var openCnt, fixedCnt, regressedCnt, dupCnt, fpCnt, ignoredCnt int
 	apiFindings := make([]apiCentralFinding, 0, len(rawFindings))
 	for _, f := range rawFindings {
 		switch db.NormalizeFindingStatus(f.Status) {
@@ -224,6 +237,12 @@ func (s *Server) handleGetTargetWorkspace(w http.ResponseWriter, r *http.Request
 			fixedCnt++
 		case "regressed":
 			regressedCnt++
+		case "duplicate":
+			dupCnt++
+		case "false_positive":
+			fpCnt++
+		case "ignored":
+			ignoredCnt++
 		default:
 			openCnt++
 		}
@@ -239,21 +258,24 @@ func (s *Server) handleGetTargetWorkspace(w http.ResponseWriter, r *http.Request
 	hosts := db.MergeUniqueStrings(tgt.Hosts, extraHosts)
 
 	summary := apiTargetSummary{
-		ID:                     tgt.ID,
-		MainDomain:             tgt.MainDomain,
-		Company:                tgt.Company,
-		Hosts:                  hosts,
-		AssetsCount:            urlAssetCount,
-		OpenFindingsCount:      openCnt,
-		FixedFindingsCount:     fixedCnt,
-		RegressedFindingsCount: regressedCnt,
-		TotalFindingsCount:     len(apiFindings),
-		TasksCount:             len(hctx.HistoricalTasks),
-		LastTaskID:             tgt.LastTaskID,
-		LastScore:              tgt.LastScore,
-		LastSummary:            tgt.LastSummary,
-		FirstSeenAt:            tgt.FirstSeenAt,
-		LastSeenAt:             tgt.LastSeenAt,
+		ID:                         tgt.ID,
+		MainDomain:                 tgt.MainDomain,
+		Company:                    tgt.Company,
+		Hosts:                      hosts,
+		AssetsCount:                urlAssetCount,
+		OpenFindingsCount:          openCnt,
+		FixedFindingsCount:         fixedCnt,
+		RegressedFindingsCount:     regressedCnt,
+		DuplicateFindingsCount:     dupCnt,
+		FalsePositiveFindingsCount: fpCnt,
+		IgnoredFindingsCount:       ignoredCnt,
+		TotalFindingsCount:         len(apiFindings),
+		TasksCount:                 len(hctx.HistoricalTasks),
+		LastTaskID:                 tgt.LastTaskID,
+		LastScore:                  tgt.LastScore,
+		LastSummary:                tgt.LastSummary,
+		FirstSeenAt:                tgt.FirstSeenAt,
+		LastSeenAt:                 tgt.LastSeenAt,
 	}
 
 	writeJSON(w, http.StatusOK, apiTargetWorkspaceResponse{
@@ -300,6 +322,68 @@ func (s *Server) handleListCentralFindings(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{
 		"findings": list,
 		"total":    len(list),
+	})
+}
+
+func (s *Server) handlePatchFinding(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	findingID := strings.TrimSpace(r.PathValue("id"))
+	if findingID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "finding id is required"})
+		return
+	}
+
+	var req struct {
+		Status   string `json:"status"`
+		Severity string `json:"severity"`
+		Reason   string `json:"reason"`
+		Operator string `json:"operator"`
+		TaskID   string `json:"task_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json payload"})
+		return
+	}
+
+	req.Status = strings.TrimSpace(req.Status)
+	req.Severity = strings.TrimSpace(req.Severity)
+	if req.Status == "" && req.Severity == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "status or severity is required"})
+		return
+	}
+	if req.Status != "" && !db.IsValidFindingStatus(req.Status) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid finding status"})
+		return
+	}
+	if req.Severity != "" && !db.IsValidFindingSeverity(req.Severity) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid finding severity"})
+		return
+	}
+
+	updated, histEntry, err := s.engine.UpdateFindingTriage(ctx, findingID, db.FindingTriagePatch{
+		Status:   req.Status,
+		Severity: req.Severity,
+		Reason:   req.Reason,
+		Operator: req.Operator,
+		TaskID:   req.TaskID,
+	})
+	if errors.Is(err, engine.ErrFindingNotFound) || errors.Is(err, db.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到对应的缺陷记录"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	histList, _ := s.store.ListFindingStatusHistory(ctx, findingID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"finding": apiCentralFinding{
+			CentralFinding: updated,
+			StatusHistory:  histList,
+		},
+		"history_entry": histEntry,
 	})
 }
 

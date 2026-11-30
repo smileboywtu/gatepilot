@@ -335,11 +335,78 @@ func (m *MemStore) UpdateCentralFindingStatus(_ context.Context, findingID, task
 			ToStatus:   normTo,
 			Reason:     strings.TrimSpace(reason),
 			ChangedBy:  changedBy,
+			Operator:   changedBy,
 			CreatedAt:  now,
 		}
 		m.findingHistOrder = append(m.findingHistOrder, histID)
 	}
 	return nil
+}
+
+func (m *MemStore) UpdateCentralFindingTriage(_ context.Context, findingID string, patch FindingTriagePatch) (CentralFinding, FindingStatusHistoryRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := strings.TrimSpace(findingID)
+	f, ok := m.findings[id]
+	if !ok {
+		return CentralFinding{}, FindingStatusHistoryRecord{}, ErrNotFound
+	}
+
+	now := time.Now().UTC()
+	prevStatus := NormalizeFindingStatus(f.Status)
+	nextStatus := prevStatus
+	if strings.TrimSpace(patch.Status) != "" {
+		nextStatus = NormalizeFindingStatus(patch.Status)
+	}
+	prevSev := NormalizeFindingSeverity(f.Severity)
+	nextSev := prevSev
+	if strings.TrimSpace(patch.Severity) != "" {
+		nextSev = NormalizeFindingSeverity(patch.Severity)
+	}
+
+	reason := strings.TrimSpace(patch.Reason)
+	if nextSev != prevSev {
+		sevNote := fmt.Sprintf("severity: %s -> %s", prevSev, nextSev)
+		if reason == "" {
+			reason = sevNote
+		} else if !strings.Contains(reason, sevNote) {
+			reason = sevNote + "; " + reason
+		}
+	}
+
+	f.Status = nextStatus
+	f.RetestStatus = nextStatus
+	f.Severity = nextSev
+	if reason != "" {
+		f.RetestNote = reason
+	}
+	f.RetestedAt = &now
+	if now.After(f.LastSeenAt) {
+		f.LastSeenAt = now
+	}
+	m.findings[id] = f
+
+	taskID := strings.TrimSpace(patch.TaskID)
+	if taskID == "" {
+		taskID = f.SourceTaskID
+	}
+	operator := strings.TrimSpace(patch.Operator)
+	histID := DeterministicHistoryID(id, taskID, prevStatus, nextStatus, nextSev, fmt.Sprintf("%d", now.UnixNano()))
+	hist := FindingStatusHistoryRecord{
+		ID:         histID,
+		FindingID:  id,
+		TaskID:     taskID,
+		FromStatus: prevStatus,
+		ToStatus:   nextStatus,
+		Reason:     reason,
+		ChangedBy:  operator,
+		Operator:   operator,
+		CreatedAt:  now,
+	}
+	m.findingHist[histID] = hist
+	m.findingHistOrder = append(m.findingHistOrder, histID)
+
+	return cloneCentralFinding(f), hist, nil
 }
 
 func (m *MemStore) RecordFindingStatusHistory(_ context.Context, rec FindingStatusHistoryRecord) (bool, error) {
@@ -354,9 +421,13 @@ func (m *MemStore) RecordFindingStatusHistory(_ context.Context, rec FindingStat
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
 	}
+	if strings.TrimSpace(rec.ChangedBy) == "" && strings.TrimSpace(rec.Operator) != "" {
+		rec.ChangedBy = strings.TrimSpace(rec.Operator)
+	}
 	if strings.TrimSpace(rec.ChangedBy) == "" {
 		rec.ChangedBy = "system"
 	}
+	rec.Operator = rec.ChangedBy
 	rec.ToStatus = NormalizeFindingStatus(rec.ToStatus)
 	m.findingHist[rec.ID] = rec
 	m.findingHistOrder = append(m.findingHistOrder, rec.ID)

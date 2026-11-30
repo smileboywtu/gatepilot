@@ -1187,6 +1187,63 @@ func (m *Manager) RetestFinding(ctx context.Context, taskID, findingID string) (
 	return runner.retestFinding(ctx, findingID)
 }
 
+// UpdateFindingTriage applies manual triage changes (status and/or severity) to a centralized finding,
+// appends an immutable audit record to finding_status_history, and synchronizes any matching in-memory task finding.
+func (m *Manager) UpdateFindingTriage(ctx context.Context, findingID string, patch db.FindingTriagePatch) (db.CentralFinding, db.FindingStatusHistoryRecord, error) {
+	id := strings.TrimSpace(findingID)
+	if id == "" {
+		return db.CentralFinding{}, db.FindingStatusHistoryRecord{}, ErrFindingNotFound
+	}
+	if m.store == nil {
+		return db.CentralFinding{}, db.FindingStatusHistoryRecord{}, errors.New("store is unavailable")
+	}
+
+	updated, hist, err := m.store.UpdateCentralFindingTriage(ctx, id, patch)
+	if errors.Is(err, db.ErrNotFound) {
+		return db.CentralFinding{}, db.FindingStatusHistoryRecord{}, ErrFindingNotFound
+	}
+	if err != nil {
+		return db.CentralFinding{}, db.FindingStatusHistoryRecord{}, err
+	}
+
+	// Synchronize matching in-memory TaskRunner finding so task detail views & KV snapshots stay consistent.
+	taskID := updated.SourceTaskID
+	if foundTaskID, ok := m.FindFindingTaskID(id); ok {
+		taskID = foundTaskID
+	}
+	if taskID != "" {
+		if runner, rErr := m.getRunner(taskID); rErr == nil {
+			now := time.Now().UTC()
+			runner.mu.Lock()
+			changed := false
+			for i := range runner.findings {
+				if runner.findings[i].ID == id {
+					runner.findings[i].RetestStatus = updated.Status
+					runner.findings[i].Severity = updated.Severity
+					if strings.TrimSpace(updated.RetestNote) != "" {
+						runner.findings[i].RetestNote = updated.RetestNote
+					}
+					runner.findings[i].RetestedAt = &now
+					changed = true
+					break
+				}
+			}
+			if changed {
+				runner.task.Score = computeDefenseScore(runner.findings)
+			}
+			runner.mu.Unlock()
+			if changed && m.persistenceEnabled() {
+				_ = m.SavePersistedState()
+			}
+		}
+	}
+
+	if _, isPG := m.store.(*db.PostgresStore); !isPG && m.graphStore != nil {
+		_ = m.graphStore.UpdateFindingRetestStatus(ctx, id, updated.Status)
+	}
+	return updated, hist, nil
+}
+
 // SubscribeEvents returns a buffered channel receiving real-time ActivityEvents for taskID and an unsubscribe func.
 func (m *Manager) SubscribeEvents(taskID string) (<-chan ActivityEvent, func()) {
 	ch := make(chan ActivityEvent, 128)
@@ -5188,7 +5245,8 @@ func (r *TaskRunner) snapshotFindings() []Finding {
 func computeDefenseScore(findings []Finding) int {
 	score := 100
 	for _, f := range findings {
-		if f.RetestStatus == graph.RetestStatusFixed {
+		st := db.NormalizeFindingStatus(f.RetestStatus)
+		if st == graph.RetestStatusFixed || db.IsExcludedFindingStatus(st) {
 			continue
 		}
 		switch strings.ToLower(f.Severity) {

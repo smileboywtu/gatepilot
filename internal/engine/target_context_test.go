@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smileboywtu/gatepilot/internal/agent"
 	"github.com/smileboywtu/gatepilot/internal/db"
@@ -198,5 +199,126 @@ func TestPlannerRound1TargetContextInjectionAndBounds(t *testing.T) {
 	}
 	if !slices.Contains(domains, "www.acme.example") || !slices.Contains(domains, "api.acme.example") {
 		t.Fatalf("expected both subdomains under target acme.example, got %v", domains)
+	}
+}
+
+func TestBuildTargetHistoryContextFolds10TasksAndExcludesTriaged(t *testing.T) {
+	ctx := context.Background()
+	store := db.NewMemStore()
+	gs := graph.NewMemGraphStore()
+	mgr := NewManager(ManagerConfig{
+		Store:      store,
+		GraphStore: gs,
+	})
+
+	tgt, _, err := store.UpsertTarget(ctx, db.TargetRecord{
+		MainDomain: "acme.example",
+		Company:    "智软科技",
+		Hosts:      []string{"www.acme.example"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertTarget: %v", err)
+	}
+
+	// Simulate 10 historical tasks reporting the EXACT same vulnerability (same fingerprint).
+	baseDay := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+	fp := db.ComputeFindingFingerprint("www.acme.example", "/api/auth/register", "email", "cwe-799:missing_captcha_or_verification")
+	for i := 1; i <= 10; i++ {
+		ts := baseDay.AddDate(0, 0, i-1)
+		sev := "medium"
+		if i == 7 {
+			sev = "high"
+		}
+		_, _, err := store.UpsertCentralFinding(ctx, db.CentralFinding{
+			ID:           fmt.Sprintf("f_repeat_%02d", i),
+			ProjectID:    "global",
+			RunID:        fmt.Sprintf("task_%02d", i),
+			TargetID:     tgt.ID,
+			MainDomain:   "acme.example",
+			Host:         "www.acme.example",
+			Path:         "/api/auth/register",
+			ParamName:    "email",
+			VulnType:     "cwe-799:missing_captcha_or_verification",
+			Fingerprint:  fp,
+			Status:       "open",
+			Severity:     sev,
+			Title:        "注册接口缺少人机验证（第10轮最新标题）",
+			EntryPoint:   "POST https://www.acme.example/api/auth/register",
+			AuthMethod:   "email",
+			SourceTaskID: fmt.Sprintf("task_%02d", i),
+			LastTaskID:   fmt.Sprintf("task_%02d", i),
+			FirstSeenAt:  ts,
+			LastSeenAt:   ts,
+			CreatedAt:    ts,
+		})
+		if err != nil {
+			t.Fatalf("UpsertCentralFinding #%d: %v", i, err)
+		}
+	}
+
+	// Add 1 duplicate and 1 false_positive finding -> MUST be excluded from OpenFindingCount & Planner digest.
+	_, _, _ = store.UpsertCentralFinding(ctx, db.CentralFinding{
+		ID:           "f_dup_1",
+		ProjectID:    "global",
+		RunID:        "task_11",
+		TargetID:     tgt.ID,
+		MainDomain:   "acme.example",
+		Host:         "www.acme.example",
+		Path:         "/api/auth/register",
+		VulnType:     "cwe-799:missing_captcha_or_verification",
+		Fingerprint:  fp,
+		Status:       "duplicate",
+		Severity:     "critical",
+		Title:        "已被标记重复的条目",
+		SourceTaskID: "task_11",
+		LastTaskID:   "task_11",
+		FirstSeenAt:  baseDay.AddDate(0, 0, 12),
+		LastSeenAt:   baseDay.AddDate(0, 0, 12),
+	})
+	_, _, _ = store.UpsertCentralFinding(ctx, db.CentralFinding{
+		ID:           "f_fp_1",
+		ProjectID:    "global",
+		RunID:        "task_12",
+		TargetID:     tgt.ID,
+		MainDomain:   "acme.example",
+		Host:         "www.acme.example",
+		Path:         "/api/auth/login",
+		VulnType:     "cwe-204:account_enumeration",
+		Status:       "false_positive",
+		Severity:     "critical",
+		Title:        "已被标记误报的条目",
+		SourceTaskID: "task_12",
+		LastTaskID:   "task_12",
+		FirstSeenAt:  baseDay.AddDate(0, 0, 12),
+		LastSeenAt:   baseDay.AddDate(0, 0, 12),
+	})
+
+	hctx := mgr.BuildTargetHistoryContext(ctx, "acme.example", "task_current", 6)
+	if hctx.OpenFindingCount != 10 {
+		t.Fatalf("expected OpenFindingCount=10 (excluding duplicate/false_positive), got %d", hctx.OpenFindingCount)
+	}
+	if hctx.DuplicateCount != 1 || hctx.FalsePositiveCount != 1 {
+		t.Fatalf("expected duplicate=1 false_positive=1, got dup=%d fp=%d", hctx.DuplicateCount, hctx.FalsePositiveCount)
+	}
+	if hctx.FoldedOpenCount != 1 || len(hctx.TopOpenFindings) != 1 {
+		t.Fatalf("expected 10 identical-fingerprint findings folded into 1 TopOpenFindings item, got folded=%d len=%d", hctx.FoldedOpenCount, len(hctx.TopOpenFindings))
+	}
+	rep := hctx.TopOpenFindings[0]
+	if rep.VerifyCount != 10 || rep.Severity != "high" {
+		t.Fatalf("expected folded rep verify_count=10 severity=high, got count=%d sev=%s", rep.VerifyCount, rep.Severity)
+	}
+
+	digest := FormatPlannerTargetContextDigest(hctx)
+	runeLen := len([]rune(digest))
+	t.Logf("10-task folded Planner digest rune length = %d", runeLen)
+	if runeLen > 1150 {
+		t.Fatalf("expected Planner digest <= 1150 runes for 10-task repeated finding, got %d:\n%s", runeLen, digest)
+	}
+	wantLine := "该洞在 10 个任务出现，最近 2026-04-10"
+	if !strings.Contains(digest, wantLine) {
+		t.Fatalf("expected Planner digest to contain %q, got:\n%s", wantLine, digest)
+	}
+	if strings.Contains(digest, "已被标记重复的条目") || strings.Contains(digest, "已被标记误报的条目") {
+		t.Fatalf("duplicate/false_positive findings must not appear in Planner digest:\n%s", digest)
 	}
 }

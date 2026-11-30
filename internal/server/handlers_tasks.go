@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/db"
 	"github.com/smileboywtu/gatepilot/internal/engine"
 	"github.com/smileboywtu/gatepilot/internal/guardrails"
 	"github.com/smileboywtu/gatepilot/internal/importer"
@@ -107,6 +109,8 @@ type apiFinding struct {
 	TaskID       string   `json:"task_id"`
 	Title        string   `json:"title"`
 	Severity     string   `json:"severity"`
+	Status       string   `json:"status,omitempty"`
+	Fingerprint  string   `json:"fingerprint,omitempty"`
 	EntryPoint   string   `json:"entry_point"`
 	AuthMethod   string   `json:"auth_method"`
 	TemplateID   string   `json:"template_id,omitempty"`
@@ -351,10 +355,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	for _, evt := range activities {
 		apiActs = append(apiActs, toAPIActivityEvent(evt))
 	}
-	apiFindings := make([]apiFinding, 0, len(findings))
-	for _, f := range findings {
-		apiFindings = append(apiFindings, toAPIFinding(f))
-	}
+	apiFindings := s.buildAPITaskFindings(r.Context(), task.ID, task.TargetURL, findings)
 	if broadcasts == nil {
 		broadcasts = make([]engine.BroadcastItem, 0)
 	}
@@ -778,10 +779,11 @@ func (s *Server) handleGetTaskFindings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]apiFinding, 0, len(findings))
-	for _, f := range findings {
-		out = append(out, toAPIFinding(f))
+	targetURL := ""
+	if t, tErr := s.engine.GetTask(taskID); tErr == nil {
+		targetURL = t.TargetURL
 	}
+	out := s.buildAPITaskFindings(r.Context(), taskID, targetURL, findings)
 	writeJSON(w, http.StatusOK, map[string]any{"findings": out})
 }
 
@@ -1316,22 +1318,63 @@ func toAPIFinding(f engine.Finding) apiFinding {
 	if evIDs == nil {
 		evIDs = []string{}
 	}
+	normStatus := db.NormalizeFindingStatus(f.RetestStatus)
 	out := apiFinding{
 		ID:           f.ID,
 		TaskID:       f.TaskID,
 		Title:        f.Title,
 		Severity:     f.Severity,
+		Status:       normStatus,
+		Fingerprint:  f.Fingerprint,
 		EntryPoint:   f.EntryPoint,
 		AuthMethod:   f.AuthMethod,
 		Summary:      f.Summary,
 		Remediation:  f.Remediation,
 		EvidenceIDs:  evIDs,
-		RetestStatus: f.RetestStatus,
+		RetestStatus: normStatus,
 		RetestNote:   f.RetestNote,
 		CreatedAt:    f.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if f.RetestedAt != nil {
 		out.RetestedAt = f.RetestedAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+func (s *Server) buildAPITaskFindings(ctx context.Context, taskID, targetURL string, findings []engine.Finding) []apiFinding {
+	centralByID := make(map[string]db.CentralFinding)
+	if s.store != nil && taskID != "" {
+		if list, err := s.store.ListCentralFindings(ctx, db.FindingQuery{TaskID: taskID}); err == nil {
+			for _, cf := range list {
+				centralByID[cf.ID] = cf
+			}
+		}
+	}
+	out := make([]apiFinding, 0, len(findings))
+	for _, f := range findings {
+		af := toAPIFinding(f)
+		if cf, ok := centralByID[f.ID]; ok {
+			af.Status = db.NormalizeFindingStatus(cf.Status)
+			af.RetestStatus = af.Status
+			if cf.Severity != "" {
+				af.Severity = cf.Severity
+			}
+			if cf.Fingerprint != "" {
+				af.Fingerprint = cf.Fingerprint
+			}
+			if cf.RetestNote != "" {
+				af.RetestNote = cf.RetestNote
+			}
+			if cf.RetestedAt != nil {
+				af.RetestedAt = cf.RetestedAt.UTC().Format(time.RFC3339)
+			}
+		}
+		if af.Fingerprint == "" {
+			host, path, param := db.ExtractFindingLocation(targetURL, f.EntryPoint, f.Summary)
+			vt := db.InferVulnType(f.Title, f.Summary, f.EntryPoint, f.AuthMethod)
+			af.Fingerprint = db.ComputeFindingFingerprint(host, path, param, vt)
+		}
+		out = append(out, af)
 	}
 	return out
 }
