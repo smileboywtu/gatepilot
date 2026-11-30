@@ -123,8 +123,12 @@ function isPrimaryGoal(g: GoalItem): boolean {
   return Boolean(g.is_primary || g.metadata?.is_primary === true)
 }
 
+function getGoalTitle(g: GoalItem): string {
+  return (g.title || '').trim()
+}
+
 function getGoalText(g: GoalItem): string {
-  return g.text || g.label || ''
+  return (g.text || g.description || g.title || g.label || '').trim()
 }
 
 function isGoalProven(g: GoalItem): boolean {
@@ -215,13 +219,13 @@ async function handleCreateGoal() {
 // 编辑子目标
 const editingGoalId = ref<string | null>(null)
 const editGoalText = ref('')
-const editGoalStatus = ref('active')
+const editGoalStatus = ref('pending')
 const busyGoalId = ref<string | null>(null)
 
 function startEditGoal(goal: GoalItem) {
   editingGoalId.value = goal.id
   editGoalText.value = getGoalText(goal)
-  editGoalStatus.value = isGoalProven(goal) ? 'proven' : 'active'
+  editGoalStatus.value = isGoalProven(goal) ? 'proven' : 'pending'
 }
 
 async function saveEditGoal(goalId: string) {
@@ -243,7 +247,7 @@ async function saveEditGoal(goalId: string) {
 async function toggleGoalProven(goal: GoalItem) {
   busyGoalId.value = goal.id
   try {
-    const nextStatus = isGoalProven(goal) ? 'active' : 'proven'
+    const nextStatus = isGoalProven(goal) ? 'pending' : 'proven'
     await updateTaskGoal(props.taskId, goal.id, {
       text: getGoalText(goal),
       status: nextStatus,
@@ -611,7 +615,7 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                   v-model="editGoalStatus"
                   class="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
                 >
-                  <option value="active">进行中</option>
+                  <option value="pending">进行中</option>
                   <option value="proven">已证明</option>
                 </select>
                 <div class="flex items-center gap-1.5">
@@ -666,9 +670,15 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                     已派发 {{ intentStatsByGoal.get(goal.id)?.total }} 意图
                   </Badge>
                 </div>
+                <div
+                  v-if="getGoalTitle(goal) && getGoalTitle(goal) !== getGoalText(goal)"
+                  class="text-xs font-semibold text-neutral-950"
+                >
+                  {{ getGoalTitle(goal) }}
+                </div>
                 <p
                   class="text-xs leading-relaxed"
-                  :class="isGoalProven(goal) ? 'text-neutral-600' : 'text-neutral-950'"
+                  :class="isGoalProven(goal) ? 'text-neutral-600' : 'text-neutral-900'"
                 >
                   {{ getGoalText(goal) }}
                 </p>

@@ -652,7 +652,10 @@ export type GoalStatus = 'active' | 'in_progress' | 'proven' | 'completed' | 'ca
 export interface GoalItem {
   id: string
   task_id?: string
-  text: string
+  text?: string
+  title?: string
+  description?: string
+  methodology?: string
   label?: string
   is_primary?: boolean
   parent_goal_id?: string
