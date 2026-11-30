@@ -1908,8 +1908,22 @@ func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.Cha
 		return resp, err
 	}
 
+	recordTaskUsage := func(u agent.TokenUsage) {
+		tot := int64(u.TotalTokens)
+		if sum := int64(u.PromptTokens) + int64(u.CompletionTokens); sum > tot {
+			tot = sum
+		}
+		r.mu.Lock()
+		r.task.LLMRequests++
+		if tot > 0 {
+			r.task.LLMTotalTokens += tot
+		}
+		r.mu.Unlock()
+	}
+
 	resp, err := invoke(req)
 	if err == nil {
+		recordTaskUsage(resp.Usage)
 		if !didCompact {
 			breaker.RecordSuccess()
 		}
@@ -1927,7 +1941,11 @@ func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.Cha
 		compacted, _ := agent.CompactMessagesWithSkills(req.Messages, emergencyBudget, skillPrompt)
 		req.Messages = agent.EnsureToolCallPairing(compacted)
 		breaker.RecordCompaction()
-		return invoke(req)
+		retryResp, retryErr := invoke(req)
+		if retryErr == nil {
+			recordTaskUsage(retryResp.Usage)
+		}
+		return retryResp, retryErr
 	}
 
 	return resp, err

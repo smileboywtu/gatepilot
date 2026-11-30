@@ -31,6 +31,8 @@ type apiTask struct {
 	MaxQPS            float64  `json:"max_qps,omitempty"`
 	MaxRequests       int      `json:"max_requests"`
 	RequestsUsed      int      `json:"requests_used"`
+	LLMTotalTokens    int64    `json:"llm_total_tokens"`
+	LLMRequests       int64    `json:"llm_requests"`
 	WorkerConcurrency    int      `json:"worker_concurrency"`
 	TimeoutMinutes       int      `json:"timeout_minutes"`
 	WorkerTimeoutSeconds int      `json:"worker_timeout_seconds,omitempty"`
@@ -956,6 +958,8 @@ func (s *Server) toAPITask(t engine.Task) apiTask {
 		MaxQPS:            t.MaxQPS,
 		MaxRequests:       t.MaxRequests,
 		RequestsUsed:      t.RequestsUsed,
+		LLMTotalTokens:    t.LLMTotalTokens,
+		LLMRequests:       t.LLMRequests,
 		WorkerConcurrency:    t.WorkerConcurrency,
 		TimeoutMinutes:       t.TimeoutMinutes,
 		WorkerTimeoutSeconds: t.WorkerTimeoutSeconds,

@@ -150,6 +150,14 @@ const primaryTextDisplay = computed(
 
 const subGoals = computed<GoalItem[]>(() => props.goals.filter((g) => !isPrimaryGoal(g)))
 
+const subGoalCompletion = computed(() => {
+  const active = subGoals.value.filter((g) => (g.status || '').toLowerCase() !== 'cancelled')
+  const total = active.length
+  const proven = active.filter((g) => isGoalProven(g)).length
+  const percent = total > 0 ? Math.round((proven / total) * 100) : 0
+  return { proven, total, percent }
+})
+
 const provenSubGoalCount = computed(() => subGoals.value.filter((g) => isGoalProven(g)).length)
 
 // 编辑顶层突破目标
@@ -491,7 +499,36 @@ async function handleDeleteConstraint(item: ConstraintItem) {
           <div class="flex items-center gap-2">
             <Sparkles class="h-4 w-4 text-cyan-400" />
             <div>
-              <h3 class="text-sm font-semibold text-slate-100">战术子目标列表</h3>
+              <div class="flex items-center gap-2.5">
+                <h3 class="text-sm font-semibold text-slate-100">战术子目标列表</h3>
+                <div
+                  v-if="subGoalCompletion.total > 0"
+                  class="inline-flex items-center gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/80 px-2.5 py-0.5"
+                >
+                  <div class="h-1.5 w-16 overflow-hidden rounded-full bg-[#1E293B]">
+                    <div
+                      class="h-full rounded-full transition-all duration-300"
+                      :class="
+                        subGoalCompletion.percent >= 100
+                          ? 'bg-emerald-400'
+                          : subGoalCompletion.percent > 0
+                            ? 'bg-gradient-to-r from-[#06B6D4] to-[#10B981]'
+                            : 'bg-slate-600'
+                      "
+                      :style="{ width: `${subGoalCompletion.percent}%` }"
+                    />
+                  </div>
+                  <span
+                    class="font-mono-code text-[11px] font-semibold tabular-nums"
+                    :class="subGoalCompletion.percent >= 100 ? 'text-emerald-300' : 'text-cyan-300'"
+                  >
+                    {{ subGoalCompletion.percent }}%
+                  </span>
+                  <span class="font-mono-code text-[11px] text-slate-400 tabular-nums">
+                    {{ subGoalCompletion.proven }}/{{ subGoalCompletion.total }}
+                  </span>
+                </div>
+              </div>
               <p class="text-[11px] text-slate-400">
                 实时增删改战术子目标，Planner 将立即响应并调整 Worker 派发方向
               </p>

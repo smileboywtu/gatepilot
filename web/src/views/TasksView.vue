@@ -2,7 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowRight,
+  Clock,
   Copy,
+  Cpu,
   Pause,
   Play,
   Plus,
@@ -16,7 +18,7 @@ import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Table from '@/components/ui/Table.vue'
 import { listTasks, pauseTask, resumeTask, startTask, stopTask } from '@/api/client'
-import { TASK_STATUS_META, getTemplateName } from '@/api/fallbackData'
+import { TASK_STATUS_META } from '@/api/fallbackData'
 import { formatTime } from '@/lib/utils'
 import type { Task, TaskStatus, TestTemplate } from '@/api/types'
 
@@ -36,7 +38,39 @@ const keyword = ref('')
 const statusFilter = ref<'all' | TaskStatus>('all')
 const busyTaskId = ref<string | null>(null)
 const errorMsg = ref('')
+const nowTs = ref(Date.now())
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let clockTimer: ReturnType<typeof setInterval> | null = null
+
+function formatDuration(task: Task): string {
+  const startRaw = task.started_at || (task.status !== 'pending' ? task.created_at : '')
+  if (!startRaw) return '—'
+  const startMs = new Date(startRaw).getTime()
+  if (Number.isNaN(startMs)) return '—'
+  const endMs = task.finished_at
+    ? new Date(task.finished_at).getTime()
+    : task.status === 'running' || task.status === 'wrapping_up'
+      ? nowTs.value
+      : task.updated_at
+        ? new Date(task.updated_at).getTime()
+        : nowTs.value
+  const diffSec = Math.max(0, Math.floor((endMs - startMs) / 1000))
+  if (diffSec < 60) return `${diffSec}s`
+  const mins = Math.floor(diffSec / 60)
+  const secs = diffSec % 60
+  if (mins < 60) return `${mins}m ${String(secs).padStart(2, '0')}s`
+  const hrs = Math.floor(mins / 60)
+  const remMins = mins % 60
+  return `${hrs}h ${String(remMins).padStart(2, '0')}m`
+}
+
+function formatTokens(n?: number): string {
+  const v = n ?? 0
+  if (v <= 0) return '0'
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`
+  return String(v)
+}
 
 const hasActiveTasks = computed(() =>
   tasks.value.some((t) => t.status === 'running' || t.status === 'wrapping_up'),
@@ -65,14 +99,25 @@ function stopPolling() {
     clearInterval(pollTimer)
     pollTimer = null
   }
+  if (clockTimer) {
+    clearInterval(clockTimer)
+    clockTimer = null
+  }
 }
 
 watch(hasActiveTasks, (active) => {
-  if (active && !pollTimer) {
-    pollTimer = setInterval(() => {
-      loadTasks(true)
-    }, 5000)
-  } else if (!active) {
+  if (active) {
+    if (!pollTimer) {
+      pollTimer = setInterval(() => {
+        loadTasks(true)
+      }, 5000)
+    }
+    if (!clockTimer) {
+      clockTimer = setInterval(() => {
+        nowTs.value = Date.now()
+      }, 1000)
+    }
+  } else {
     stopPolling()
   }
 })
@@ -204,11 +249,11 @@ defineExpose({ refresh: () => loadTasks(false) })
         <tr class="border-b border-[#1E293B]">
           <th class="px-4 py-3 font-medium">任务名称 / 目标 URL</th>
           <th class="px-4 py-3 font-medium">状态</th>
-          <th class="px-4 py-3 font-medium">已选测试模板</th>
+          <th class="px-4 py-3 font-medium">持续时间</th>
+          <th class="px-4 py-3 font-medium">总 LLM 消耗</th>
           <th class="px-4 py-3 font-medium">发现数</th>
           <th class="px-4 py-3 font-medium">请求消耗</th>
-          <th class="px-4 py-3 font-medium">创建时间</th>
-          <th class="px-4 py-3 text-right font-medium">操作</th>
+          <th class="px-4 py-3 text-right font-medium">快捷控制</th>
         </tr>
       </thead>
       <tbody class="divide-y divide-[#1E293B] bg-[#020617]/70 text-xs">
@@ -247,32 +292,34 @@ defineExpose({ refresh: () => loadTasks(false) })
             </Badge>
           </td>
           <td class="px-4 py-2 align-middle">
-            <div class="flex max-w-[210px] items-center gap-1 overflow-hidden whitespace-nowrap">
-              <Badge
-                v-if="(task.template_ids || []).length > 0"
-                variant="slate"
-                class="max-w-[150px] truncate text-[10px]"
-                :title="(task.template_ids || []).map((id) => getTemplateName(id, templates)).join('、')"
-              >
-                {{ getTemplateName(task.template_ids[0], templates) }}
-              </Badge>
-              <Badge
-                v-if="(task.template_ids || []).length > 1"
-                variant="slate"
-                class="shrink-0 font-mono-code text-[10px] text-cyan-300"
-                :title="(task.template_ids || []).map((id) => getTemplateName(id, templates)).join('、')"
-              >
-                +{{ task.template_ids.length - 1 }}
-              </Badge>
+            <div
+              class="inline-flex items-center gap-1.5 font-mono-code text-xs tabular-nums"
+              :class="task.status === 'running' || task.status === 'wrapping_up' ? 'text-cyan-300' : 'text-slate-300'"
+              :title="`创建于 ${formatTime(task.created_at)}`"
+            >
+              <Clock class="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              <span>{{ formatDuration(task) }}</span>
             </div>
           </td>
-          <td class="px-4 py-3.5 font-mono-code">
+          <td class="px-4 py-2 align-middle">
+            <div
+              class="inline-flex items-center gap-1.5 font-mono-code text-xs text-slate-200 tabular-nums"
+              :title="`LLM 调用 ${task.llm_requests ?? 0} 次 · 共 ${(task.llm_total_tokens ?? 0).toLocaleString()} Tokens`"
+            >
+              <Cpu class="h-3.5 w-3.5 shrink-0 text-purple-400" />
+              <span>{{ formatTokens(task.llm_total_tokens) }}</span>
+              <span v-if="(task.llm_requests ?? 0) > 0" class="text-[10px] text-slate-500">
+                ({{ task.llm_requests }}次)
+              </span>
+            </div>
+          </td>
+          <td class="px-4 py-2 align-middle font-mono-code">
             <span :class="(task.findings_count ?? 0) > 0 ? 'font-semibold text-red-300' : 'text-slate-400'">
               {{ task.findings_count ?? 0 }}
             </span>
           </td>
-          <td class="px-4 py-3.5">
-            <div v-if="(task.max_requests ?? 0) > 0" class="w-28 space-y-1">
+          <td class="px-4 py-2 align-middle">
+            <div v-if="(task.max_requests ?? 0) > 0" class="w-24 space-y-1">
               <div class="flex justify-between font-mono-code text-[11px] text-slate-300">
                 <span>{{ task.requests_used ?? 0 }}</span>
                 <span class="text-slate-500">/ {{ task.max_requests }}</span>
@@ -286,20 +333,18 @@ defineExpose({ refresh: () => loadTasks(false) })
                 />
               </div>
             </div>
-            <div v-else class="flex items-center gap-1.5 font-mono-code text-xs text-slate-200">
+            <div v-else class="flex items-center gap-1 font-mono-code text-xs text-slate-200 tabular-nums">
               <span>{{ task.requests_used ?? 0 }}</span>
-              <span class="text-[10px] text-slate-500">次 · 不限</span>
+              <span class="text-[10px] text-slate-500">次</span>
             </div>
           </td>
-          <td class="px-4 py-3.5 font-mono-code text-[11px] text-slate-400">
-            {{ formatTime(task.created_at) }}
-          </td>
-          <td class="px-4 py-3.5 text-right" @click.stop>
-            <div class="inline-flex items-center gap-1.5">
+          <td class="px-4 py-2 text-right align-middle" @click.stop>
+            <div class="inline-flex items-center gap-1">
               <Button
                 v-if="task.status === 'pending' || task.status === 'failed'"
                 variant="cyan"
                 size="sm"
+                class="h-7 px-2 text-[11px]"
                 :disabled="busyTaskId === task.id"
                 @click="handleAction(task, 'start')"
               >
@@ -310,6 +355,8 @@ defineExpose({ refresh: () => loadTasks(false) })
                 v-if="task.status === 'running'"
                 variant="outline"
                 size="sm"
+                class="h-7 px-2 text-[11px]"
+                title="暂停任务"
                 :disabled="busyTaskId === task.id"
                 @click="handleAction(task, 'pause')"
               >
@@ -320,6 +367,8 @@ defineExpose({ refresh: () => loadTasks(false) })
                 v-if="task.status === 'paused'"
                 variant="emerald"
                 size="sm"
+                class="h-7 px-2 text-[11px]"
+                title="恢复任务"
                 :disabled="busyTaskId === task.id"
                 @click="handleAction(task, 'resume')"
               >
@@ -330,24 +379,32 @@ defineExpose({ refresh: () => loadTasks(false) })
                 v-if="task.status === 'running' || task.status === 'paused'"
                 variant="destructive"
                 size="sm"
+                class="h-7 px-2 text-[11px]"
+                title="停止任务"
                 :disabled="busyTaskId === task.id"
                 @click="handleAction(task, 'stop')"
               >
                 <Square class="h-3 w-3" />
-                <span>停止</span>
               </Button>
               <Button
                 variant="outline"
                 size="sm"
-                title="克隆此任务配置并打开新建弹窗"
+                class="h-7 px-2 text-[11px]"
+                title="复制此任务配置并打开新建弹窗"
                 @click="emit('cloneTask', task)"
               >
                 <Copy class="h-3 w-3" />
-                <span>克隆配置</span>
+                <span>复制</span>
               </Button>
-              <Button variant="ghost" size="sm" @click="emit('openTask', task.id)">
-                <span>工作台</span>
-                <ArrowRight class="h-3.5 w-3.5" />
+              <Button
+                variant="ghost"
+                size="sm"
+                class="h-7 px-2 text-[11px] text-cyan-300 hover:text-cyan-200"
+                title="进入任务控制台"
+                @click="emit('openTask', task.id)"
+              >
+                <span>控制台</span>
+                <ArrowRight class="h-3 w-3" />
               </Button>
             </div>
           </td>

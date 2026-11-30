@@ -61,6 +61,8 @@ export interface Task {
   max_qps?: number
   max_requests: number
   requests_used: number
+  llm_total_tokens?: number
+  llm_requests?: number
   dye_header?: string
   dye_value?: string
   worker_concurrency?: number

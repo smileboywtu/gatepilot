@@ -337,6 +337,8 @@ type Task struct {
 	WorkerProfileID    string               `json:"worker_profile_id,omitempty"`
 	RetesterProfileID  string               `json:"retester_profile_id,omitempty"`
 	RequestsUsed      int                  `json:"requests_used"`
+	LLMTotalTokens    int64                `json:"llm_total_tokens,omitempty"`
+	LLMRequests       int64                `json:"llm_requests,omitempty"`
 	Score             int                  `json:"score"`
 	Goals             []agent.GoalSpec     `json:"goals"`
 	Constraints       []agent.Constraint   `json:"constraints"`
