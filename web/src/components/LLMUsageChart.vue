@@ -56,7 +56,22 @@ function renderChart() {
   }
 
   const c = currentTheme.value.chart
-  const list = props.items.slice(0, 8)
+  // 按 profile_id（或 provider:model）合并重复条目，避免历史快照分裂显示多根同名柱子
+  const mergedMap = new Map<string, LLMUsageByModel>()
+  for (const item of props.items) {
+    const key = (item.profile_id || '').trim() || `${item.provider}:${item.model}`
+    const prev = mergedMap.get(key)
+    if (prev) {
+      prev.requests += item.requests || 0
+      prev.failed_requests += item.failed_requests || 0
+      prev.prompt_tokens += item.prompt_tokens || 0
+      prev.completion_tokens += item.completion_tokens || 0
+      prev.total_tokens += item.total_tokens || 0
+    } else {
+      mergedMap.set(key, { ...item })
+    }
+  }
+  const list = Array.from(mergedMap.values()).slice(0, 8)
   const labels = list.map((item) => item.profile_name || item.model)
   const promptData = list.map((item) => item.prompt_tokens)
   const completionData = list.map((item) => item.completion_tokens)

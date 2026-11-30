@@ -1027,15 +1027,19 @@ func (p *LLMPool) snapshotProfileLocked(prof *LLMProfile, now time.Time) LLMProf
 }
 
 // RecordUsage records token usage, latency, and error status for a profile and role.
+func usageModelKey(profileID, provider, model string) string {
+	if id := strings.TrimSpace(profileID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(provider) + ":" + strings.TrimSpace(model)
+}
+
 func (p *LLMPool) RecordUsage(prof LLMProfile, role string, usage TokenUsage, latencyMs int64, failed bool) {
 	roleKey := strings.ToLower(strings.TrimSpace(role))
 	if roleKey == "" {
 		roleKey = "default"
 	}
-	modelKey := prof.ID
-	if modelKey == "" {
-		modelKey = prof.Provider + ":" + prof.Model
-	}
+	modelKey := usageModelKey(prof.ID, prof.Provider, prof.Model)
 	totalTok := int64(usage.TotalTokens)
 	if totalTok == 0 && (usage.PromptTokens > 0 || usage.CompletionTokens > 0) {
 		totalTok = int64(usage.PromptTokens + usage.CompletionTokens)
@@ -1155,7 +1159,22 @@ func (p *LLMPool) RestoreUsage(snap LLMUsageSnapshot) {
 	p.modelUsage = make(map[string]*usageCounter, len(snap.ByModel))
 	p.modelOrder = make([]string, 0, len(snap.ByModel))
 	for _, m := range snap.ByModel {
-		key := m.ProfileID + "|" + m.Model
+		key := usageModelKey(m.ProfileID, m.Provider, m.Model)
+		if existing, ok := p.modelUsage[key]; ok {
+			existing.requests += m.Requests
+			existing.failedRequests += m.FailedRequests
+			existing.promptTokens += m.PromptTokens
+			existing.completionTokens += m.CompletionTokens
+			existing.totalTokens += m.TotalTokens
+			existing.totalLatencyMs += m.AvgLatencyMs * m.Requests
+			if m.ProfileName != "" {
+				existing.profileName = m.ProfileName
+			}
+			if m.Model != "" {
+				existing.model = m.Model
+			}
+			continue
+		}
 		p.modelUsage[key] = &usageCounter{
 			profileID:        m.ProfileID,
 			profileName:      m.ProfileName,
