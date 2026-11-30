@@ -670,10 +670,23 @@ func (m *Manager) PauseTask(taskID string) error {
 }
 
 // ResumeTask resumes a paused task.
+// ResumeTask resumes a previously paused task.
+// If the task was restored from persistence in paused state with no active goroutines,
+// ResumeTask cold-starts its Planner and Worker loops while preserving all historical state.
 func (m *Manager) ResumeTask(taskID string) error {
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return err
+	}
+	runner.mu.RLock()
+	needsColdStart := runner.task.Status == TaskStatusPaused && runner.plannerCancel == nil
+	runner.mu.RUnlock()
+	if needsColdStart {
+		client, err := m.resolveLLMClient()
+		if err != nil {
+			return err
+		}
+		return runner.start(client)
 	}
 	return runner.resume()
 }
@@ -1368,10 +1381,13 @@ type TaskRunner struct {
 
 func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	r.mu.Lock()
-	if r.task.Status == TaskStatusRunning || r.task.Status == TaskStatusPaused || r.task.Status == TaskStatusWrappingUp {
+	// Allow cold-starting a task restored from persistence in paused state (plannerCancel == nil).
+	if r.task.Status == TaskStatusRunning || r.task.Status == TaskStatusWrappingUp ||
+		(r.task.Status == TaskStatusPaused && r.plannerCancel != nil) {
 		r.mu.Unlock()
 		return ErrTaskRunning
 	}
+	isResumeColdStart := r.task.Status == TaskStatusPaused && r.plannerCancel == nil
 
 	settings := r.manager.GetSettings()
 	timeoutDur := r.timeoutOverride
@@ -1497,11 +1513,14 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	if timeoutMin > 0 {
 		timeoutLabel = fmt.Sprintf("%d 分钟", timeoutMin)
 	}
-	r.emitBroadcast("info", "lifecycle", "自主探索任务已启动", fmt.Sprintf("目标：%s，并发 Worker：%d，超时上限：%s", targetURL, workerCount, timeoutLabel), "engine")
-
-	// Round-0 Goal & Constraint Decomposer: runs before Round 1 Planner wakes when user provided
-	// a custom PrimaryObjective or non-empty Note.
-	_, _ = DecomposeGoalsAndConstraints(plannerCtx, r)
+	if isResumeColdStart {
+		r.emitBroadcast("info", "lifecycle", "任务已从重启暂停状态恢复运行", fmt.Sprintf("已重新拉起 Planner 与 %d 个并发 Worker，继续基于已有探索图推进", workerCount), "engine")
+	} else {
+		r.emitBroadcast("info", "lifecycle", "自主探索任务已启动", fmt.Sprintf("目标：%s，并发 Worker：%d，超时上限：%s", targetURL, workerCount, timeoutLabel), "engine")
+		// Round-0 Goal & Constraint Decomposer: runs before Round 1 Planner wakes when user provided
+		// a custom PrimaryObjective or non-empty Note.
+		_, _ = DecomposeGoalsAndConstraints(plannerCtx, r)
+	}
 
 	r.mu.RLock()
 	goalsCount = len(r.task.Goals)
