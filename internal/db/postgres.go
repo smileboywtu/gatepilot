@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -178,33 +179,64 @@ func (s *PostgresStore) SaveTraffic(ctx context.Context, rec TrafficRecord) erro
 }
 
 func (s *PostgresStore) ListTraffic(ctx context.Context, runID string, limit int) ([]TrafficRecord, error) {
+	recs, _, err := s.QueryTraffic(ctx, TrafficQuery{RunID: runID, Limit: limit})
+	return recs, err
+}
+
+func (s *PostgresStore) QueryTraffic(ctx context.Context, q TrafficQuery) ([]TrafficRecord, int, error) {
+	limit := q.Limit
 	if limit <= 0 {
 		limit = 100
 	}
-	var rows pgx.Rows
-	var err error
-	if runID != "" {
-		rows, err = s.pool.Query(ctx, `
-			SELECT id, project_id, run_id, step_id, asset_node_id, method, url,
-			       req_headers, req_body, status_code, resp_headers, resp_body,
-			       duration_ms, dyed, error_message, created_at
-			FROM traffic_records
-			WHERE run_id = $1
-			ORDER BY created_at DESC
-			LIMIT $2
-		`, runID, limit)
-	} else {
-		rows, err = s.pool.Query(ctx, `
-			SELECT id, project_id, run_id, step_id, asset_node_id, method, url,
-			       req_headers, req_body, status_code, resp_headers, resp_body,
-			       duration_ms, dyed, error_message, created_at
-			FROM traffic_records
-			ORDER BY created_at DESC
-			LIMIT $1
-		`, limit)
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
 	}
+
+	conds := make([]string, 0, 3)
+	args := make([]any, 0, 5)
+	addArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	if runID := strings.TrimSpace(q.RunID); runID != "" {
+		conds = append(conds, fmt.Sprintf("run_id = %s", addArg(runID)))
+	}
+	if method := strings.ToUpper(strings.TrimSpace(q.Method)); method != "" && method != "ALL" {
+		conds = append(conds, fmt.Sprintf("UPPER(method) = %s", addArg(method)))
+	}
+	if search := strings.TrimSpace(q.Search); search != "" {
+		ph := addArg("%" + search + "%")
+		conds = append(conds, fmt.Sprintf("(url ILIKE %s OR id ILIKE %s)", ph, ph))
+	}
+
+	whereSQL := ""
+	if len(conds) > 0 {
+		whereSQL = "WHERE " + strings.Join(conds, " AND ")
+	}
+
+	var total int
+	countSQL := "SELECT COUNT(*) FROM traffic_records " + whereSQL
+	if err := s.pool.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	limitPH := addArg(limit)
+	offsetPH := addArg(offset)
+	querySQL := fmt.Sprintf(`
+		SELECT id, project_id, run_id, step_id, asset_node_id, method, url,
+		       req_headers, req_body, status_code, resp_headers, resp_body,
+		       duration_ms, dyed, error_message, created_at
+		FROM traffic_records
+		%s
+		ORDER BY created_at DESC
+		LIMIT %s OFFSET %s
+	`, whereSQL, limitPH, offsetPH)
+
+	rows, err := s.pool.Query(ctx, querySQL, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -217,13 +249,13 @@ func (s *PostgresStore) ListTraffic(ctx context.Context, runID string, limit int
 			&reqH, &rec.ReqBody, &rec.StatusCode, &respH, &rec.RespBody,
 			&rec.DurationMs, &rec.Dyed, &rec.ErrorMessage, &rec.CreatedAt,
 		); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		_ = json.Unmarshal(reqH, &rec.ReqHeaders)
 		_ = json.Unmarshal(respH, &rec.RespHeaders)
 		out = append(out, rec)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 func (s *PostgresStore) SaveState(ctx context.Context, key string, data []byte) error {

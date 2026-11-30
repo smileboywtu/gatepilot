@@ -22,7 +22,7 @@ import {
   getTaskFindings,
   listBroadcasts,
   listTasks,
-  listTraffic,
+  listTrafficPage,
 } from '@/api/client'
 import {
   BROADCAST_CATEGORY_META,
@@ -70,10 +70,10 @@ function formatNumber(n: number): string {
 async function loadDashboard() {
   loading.value = true
   try {
-    const [taskList, assetGraph, trafficList, broadcastList, usageRes] = await Promise.all([
+    const [taskList, assetGraph, trafficPage, broadcastList, usageRes] = await Promise.all([
       listTasks().catch(() => []),
       getAssetGraph().catch(() => ({ nodes: [], edges: [] })),
-      listTraffic().catch(() => []),
+      listTrafficPage({ page: 1, pageSize: 1 }).catch(() => ({ records: [], total: 0, limit: 1, offset: 0 })),
       listBroadcasts(30).catch(() => []),
       getLLMUsage().catch(() => ({
         total: { requests: 0, failed_requests: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
@@ -83,7 +83,7 @@ async function loadDashboard() {
     ])
     tasks.value = taskList
     assetsCount.value = assetGraph.nodes.length
-    trafficCount.value = trafficList.length
+    trafficCount.value = trafficPage.total
     broadcasts.value = broadcastList
     llmUsage.value = usageRes
 

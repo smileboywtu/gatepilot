@@ -272,17 +272,34 @@ type apiTrafficRecord struct {
 }
 
 func (s *Server) handleListTraffic(w http.ResponseWriter, r *http.Request) {
-	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	q := r.URL.Query()
+	taskID := strings.TrimSpace(q.Get("task_id"))
 	if taskID == "" {
-		taskID = strings.TrimSpace(r.URL.Query().Get("run_id"))
+		taskID = strings.TrimSpace(q.Get("run_id"))
 	}
 	limit := 100
-	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 && n <= 500 {
 			limit = n
 		}
 	}
-	records, err := s.store.ListTraffic(r.Context(), taskID, limit)
+	offset := 0
+	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+		if n, err := strconv.Atoi(rawOffset); err == nil && n >= 0 {
+			offset = n
+		}
+	} else if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+		if p, err := strconv.Atoi(rawPage); err == nil && p >= 1 {
+			offset = (p - 1) * limit
+		}
+	}
+	records, total, err := s.store.QueryTraffic(r.Context(), db.TrafficQuery{
+		RunID:  taskID,
+		Search: strings.TrimSpace(q.Get("search")),
+		Method: strings.TrimSpace(q.Get("method")),
+		Limit:  limit,
+		Offset: offset,
+	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -291,7 +308,12 @@ func (s *Server) handleListTraffic(w http.ResponseWriter, r *http.Request) {
 	for _, rec := range records {
 		out = append(out, toAPITrafficRecord(rec))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"records": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"records": out,
+		"total":   total,
+		"limit":   limit,
+		"offset":  offset,
+	})
 }
 
 func toAPITrafficRecord(rec db.TrafficRecord) apiTrafficRecord {

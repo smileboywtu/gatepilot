@@ -169,17 +169,19 @@ const prunedGraph = computed(() => {
 
   for (const e of props.edges) {
     if (!keptIds.has(e.source) || !keptIds.has(e.target)) continue
-    const rel = String(e.relation || e.label || '').toLowerCase().trim()
-    const targetNode = nodeById.get(e.target)
-    const targetKind = targetNode ? normalizeNodeKind(targetNode) : ''
-    // 裁剪指向目标的回边（如 proves / 探索产出回指 goal），保持严格单向无环 DAG，避免飞线回绕
-    if (rel === 'proves' || (targetKind === 'goal' && e.source !== ROOT_ID)) {
+    const sourceNode = nodeById.get(e.source)
+    const sourceKind = sourceNode ? normalizeNodeKind(sourceNode) : ''
+    // 裁剪从已证目标出发指回 Intent/其他节点的回边（如 goal -> intent），
+    // 保留 fact/finding --(proves)--> goal 的正向证明链路，使已证目标自然落在最右侧叶子节点
+    if (sourceKind === 'goal') {
       continue
     }
     addEdge(e.source, e.target, e.relation || e.label || '', e.id)
   }
 
   // 为孤立节点挂接清晰的上游因果父节点（优先 metadata.intent_id，其次 root）
+  const firstEvidenceId =
+    keptNodes.find((n) => n.kind === 'finding')?.id || keptNodes.find((n) => n.kind === 'fact')?.id
   for (const item of keptNodes) {
     if (item.id === ROOT_ID) continue
     if ((incomingCount.get(item.id) || 0) > 0) continue
@@ -189,6 +191,8 @@ const prunedGraph = computed(() => {
 
     if ((item.kind === 'fact' || item.kind === 'finding') && intentRef && keptIds.has(intentRef)) {
       addEdge(intentRef, item.id, 'yields')
+    } else if (item.kind === 'goal' && firstEvidenceId) {
+      addEdge(firstEvidenceId, item.id, 'proves')
     } else {
       addEdge(ROOT_ID, item.id, item.kind === 'hint' ? 'starts' : 'spawns')
     }

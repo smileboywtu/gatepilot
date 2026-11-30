@@ -60,7 +60,7 @@ import {
   listLLMProfiles,
   listTaskApprovals,
   listTaskChat,
-  listTraffic,
+  listTrafficPage,
   pauseTask,
   resumeTask,
   retestFinding,
@@ -141,6 +141,8 @@ const assetGraphLoading = ref(false)
 const selectedTaskAssetId = ref<string | null>(null)
 const findings = ref<Finding[]>([])
 const trafficRecords = ref<TrafficRecord[]>([])
+const trafficTotal = ref(0)
+const trafficFilteredTotal = ref(0)
 
 // 两层目标与红线约束、高危拦截审批、MainAgent 主控对话
 const goals = ref<GoalItem[]>([])
@@ -176,35 +178,48 @@ const trafficSearch = ref('')
 const trafficMethodFilter = ref('all')
 const trafficPage = ref(1)
 const trafficPageSize = ref(25)
+let trafficSearchTimer: ReturnType<typeof setTimeout> | null = null
 
-const filteredTaskTraffic = computed(() => {
-  const q = trafficSearch.value.trim().toLowerCase()
-  return trafficRecords.value.filter((rec) => {
-    if (trafficMethodFilter.value !== 'all' && rec.method.toUpperCase() !== trafficMethodFilter.value) {
-      return false
+async function loadTaskTrafficPage() {
+  try {
+    const res = await listTrafficPage({
+      taskId: props.taskId,
+      page: trafficPage.value,
+      pageSize: trafficPageSize.value,
+      search: trafficSearch.value,
+      method: trafficMethodFilter.value,
+    })
+    trafficRecords.value = res.records
+    trafficFilteredTotal.value = res.total
+    if (!trafficSearch.value.trim() && trafficMethodFilter.value === 'all') {
+      trafficTotal.value = res.total
     }
-    if (!q) return true
-    return (
-      rec.url.toLowerCase().includes(q) ||
-      String(rec.status_code).includes(q) ||
-      (rec.request_body || '').toLowerCase().includes(q) ||
-      (rec.response_body || '').toLowerCase().includes(q)
-    )
-  })
-})
+  } catch {
+    // 保持当前列表
+  }
+}
 
 const trafficTotalPages = computed(() =>
-  Math.max(1, Math.ceil(filteredTaskTraffic.value.length / trafficPageSize.value)),
+  Math.max(1, Math.ceil(trafficFilteredTotal.value / trafficPageSize.value)),
 )
 
-const paginatedTaskTraffic = computed(() => {
-  const page = Math.min(trafficPage.value, trafficTotalPages.value)
-  const start = (page - 1) * trafficPageSize.value
-  return filteredTaskTraffic.value.slice(start, start + trafficPageSize.value)
+const paginatedTaskTraffic = computed(() => trafficRecords.value)
+
+watch([trafficMethodFilter, trafficPageSize], () => {
+  trafficPage.value = 1
+  loadTaskTrafficPage()
 })
 
-watch([trafficSearch, trafficMethodFilter, trafficPageSize], () => {
-  trafficPage.value = 1
+watch(trafficSearch, () => {
+  if (trafficSearchTimer) clearTimeout(trafficSearchTimer)
+  trafficSearchTimer = setTimeout(() => {
+    trafficPage.value = 1
+    loadTaskTrafficPage()
+  }, 250)
+})
+
+watch(trafficPage, () => {
+  loadTaskTrafficPage()
 })
 const exportMenuOpen = ref(false)
 const exportMenuRef = ref<HTMLElement | null>(null)
@@ -264,7 +279,7 @@ const tabs = computed<TabItem[]>(() => [
   },
   { id: 'graph', label: '探索链路', badge: graphData.value.nodes.length },
   { id: 'findings', label: '发现复测', badge: findings.value.length },
-  { id: 'traffic', label: '流量录制', badge: trafficRecords.value.length },
+  { id: 'traffic', label: '流量录制', badge: trafficTotal.value },
 ])
 
 const shortTargetUrl = computed(() => {
@@ -976,7 +991,13 @@ async function loadAll() {
         getTask(props.taskId),
         getTaskGraph(props.taskId).catch(() => ({ nodes: [], edges: [], anchors: [] })),
         getTaskFindings(props.taskId).catch(() => []),
-        listTraffic(props.taskId).catch(() => []),
+        listTrafficPage({
+          taskId: props.taskId,
+          page: trafficPage.value,
+          pageSize: trafficPageSize.value,
+          search: trafficSearch.value,
+          method: trafficMethodFilter.value,
+        }).catch(() => ({ records: [], total: 0, limit: trafficPageSize.value, offset: 0 })),
         getTaskGoals(props.taskId).catch(() => ({ goals: [], constraints: [] })),
         listTaskApprovals(props.taskId).catch(() => ({ approvals: [], intercept_mode: 'off' as InterceptMode })),
         listTaskChat(props.taskId).catch(() => []),
@@ -995,7 +1016,11 @@ async function loadAll() {
     )
     graphData.value = graph
     findings.value = findingList.length ? findingList : detail.findings || []
-    trafficRecords.value = traffic
+    trafficRecords.value = traffic.records
+    trafficFilteredTotal.value = traffic.total
+    if (!trafficSearch.value.trim() && trafficMethodFilter.value === 'all') {
+      trafficTotal.value = traffic.total
+    }
     goals.value = goalsRes.goals
     constraints.value = goalsRes.constraints
     approvals.value = approvalsRes.approvals
@@ -1099,7 +1124,18 @@ async function refreshGraphAndFindings() {
     const [graph, findingList, traffic, globalAssets] = await Promise.all([
       getTaskGraph(props.taskId).catch(() => graphData.value),
       getTaskFindings(props.taskId).catch(() => findings.value),
-      listTraffic(props.taskId).catch(() => trafficRecords.value),
+      listTrafficPage({
+        taskId: props.taskId,
+        page: trafficPage.value,
+        pageSize: trafficPageSize.value,
+        search: trafficSearch.value,
+        method: trafficMethodFilter.value,
+      }).catch(() => ({
+        records: trafficRecords.value,
+        total: trafficFilteredTotal.value,
+        limit: trafficPageSize.value,
+        offset: (trafficPage.value - 1) * trafficPageSize.value,
+      })),
       getAssetGraph().catch(() => ({ nodes: assetGraphNodes.value, edges: assetGraphEdges.value })),
     ])
     if (
@@ -1112,8 +1148,16 @@ async function refreshGraphAndFindings() {
     if (findingList.length !== findings.value.length || findingList[0]?.id !== findings.value[0]?.id) {
       findings.value = findingList
     }
-    if (traffic.length !== trafficRecords.value.length || traffic[0]?.id !== trafficRecords.value[0]?.id) {
-      trafficRecords.value = traffic
+    if (
+      traffic.total !== trafficFilteredTotal.value ||
+      traffic.records.length !== trafficRecords.value.length ||
+      traffic.records[0]?.id !== trafficRecords.value[0]?.id
+    ) {
+      trafficRecords.value = traffic.records
+      trafficFilteredTotal.value = traffic.total
+      if (!trafficSearch.value.trim() && trafficMethodFilter.value === 'all') {
+        trafficTotal.value = traffic.total
+      }
     }
     if (
       globalAssets.nodes.length !== assetGraphNodes.value.length ||
@@ -1274,13 +1318,23 @@ function openTrafficRecord(rec: TrafficRecord) {
   drawerOpen.value = true
 }
 
-function openTrafficById(trafficId: string) {
+async function openTrafficById(trafficId: string) {
   const found = trafficRecords.value.find((r) => r.id === trafficId)
   if (found) {
     openTrafficRecord(found)
-  } else {
-    activeTab.value = 'traffic'
+    return
   }
+  try {
+    const res = await listTrafficPage({ taskId: props.taskId, search: trafficId, page: 1, pageSize: 5 })
+    const remote = res.records.find((r) => r.id === trafficId)
+    if (remote) {
+      openTrafficRecord(remote)
+      return
+    }
+  } catch {
+    // fallback to traffic tab
+  }
+  activeTab.value = 'traffic'
 }
 
 onMounted(() => {
@@ -2387,7 +2441,7 @@ onBeforeUnmount(() => {
           <Radio class="h-4 w-4 text-cyan-400" />
           <h2 class="text-sm font-semibold text-slate-100">任务流量录制</h2>
           <Badge variant="slate" class="font-mono-code text-[10px]">
-            {{ filteredTaskTraffic.length }} / {{ trafficRecords.length }}
+            {{ trafficFilteredTotal }} / {{ trafficTotal }}
           </Badge>
         </div>
 
@@ -2424,7 +2478,7 @@ onBeforeUnmount(() => {
 
       <div v-if="!paginatedTaskTraffic.length" class="py-12 text-center">
         <div class="text-sm font-medium text-slate-300">
-          {{ trafficRecords.length ? '未匹配到符合条件的流量记录' : '当前任务暂无录制流量' }}
+          {{ trafficTotal ? '未匹配到符合条件的流量记录' : '当前任务暂无录制流量' }}
         </div>
         <p class="mt-1 text-xs text-slate-500">所有经由 Worker 发出的探测请求都会自动携带染色头并脱敏记录。</p>
       </div>
@@ -2473,11 +2527,11 @@ onBeforeUnmount(() => {
 
       <!-- 流量分页栏 -->
       <div
-        v-if="filteredTaskTraffic.length > 0"
+        v-if="trafficFilteredTotal > 0"
         class="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E293B] pt-2.5 text-xs text-slate-400"
       >
         <span>
-          共 <strong class="font-mono-code text-slate-200">{{ filteredTaskTraffic.length }}</strong> 条流量，
+          共 <strong class="font-mono-code text-slate-200">{{ trafficFilteredTotal }}</strong> 条流量，
           第 <strong class="font-mono-code text-slate-200">{{ Math.min(trafficPage, trafficTotalPages) }}</strong> /
           <strong class="font-mono-code text-slate-200">{{ trafficTotalPages }}</strong> 页
           （点击任意行查看脱敏报文与 cURL 回放）

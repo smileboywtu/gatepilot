@@ -7,12 +7,13 @@ import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Table from '@/components/ui/Table.vue'
 import TrafficReplayDrawer from '@/components/TrafficReplayDrawer.vue'
-import { listTraffic } from '@/api/client'
+import { listTrafficPage } from '@/api/client'
 import { formatTime } from '@/lib/utils'
 import type { TrafficRecord } from '@/api/types'
 
 const loading = ref(false)
 const records = ref<TrafficRecord[]>([])
+const totalCount = ref(0)
 const keyword = ref('')
 const methodFilter = ref('all')
 const statusFilter = ref('all')
@@ -20,43 +21,52 @@ const selectedRecord = ref<TrafficRecord | null>(null)
 const drawerOpen = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(25)
+let searchTimer: ReturnType<typeof setTimeout> | null = null
 
 async function loadTraffic() {
   loading.value = true
   try {
-    records.value = await listTraffic()
+    const res = await listTrafficPage({
+      page: currentPage.value,
+      pageSize: pageSize.value,
+      search: keyword.value,
+      method: methodFilter.value,
+    })
+    records.value = res.records
+    totalCount.value = res.total
   } finally {
     loading.value = false
   }
 }
 
 const filteredRecords = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
   return records.value.filter((rec) => {
-    if (methodFilter.value !== 'all' && rec.method.toUpperCase() !== methodFilter.value) return false
     if (statusFilter.value === '2xx' && (rec.status_code < 200 || rec.status_code >= 300)) return false
     if (statusFilter.value === '429_403' && rec.status_code !== 429 && rec.status_code !== 403) return false
     if (statusFilter.value === '4xx_5xx' && rec.status_code < 400) return false
-    if (!kw) return true
-    return (
-      rec.url.toLowerCase().includes(kw) ||
-      (rec.task_id || '').toLowerCase().includes(kw) ||
-      (rec.request_body || '').toLowerCase().includes(kw) ||
-      (rec.response_body || '').toLowerCase().includes(kw)
-    )
+    return true
   })
 })
 
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredRecords.value.length / pageSize.value)))
+const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize.value)))
 
-const paginatedRecords = computed(() => {
-  const page = Math.min(currentPage.value, totalPages.value)
-  const start = (page - 1) * pageSize.value
-  return filteredRecords.value.slice(start, start + pageSize.value)
+const paginatedRecords = computed(() => filteredRecords.value)
+
+watch([methodFilter, pageSize], () => {
+  currentPage.value = 1
+  loadTraffic()
 })
 
-watch([keyword, methodFilter, statusFilter, pageSize], () => {
-  currentPage.value = 1
+watch(keyword, () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    currentPage.value = 1
+    loadTraffic()
+  }, 250)
+})
+
+watch(currentPage, () => {
+  loadTraffic()
 })
 
 function openReplay(rec: TrafficRecord) {
@@ -187,12 +197,12 @@ onMounted(() => {
 
     <!-- 全局流量分页栏 -->
     <div
-      v-if="filteredRecords.length > 0"
+      v-if="totalCount > 0"
       class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/75 px-4 py-2.5 text-xs text-slate-400"
     >
       <div class="flex items-center gap-3">
         <span>
-          共 <strong class="font-mono-code text-slate-200">{{ filteredRecords.length }}</strong> 条流量，
+          共 <strong class="font-mono-code text-slate-200">{{ totalCount }}</strong> 条流量，
           第 <strong class="font-mono-code text-slate-200">{{ Math.min(currentPage, totalPages) }}</strong> /
           <strong class="font-mono-code text-slate-200">{{ totalPages }}</strong> 页
         </span>

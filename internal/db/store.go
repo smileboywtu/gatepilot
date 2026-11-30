@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 )
@@ -46,6 +47,15 @@ type TrafficRecord struct {
 	CreatedAt    time.Time           `json:"created_at"`
 }
 
+// TrafficQuery defines server-side filtering and pagination parameters for traffic records.
+type TrafficQuery struct {
+	RunID  string
+	Search string
+	Method string
+	Limit  int
+	Offset int
+}
+
 // Store abstracts persistence across PostgreSQL and in-memory backends.
 type Store interface {
 	CreateProject(ctx context.Context, p Project) error
@@ -54,6 +64,7 @@ type Store interface {
 
 	SaveTraffic(ctx context.Context, rec TrafficRecord) error
 	ListTraffic(ctx context.Context, runID string, limit int) ([]TrafficRecord, error)
+	QueryTraffic(ctx context.Context, q TrafficQuery) ([]TrafficRecord, int, error)
 
 	SaveState(ctx context.Context, key string, data []byte) error
 	LoadState(ctx context.Context, key string) ([]byte, error)
@@ -123,20 +134,51 @@ func (m *MemStore) SaveTraffic(_ context.Context, rec TrafficRecord) error {
 }
 
 func (m *MemStore) ListTraffic(_ context.Context, runID string, limit int) ([]TrafficRecord, error) {
+	recs, _, err := m.QueryTraffic(context.Background(), TrafficQuery{RunID: runID, Limit: limit})
+	return recs, err
+}
+
+func (m *MemStore) QueryTraffic(_ context.Context, q TrafficQuery) ([]TrafficRecord, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	limit := q.Limit
 	if limit <= 0 {
 		limit = 100
 	}
-	out := make([]TrafficRecord, 0, min(limit, len(m.traffic)))
-	for i := len(m.traffic) - 1; i >= 0 && len(out) < limit; i-- {
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	runID := strings.TrimSpace(q.RunID)
+	method := strings.ToUpper(strings.TrimSpace(q.Method))
+	search := strings.ToLower(strings.TrimSpace(q.Search))
+
+	matched := make([]TrafficRecord, 0, len(m.traffic))
+	for i := len(m.traffic) - 1; i >= 0; i-- {
 		rec := m.traffic[i]
 		if runID != "" && rec.RunID != runID {
 			continue
 		}
-		out = append(out, rec)
+		if method != "" && method != "ALL" && strings.ToUpper(rec.Method) != method {
+			continue
+		}
+		if search != "" {
+			if !strings.Contains(strings.ToLower(rec.URL), search) &&
+				!strings.Contains(strings.ToLower(rec.ID), search) &&
+				!strings.Contains(strings.ToLower(rec.Method), search) {
+				continue
+			}
+		}
+		matched = append(matched, rec)
 	}
-	return out, nil
+	total := len(matched)
+	if offset >= total {
+		return []TrafficRecord{}, total, nil
+	}
+	end := min(offset+limit, total)
+	out := make([]TrafficRecord, end-offset)
+	copy(out, matched[offset:end])
+	return out, total, nil
 }
 
 func (m *MemStore) SaveState(_ context.Context, key string, data []byte) error {

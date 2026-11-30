@@ -293,11 +293,43 @@ export async function importAssets(input: ImportAssetInput): Promise<ImportAsset
   })
 }
 
+export interface TrafficPageResponse {
+  records: TrafficRecord[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export async function listTrafficPage(params?: {
+  taskId?: string
+  page?: number
+  pageSize?: number
+  search?: string
+  method?: string
+}): Promise<TrafficPageResponse> {
+  const qs = new URLSearchParams()
+  if (params?.taskId) qs.set('task_id', params.taskId)
+  if (params?.page && params.page > 0) qs.set('page', String(params.page))
+  if (params?.pageSize && params.pageSize > 0) qs.set('limit', String(params.pageSize))
+  if (params?.search?.trim()) qs.set('search', params.search.trim())
+  if (params?.method && params.method !== 'all') qs.set('method', params.method)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const data = await requestJson<Partial<TrafficPageResponse> | TrafficRecord[]>(`/api/v1/traffic${suffix}`)
+  if (Array.isArray(data)) {
+    return { records: data, total: data.length, limit: data.length || 100, offset: 0 }
+  }
+  const records = data.records ?? []
+  return {
+    records,
+    total: typeof data.total === 'number' ? data.total : records.length,
+    limit: typeof data.limit === 'number' ? data.limit : params?.pageSize || 100,
+    offset: typeof data.offset === 'number' ? data.offset : 0,
+  }
+}
+
 export async function listTraffic(taskId?: string): Promise<TrafficRecord[]> {
-  const query = taskId ? `?task_id=${encodeURIComponent(taskId)}` : ''
-  const data = await requestJson<{ records?: TrafficRecord[] } | TrafficRecord[]>(`/api/v1/traffic${query}`)
-  if (Array.isArray(data)) return data
-  return data.records ?? []
+  const page = await listTrafficPage({ taskId, page: 1, pageSize: 200 })
+  return page.records
 }
 
 // Multi-Profile LLM Pool & Routing APIs
