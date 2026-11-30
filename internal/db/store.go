@@ -92,6 +92,14 @@ type Store interface {
 	RecordFindingStatusHistory(ctx context.Context, rec FindingStatusHistoryRecord) (bool, error)
 	ListFindingStatusHistory(ctx context.Context, findingID string) ([]FindingStatusHistoryRecord, error)
 
+	// Persistent worker process traces (dual summary + detail)
+	AppendWorkerTrace(ctx context.Context, rec WorkerTraceRecord) error
+	ListWorkerTraces(ctx context.Context, taskID, intentID string, limit int) ([]WorkerTraceRecord, error)
+	SearchWorkerTraces(ctx context.Context, taskID, intentID, excludeIntentID, query string, limit int) ([]WorkerTraceRecord, error)
+	GetWorkerTraceDetails(ctx context.Context, taskID, intentID string, stepIDs []string) ([]WorkerTraceRecord, error)
+	GetWorkerTraceOutput(ctx context.Context, taskID, intentID string) (*WorkerTraceRecord, error)
+	CountWorkerTracesByTask(ctx context.Context, taskID string) (map[string]WorkerTraceStats, error)
+
 	Close()
 }
 
@@ -110,19 +118,23 @@ type MemStore struct {
 	findings         map[string]CentralFinding
 	findingHist      map[string]FindingStatusHistoryRecord
 	findingHistOrder []string
+	workerTraces     []WorkerTraceRecord
+	workerTraceKeys  map[string]struct{}
+	workerTraceSeq   int64
 }
 
 func NewMemStore() *MemStore {
 	return &MemStore{
-		projects:       make(map[string]Project),
-		kvState:        make(map[string][]byte),
-		targets:        make(map[string]TargetRecord),
-		targetByDomain: make(map[string]string),
-		taskTargets:    make(map[string]TaskTargetRecord),
-		runs:           make(map[string]AssessmentRunRecord),
-		taskAssets:     make(map[string]TaskAssetRecord),
-		findings:       make(map[string]CentralFinding),
-		findingHist:    make(map[string]FindingStatusHistoryRecord),
+		projects:        make(map[string]Project),
+		kvState:         make(map[string][]byte),
+		targets:         make(map[string]TargetRecord),
+		targetByDomain:  make(map[string]string),
+		taskTargets:     make(map[string]TaskTargetRecord),
+		runs:            make(map[string]AssessmentRunRecord),
+		taskAssets:      make(map[string]TaskAssetRecord),
+		findings:        make(map[string]CentralFinding),
+		findingHist:     make(map[string]FindingStatusHistoryRecord),
+		workerTraceKeys: make(map[string]struct{}),
 	}
 }
 

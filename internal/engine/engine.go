@@ -3164,6 +3164,21 @@ func isIgnoredTraceKind(kind string) bool {
 	}
 }
 
+func traceRecordToEntry(rec db.WorkerTraceRecord) agent.TraceEntry {
+	return agent.TraceEntry{
+		StepID:    rec.StepID,
+		WorkerID:  rec.WorkerID,
+		IntentID:  rec.IntentID,
+		Kind:      rec.Kind,
+		ToolName:  rec.ToolName,
+		IsError:   rec.IsError,
+		Arguments: rec.Arguments,
+		Summary:   rec.Summary,
+		Detail:    rec.Detail,
+		Timestamp: rec.CreatedAt,
+	}
+}
+
 func (r *TaskRunner) SearchTraces(excludeIntentID, keyword string, limit int) []agent.TraceEntry {
 	kw := strings.ToLower(strings.TrimSpace(keyword))
 	excl := strings.TrimSpace(excludeIntentID)
@@ -3173,6 +3188,20 @@ func (r *TaskRunner) SearchTraces(excludeIntentID, keyword string, limit int) []
 	if limit > 50 {
 		limit = 50
 	}
+
+	if r.manager != nil && r.manager.store != nil {
+		r.mu.RLock()
+		taskID := r.task.ID
+		r.mu.RUnlock()
+		if recs, err := r.manager.store.SearchWorkerTraces(context.Background(), taskID, "", excl, keyword, limit); err == nil {
+			out := make([]agent.TraceEntry, 0, len(recs))
+			for _, rec := range recs {
+				out = append(out, projectTraceSummary(traceRecordToEntry(rec)))
+			}
+			return out
+		}
+	}
+
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -3220,6 +3249,7 @@ func projectTraceSummary(tr agent.TraceEntry) agent.TraceEntry {
 
 func (r *TaskRunner) appendTrace(entry agent.TraceEntry) {
 	r.mu.Lock()
+	taskID := r.task.ID
 	if r.intentStepSeq == nil {
 		r.intentStepSeq = make(map[string]int)
 	}
@@ -3230,6 +3260,9 @@ func (r *TaskRunner) appendTrace(entry agent.TraceEntry) {
 	if strings.TrimSpace(entry.Kind) == "" {
 		entry.Kind = "tool_result"
 	}
+	if entry.Timestamp.IsZero() {
+		entry.Timestamp = time.Now().UTC()
+	}
 	if entry.Detail != "" {
 		entry.Detail = boundUTF8Bytes(entry.Detail, maxTraceDetailBytes)
 	}
@@ -3238,6 +3271,24 @@ func (r *TaskRunner) appendTrace(entry agent.TraceEntry) {
 		r.traces = r.traces[len(r.traces)-maxTraceEntriesInMemory:]
 	}
 	r.mu.Unlock()
+
+	if r.manager != nil && r.manager.store != nil && taskID != "" && entry.IntentID != "" {
+		if err := r.manager.store.AppendWorkerTrace(context.Background(), db.WorkerTraceRecord{
+			TaskID:    taskID,
+			IntentID:  entry.IntentID,
+			StepID:    entry.StepID,
+			WorkerID:  entry.WorkerID,
+			Kind:      entry.Kind,
+			ToolName:  entry.ToolName,
+			IsError:   entry.IsError,
+			Arguments: entry.Arguments,
+			Summary:   entry.Summary,
+			Detail:    entry.Detail,
+			CreatedAt: entry.Timestamp,
+		}); err != nil {
+			log.Printf("store: AppendWorkerTrace(%s/%s/%s) failed: %v", taskID, entry.IntentID, entry.StepID, err)
+		}
+	}
 }
 
 // --- Planner Loop ---

@@ -829,14 +829,39 @@ func (r *TaskRunner) toolListWorkerTraces(ctx context.Context, rawArgs string) s
 
 	r.mu.RLock()
 	taskID := r.task.ID
-	stepsByIntent := make(map[string][]agent.TraceEntry)
-	for _, tr := range r.traces {
-		if isIgnoredTraceKind(tr.Kind) {
-			continue
-		}
-		stepsByIntent[tr.IntentID] = append(stepsByIntent[tr.IntentID], tr)
-	}
 	r.mu.RUnlock()
+
+	var statsByIntent map[string]db.WorkerTraceStats
+	var matchedStepIntents map[string]bool
+	useStore := r.manager != nil && r.manager.store != nil
+	if useStore {
+		if stats, err := r.manager.store.CountWorkerTracesByTask(ctx, taskID); err == nil {
+			statsByIntent = stats
+			if q != "" {
+				if hits, sErr := r.manager.store.SearchWorkerTraces(ctx, taskID, "", "", args.Query, 200); sErr == nil {
+					matchedStepIntents = make(map[string]bool, len(hits))
+					for _, h := range hits {
+						matchedStepIntents[h.IntentID] = true
+					}
+				}
+			}
+		} else {
+			useStore = false
+		}
+	}
+
+	var stepsByIntent map[string][]agent.TraceEntry
+	if !useStore {
+		r.mu.RLock()
+		stepsByIntent = make(map[string][]agent.TraceEntry)
+		for _, tr := range r.traces {
+			if isIgnoredTraceKind(tr.Kind) {
+				continue
+			}
+			stepsByIntent[tr.IntentID] = append(stepsByIntent[tr.IntentID], tr)
+		}
+		r.mu.RUnlock()
+	}
 
 	intents := r.frontier.ListIntents(ctx, taskID)
 	items := make([]workerTraceIndexItem, 0, len(intents))
@@ -846,12 +871,21 @@ func (r *TaskRunner) toolListWorkerTraces(ctx context.Context, rawArgs string) s
 		if st == "" || st == "queued" {
 			continue
 		}
-		steps := stepsByIntent[it.ID]
+		stepCount := 0
 		hasErr := strings.TrimSpace(it.Error) != ""
-		for _, tr := range steps {
-			if tr.IsError {
-				hasErr = true
-				break
+		if useStore {
+			if s, ok := statsByIntent[it.ID]; ok {
+				stepCount = s.StepCount
+				hasErr = hasErr || s.HasError
+			}
+		} else {
+			steps := stepsByIntent[it.ID]
+			stepCount = len(steps)
+			for _, tr := range steps {
+				if tr.IsError {
+					hasErr = true
+					break
+				}
 			}
 		}
 		if q != "" {
@@ -862,12 +896,16 @@ func (r *TaskRunner) toolListWorkerTraces(ctx context.Context, rawArgs string) s
 				strings.Contains(st, q) ||
 				(st == "done" && strings.Contains("completed", q))
 			if !matched {
-				for _, tr := range steps {
-					if strings.Contains(strings.ToLower(tr.ToolName), q) ||
-						strings.Contains(strings.ToLower(tr.Summary), q) ||
-						strings.Contains(strings.ToLower(tr.Detail), q) {
-						matched = true
-						break
+				if useStore {
+					matched = matchedStepIntents[it.ID]
+				} else {
+					for _, tr := range stepsByIntent[it.ID] {
+						if strings.Contains(strings.ToLower(tr.ToolName), q) ||
+							strings.Contains(strings.ToLower(tr.Summary), q) ||
+							strings.Contains(strings.ToLower(tr.Detail), q) {
+							matched = true
+							break
+						}
 					}
 				}
 			}
@@ -880,7 +918,7 @@ func (r *TaskRunner) toolListWorkerTraces(ctx context.Context, rawArgs string) s
 			Title:      it.Title,
 			Status:     it.Status,
 			Worker:     it.WorkerID,
-			StepCount:  len(steps),
+			StepCount:  stepCount,
 			HasError:   hasErr,
 			Summary:    firstLineRunes(it.Summary, traceViewSummaryRunes),
 			StartedAt:  it.StartedAt,
@@ -918,35 +956,51 @@ func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) str
 	}
 
 	intent, hasIntent := r.frontier.GetIntent(ctx, intentID)
-
 	r.mu.RLock()
-	allSteps := make([]agent.TraceEntry, 0)
-	for _, tr := range r.traces {
-		if tr.IntentID != intentID || isIgnoredTraceKind(tr.Kind) {
-			continue
-		}
-		allSteps = append(allSteps, tr)
-	}
+	taskID := r.task.ID
 	r.mu.RUnlock()
 
-	if !hasIntent && len(allSteps) == 0 {
+	useStore := r.manager != nil && r.manager.store != nil
+	totalSteps := 0
+	if useStore {
+		if stats, err := r.manager.store.CountWorkerTracesByTask(ctx, taskID); err == nil {
+			totalSteps = stats[intentID].StepCount
+		} else {
+			useStore = false
+		}
+	}
+
+	// Fallback in-memory path when Store is unavailable.
+	var memSteps []agent.TraceEntry
+	var memByStepID map[string]agent.TraceEntry
+	if !useStore {
+		r.mu.RLock()
+		for _, tr := range r.traces {
+			if tr.IntentID != intentID || isIgnoredTraceKind(tr.Kind) {
+				continue
+			}
+			memSteps = append(memSteps, tr)
+		}
+		r.mu.RUnlock()
+		totalSteps = len(memSteps)
+		memByStepID = make(map[string]agent.TraceEntry, len(memSteps))
+		for i := range memSteps {
+			if strings.TrimSpace(memSteps[i].StepID) == "" {
+				memSteps[i].StepID = fmt.Sprintf("step_%d", i+1)
+			}
+			if strings.TrimSpace(memSteps[i].Kind) == "" {
+				memSteps[i].Kind = "tool_result"
+			}
+			memByStepID[strings.ToLower(memSteps[i].StepID)] = memSteps[i]
+		}
+	}
+
+	if !hasIntent && totalSteps == 0 {
 		return mustJSONString(map[string]any{
 			"ok":        false,
 			"error":     "worker trace not found",
 			"intent_id": intentID,
 		})
-	}
-
-	// Ensure every step has a stable step_id and normalized kind.
-	byStepID := make(map[string]agent.TraceEntry, len(allSteps))
-	for i := range allSteps {
-		if strings.TrimSpace(allSteps[i].StepID) == "" {
-			allSteps[i].StepID = fmt.Sprintf("step_%d", i+1)
-		}
-		if strings.TrimSpace(allSteps[i].Kind) == "" {
-			allSteps[i].Kind = "tool_result"
-		}
-		byStepID[strings.ToLower(allSteps[i].StepID)] = allSteps[i]
 	}
 
 	// Mode ③: explicit step_ids drill-down -> return full detail + arguments, capped at maxTraceDetailSteps (5).
@@ -976,13 +1030,32 @@ func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) str
 
 		selected := make([]agent.TraceEntry, 0, len(orderedIDs))
 		returnedIDs := make([]string, 0, len(orderedIDs))
-		for _, sid := range orderedIDs {
-			if st, ok := byStepID[sid]; ok {
-				if st.Detail == "" {
-					st.Detail = st.Summary
+		if useStore {
+			if recs, err := r.manager.store.GetWorkerTraceDetails(ctx, taskID, intentID, orderedIDs); err == nil {
+				byID := make(map[string]agent.TraceEntry, len(recs))
+				for _, rec := range recs {
+					st := traceRecordToEntry(rec)
+					if st.Detail == "" {
+						st.Detail = st.Summary
+					}
+					byID[strings.ToLower(st.StepID)] = st
 				}
-				selected = append(selected, st)
-				returnedIDs = append(returnedIDs, st.StepID)
+				for _, sid := range orderedIDs {
+					if st, ok := byID[sid]; ok {
+						selected = append(selected, st)
+						returnedIDs = append(returnedIDs, st.StepID)
+					}
+				}
+			}
+		} else {
+			for _, sid := range orderedIDs {
+				if st, ok := memByStepID[sid]; ok {
+					if st.Detail == "" {
+						st.Detail = st.Summary
+					}
+					selected = append(selected, st)
+					returnedIDs = append(returnedIDs, st.StepID)
+				}
 			}
 		}
 
@@ -995,7 +1068,7 @@ func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) str
 			"worker":            intent.WorkerID,
 			"summary":           firstLineRunes(intent.Summary, traceStoredSummaryRunes),
 			"error":             intent.Error,
-			"total_steps":       len(allSteps),
+			"total_steps":       totalSteps,
 			"returned_step_ids": returnedIDs,
 			"steps":             selected,
 		}
@@ -1015,19 +1088,33 @@ func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) str
 	if q != "" {
 		limit := clampLimit(args.Limit, 50, 500)
 		matched := make([]agent.TraceEntry, 0)
-		for _, st := range allSteps {
-			if strings.Contains(strings.ToLower(st.Summary), q) ||
-				strings.Contains(strings.ToLower(st.Detail), q) ||
-				strings.Contains(strings.ToLower(st.ToolName), q) ||
-				strings.Contains(strings.ToLower(st.Arguments), q) {
-				matched = append(matched, projectTraceSummary(st))
-			}
-		}
-		totalMatched := len(matched)
 		truncated := false
-		if len(matched) > limit {
-			matched = matched[:limit]
-			truncated = true
+		totalMatched := 0
+		if useStore {
+			if recs, err := r.manager.store.SearchWorkerTraces(ctx, taskID, intentID, "", args.Query, limit+1); err == nil {
+				if len(recs) > limit {
+					truncated = true
+					recs = recs[:limit]
+				}
+				for _, rec := range recs {
+					matched = append(matched, projectTraceSummary(traceRecordToEntry(rec)))
+				}
+				totalMatched = len(matched)
+			}
+		} else {
+			for _, st := range memSteps {
+				if strings.Contains(strings.ToLower(st.Summary), q) ||
+					strings.Contains(strings.ToLower(st.Detail), q) ||
+					strings.Contains(strings.ToLower(st.ToolName), q) ||
+					strings.Contains(strings.ToLower(st.Arguments), q) {
+					matched = append(matched, projectTraceSummary(st))
+				}
+			}
+			totalMatched = len(matched)
+			if len(matched) > limit {
+				matched = matched[:limit]
+				truncated = true
+			}
 		}
 		return mustJSONString(map[string]any{
 			"ok":            true,
@@ -1039,7 +1126,7 @@ func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) str
 			"worker":        intent.WorkerID,
 			"summary":       firstLineRunes(intent.Summary, traceStoredSummaryRunes),
 			"error":         intent.Error,
-			"total_steps":   len(allSteps),
+			"total_steps":   totalSteps,
 			"matched_steps": totalMatched,
 			"truncated":     truncated,
 			"steps":         matched,
@@ -1049,9 +1136,17 @@ func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) str
 
 	// Mode ①: summary-only step stream (≤100 runes single-line, detail/arguments omitted).
 	limit := clampLimit(args.Limit, 100, 500)
-	projected := make([]agent.TraceEntry, 0, min(limit, len(allSteps)))
-	for i := 0; i < len(allSteps) && i < limit; i++ {
-		projected = append(projected, projectTraceSummary(allSteps[i]))
+	projected := make([]agent.TraceEntry, 0)
+	if useStore {
+		if recs, err := r.manager.store.ListWorkerTraces(ctx, taskID, intentID, limit); err == nil {
+			for _, rec := range recs {
+				projected = append(projected, projectTraceSummary(traceRecordToEntry(rec)))
+			}
+		}
+	} else {
+		for i := 0; i < len(memSteps) && i < limit; i++ {
+			projected = append(projected, projectTraceSummary(memSteps[i]))
+		}
 	}
 	return mustJSONString(map[string]any{
 		"ok":          true,
@@ -1062,9 +1157,9 @@ func (r *TaskRunner) toolGetWorkerTrace(ctx context.Context, rawArgs string) str
 		"worker":      intent.WorkerID,
 		"summary":     firstLineRunes(intent.Summary, traceStoredSummaryRunes),
 		"error":       intent.Error,
-		"total_steps": len(allSteps),
+		"total_steps": totalSteps,
 		"returned":    len(projected),
-		"truncated":   len(allSteps) > limit,
+		"truncated":   totalSteps > limit,
 		"steps":       projected,
 		"hint":        "以上为单行摘要流（≤100字，不含完整输出）；可用 q 按关键字检索完整输出，或用 step_ids=[...] 取最多 5 步完整 detail。",
 	})
@@ -1082,26 +1177,43 @@ func (r *TaskRunner) toolGetWorkerOutput(ctx context.Context, rawArgs string) st
 		return `{"ok":false,"error":"intent_id is required"}`
 	}
 	intent, hasIntent := r.frontier.GetIntent(ctx, intentID)
-
 	r.mu.RLock()
-	var resultStep, textStep *agent.TraceEntry
-	for i := range r.traces {
-		tr := r.traces[i]
-		if tr.IntentID != intentID {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(tr.Kind)) {
-		case "result":
-			cp := tr
-			resultStep = &cp
-		case "text":
-			cp := tr
-			textStep = &cp
-		}
-	}
+	taskID := r.task.ID
 	r.mu.RUnlock()
 
-	if !hasIntent && resultStep == nil && textStep == nil {
+	var pick *agent.TraceEntry
+	if r.manager != nil && r.manager.store != nil {
+		if rec, err := r.manager.store.GetWorkerTraceOutput(ctx, taskID, intentID); err == nil && rec != nil {
+			st := traceRecordToEntry(*rec)
+			pick = &st
+		}
+	}
+	if pick == nil {
+		r.mu.RLock()
+		var resultStep, textStep *agent.TraceEntry
+		for i := range r.traces {
+			tr := r.traces[i]
+			if tr.IntentID != intentID {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(tr.Kind)) {
+			case "result":
+				cp := tr
+				resultStep = &cp
+			case "text":
+				cp := tr
+				textStep = &cp
+			}
+		}
+		r.mu.RUnlock()
+		if resultStep != nil {
+			pick = resultStep
+		} else {
+			pick = textStep
+		}
+	}
+
+	if !hasIntent && pick == nil {
 		return mustJSONString(map[string]any{
 			"ok":        false,
 			"error":     "worker output not found",
@@ -1109,10 +1221,6 @@ func (r *TaskRunner) toolGetWorkerOutput(ctx context.Context, rawArgs string) st
 		})
 	}
 
-	pick := resultStep
-	if pick == nil {
-		pick = textStep
-	}
 	finalText := strings.TrimSpace(intent.Summary)
 	summary := firstLineRunes(intent.Summary, traceStoredSummaryRunes)
 	isErr := strings.TrimSpace(intent.Error) != "" || strings.EqualFold(intent.Status, "failed")

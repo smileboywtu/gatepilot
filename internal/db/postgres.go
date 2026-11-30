@@ -53,6 +53,7 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 		"migrations/001_init.sql",
 		"migrations/002_target_centric.sql",
 		"migrations/003_append_findings_asset_merge.sql",
+		"migrations/004_worker_traces.sql",
 	} {
 		var alreadyApplied bool
 		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, file).Scan(&alreadyApplied); err != nil {

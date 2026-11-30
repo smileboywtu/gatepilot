@@ -436,7 +436,7 @@ func TestWorkerTraceProgressiveDisclosureAndSelfExclusion(t *testing.T) {
 
 	// Append 7 tool steps + 1 thinking noise step + 1 final result step on int_a.
 	runner.appendTrace(agent.TraceEntry{
-		WorkerID: "worker-1", IntentID: "int_a", Kind: "thinking",
+		StepID: "step_think", WorkerID: "worker-1", IntentID: "int_a", Kind: "thinking",
 		Summary: "内部思考不该出现", Detail: "internal thinking noise", Timestamp: time.Now().UTC(),
 	})
 	longChinese := strings.Repeat("中文摘要超长内容测试", 20) + "\n第二行不应出现在单行摘要里"
@@ -557,6 +557,42 @@ func TestWorkerTraceProgressiveDisclosureAndSelfExclusion(t *testing.T) {
 	_ = json.Unmarshal([]byte(outRaw), &outResp)
 	if !outResp.OK || !strings.Contains(outResp.FinalText, "接受空 captcha 参数") {
 		t.Fatalf("unexpected get_worker_output response: %+v", outResp)
+	}
+
+	// 6) Simulate process restart: wipe in-memory r.traces and verify Store-backed queries still succeed!
+	runner.mu.Lock()
+	runner.traces = nil
+	runner.mu.Unlock()
+
+	afterSumRaw, _ := runner.ExecuteDomainTool(ctx, "get_worker_trace", `{"intent_id":"int_a"}`)
+	var afterSum struct {
+		OK         bool               `json:"ok"`
+		TotalSteps int                `json:"total_steps"`
+		Steps      []agent.TraceEntry `json:"steps"`
+	}
+	_ = json.Unmarshal([]byte(afterSumRaw), &afterSum)
+	if !afterSum.OK || afterSum.TotalSteps != 8 || len(afterSum.Steps) != 8 || afterSum.Steps[0].Detail != "" {
+		t.Fatalf("expected persisted traces after memory wipe, got: %+v", afterSum)
+	}
+
+	afterDetRaw, _ := runner.ExecuteDomainTool(ctx, "get_worker_trace", `{"intent_id":"int_a","step_ids":["step_3"]}`)
+	var afterDet struct {
+		OK    bool               `json:"ok"`
+		Steps []agent.TraceEntry `json:"steps"`
+	}
+	_ = json.Unmarshal([]byte(afterDetRaw), &afterDet)
+	if !afterDet.OK || len(afterDet.Steps) != 1 || !strings.Contains(afterDet.Steps[0].Detail, "SECRET_TOKEN_XYZ_999") {
+		t.Fatalf("expected persisted full detail after memory wipe, got: %+v", afterDet)
+	}
+
+	afterOutRaw, _ := runner.ExecuteDomainTool(ctx, "get_worker_output", `{"intent_id":"int_a"}`)
+	var afterOut struct {
+		OK        bool   `json:"ok"`
+		FinalText string `json:"final_text"`
+	}
+	_ = json.Unmarshal([]byte(afterOutRaw), &afterOut)
+	if !afterOut.OK || !strings.Contains(afterOut.FinalText, "接受空 captcha 参数") {
+		t.Fatalf("expected persisted worker output after memory wipe, got: %+v", afterOut)
 	}
 }
 
