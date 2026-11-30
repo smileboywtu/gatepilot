@@ -381,17 +381,17 @@ async function handleDeleteConstraint(item: ConstraintItem) {
         </div>
       </Card>
 
-      <!-- 右侧：Token 消耗与调用统计 -->
+      <!-- 右侧：本任务 Token 消耗与调用统计 -->
       <Card class="space-y-3 lg:col-span-6">
         <div class="flex items-center justify-between gap-2 border-b border-[#1E293B] pb-2.5">
           <div class="flex items-center gap-2">
             <Activity class="h-4 w-4 text-purple-400" />
-            <h3 class="text-sm font-semibold text-slate-100">LLM Token 消耗统计</h3>
+            <h3 class="text-sm font-semibold text-slate-100">本任务 LLM Token 消耗</h3>
           </div>
           <span class="font-mono-code text-[11px] text-slate-400">
-            调用 {{ llmUsage?.total.requests ?? 0 }} 次
-            <span v-if="(llmUsage?.total.failed_requests ?? 0) > 0" class="text-red-400">
-              (失败 {{ llmUsage?.total.failed_requests }})
+            调用 {{ task?.llm_requests ?? 0 }} 次
+            <span v-if="(task?.llm_failed_requests ?? 0) > 0" class="text-red-400">
+              (失败 {{ task?.llm_failed_requests }})
             </span>
           </span>
         </div>
@@ -400,24 +400,25 @@ async function handleDeleteConstraint(item: ConstraintItem) {
           <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 px-2.5 py-2">
             <div class="text-[10px] text-slate-400">总 Token</div>
             <div class="mt-0.5 font-mono-code text-base font-bold text-purple-300">
-              {{ formatTokens(llmUsage?.total.total_tokens ?? 0) }}
+              {{ formatTokens(task?.llm_total_tokens ?? 0) }}
             </div>
           </div>
           <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 px-2.5 py-2">
             <div class="text-[10px] text-slate-400">输入 Prompt</div>
             <div class="mt-0.5 font-mono-code text-base font-bold text-emerald-300">
-              {{ formatTokens(llmUsage?.total.prompt_tokens ?? 0) }}
+              {{ formatTokens(task?.llm_prompt_tokens ?? 0) }}
             </div>
           </div>
           <div class="rounded-lg border border-[#1E293B] bg-[#020617]/75 px-2.5 py-2">
             <div class="text-[10px] text-slate-400">输出 Completion</div>
             <div class="mt-0.5 font-mono-code text-base font-bold text-amber-300">
-              {{ formatTokens(llmUsage?.total.completion_tokens ?? 0) }}
+              {{ formatTokens(task?.llm_completion_tokens ?? 0) }}
             </div>
           </div>
         </div>
 
         <div v-if="llmUsage?.by_model?.length" class="space-y-1 border-t border-[#1E293B] pt-2">
+          <div class="text-[10px] text-slate-500">全局模型池累计分布</div>
           <div
             v-for="row in llmUsage.by_model.slice(0, 4)"
             :key="`${row.profile_id}-${row.model}`"

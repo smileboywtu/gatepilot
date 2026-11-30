@@ -336,10 +336,13 @@ type Task struct {
 	PlannerProfileID   string               `json:"planner_profile_id,omitempty"`
 	WorkerProfileID    string               `json:"worker_profile_id,omitempty"`
 	RetesterProfileID  string               `json:"retester_profile_id,omitempty"`
-	RequestsUsed      int                  `json:"requests_used"`
-	LLMTotalTokens    int64                `json:"llm_total_tokens,omitempty"`
-	LLMRequests       int64                `json:"llm_requests,omitempty"`
-	Score             int                  `json:"score"`
+	RequestsUsed        int                  `json:"requests_used"`
+	LLMTotalTokens      int64                `json:"llm_total_tokens,omitempty"`
+	LLMPromptTokens     int64                `json:"llm_prompt_tokens,omitempty"`
+	LLMCompletionTokens int64                `json:"llm_completion_tokens,omitempty"`
+	LLMRequests         int64                `json:"llm_requests,omitempty"`
+	LLMFailedRequests   int64                `json:"llm_failed_requests,omitempty"`
+	Score               int                  `json:"score"`
 	Goals             []agent.GoalSpec     `json:"goals"`
 	Constraints       []agent.Constraint   `json:"constraints"`
 	TodoList          []TodoItem           `json:"todo_list"`

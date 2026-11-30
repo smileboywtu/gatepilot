@@ -1908,22 +1908,34 @@ func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.Cha
 		return resp, err
 	}
 
-	recordTaskUsage := func(u agent.TokenUsage) {
+	recordTaskUsage := func(u agent.TokenUsage, failed bool) {
+		prompt := int64(u.PromptTokens)
+		comp := int64(u.CompletionTokens)
 		tot := int64(u.TotalTokens)
-		if sum := int64(u.PromptTokens) + int64(u.CompletionTokens); sum > tot {
+		if sum := prompt + comp; sum > tot {
 			tot = sum
 		}
 		r.mu.Lock()
 		r.task.LLMRequests++
-		if tot > 0 {
-			r.task.LLMTotalTokens += tot
+		if failed {
+			r.task.LLMFailedRequests++
+		} else {
+			if prompt > 0 {
+				r.task.LLMPromptTokens += prompt
+			}
+			if comp > 0 {
+				r.task.LLMCompletionTokens += comp
+			}
+			if tot > 0 {
+				r.task.LLMTotalTokens += tot
+			}
 		}
 		r.mu.Unlock()
 	}
 
 	resp, err := invoke(req)
 	if err == nil {
-		recordTaskUsage(resp.Usage)
+		recordTaskUsage(resp.Usage, false)
 		if !didCompact {
 			breaker.RecordSuccess()
 		}
@@ -1942,12 +1954,11 @@ func (r *TaskRunner) chatForRole(ctx context.Context, role string, req agent.Cha
 		req.Messages = agent.EnsureToolCallPairing(compacted)
 		breaker.RecordCompaction()
 		retryResp, retryErr := invoke(req)
-		if retryErr == nil {
-			recordTaskUsage(retryResp.Usage)
-		}
+		recordTaskUsage(retryResp.Usage, retryErr != nil)
 		return retryResp, retryErr
 	}
 
+	recordTaskUsage(agent.TokenUsage{}, true)
 	return resp, err
 }
 

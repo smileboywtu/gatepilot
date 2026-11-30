@@ -29,10 +29,13 @@ type apiTask struct {
 	Note              string   `json:"note,omitempty"`
 	AllowedHosts      []string `json:"allowed_hosts,omitempty"`
 	MaxQPS            float64  `json:"max_qps,omitempty"`
-	MaxRequests       int      `json:"max_requests"`
-	RequestsUsed      int      `json:"requests_used"`
-	LLMTotalTokens    int64    `json:"llm_total_tokens"`
-	LLMRequests       int64    `json:"llm_requests"`
+	MaxRequests         int      `json:"max_requests"`
+	RequestsUsed        int      `json:"requests_used"`
+	LLMTotalTokens      int64    `json:"llm_total_tokens"`
+	LLMPromptTokens     int64    `json:"llm_prompt_tokens"`
+	LLMCompletionTokens int64    `json:"llm_completion_tokens"`
+	LLMRequests         int64    `json:"llm_requests"`
+	LLMFailedRequests   int64    `json:"llm_failed_requests"`
 	WorkerConcurrency    int      `json:"worker_concurrency"`
 	TimeoutMinutes       int      `json:"timeout_minutes"`
 	WorkerTimeoutSeconds int      `json:"worker_timeout_seconds,omitempty"`
@@ -956,10 +959,13 @@ func (s *Server) toAPITask(t engine.Task) apiTask {
 		Note:              t.Note,
 		AllowedHosts:      hosts,
 		MaxQPS:            t.MaxQPS,
-		MaxRequests:       t.MaxRequests,
-		RequestsUsed:      t.RequestsUsed,
-		LLMTotalTokens:    t.LLMTotalTokens,
-		LLMRequests:       t.LLMRequests,
+		MaxRequests:         t.MaxRequests,
+		RequestsUsed:        t.RequestsUsed,
+		LLMTotalTokens:      t.LLMTotalTokens,
+		LLMPromptTokens:     t.LLMPromptTokens,
+		LLMCompletionTokens: t.LLMCompletionTokens,
+		LLMRequests:         t.LLMRequests,
+		LLMFailedRequests:   t.LLMFailedRequests,
 		WorkerConcurrency:    t.WorkerConcurrency,
 		TimeoutMinutes:       t.TimeoutMinutes,
 		WorkerTimeoutSeconds: t.WorkerTimeoutSeconds,

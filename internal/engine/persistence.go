@@ -389,31 +389,54 @@ func (m *Manager) loadPersistedState() {
 		m.taskOrder = append(m.taskOrder, t.ID)
 	}
 	restoredRunners := make([]*TaskRunner, 0, len(m.taskOrder))
-	anyTaskHasTokens := false
+	anyTaskHasBreakdown := false
 	for _, id := range m.taskOrder {
 		if r, ok := m.tasks[id]; ok {
 			restoredRunners = append(restoredRunners, r)
-			if r.task.LLMTotalTokens > 0 {
-				anyTaskHasTokens = true
+			if r.task.LLMPromptTokens > 0 || r.task.LLMCompletionTokens > 0 {
+				anyTaskHasBreakdown = true
 			}
 		}
 	}
-	// Backfill historical task LLM token usage when upgrading from a state that only tracked global LLMPool usage.
-	if !anyTaskHasTokens && st.LLMUsage.Total.TotalTokens > 0 && len(restoredRunners) > 0 {
-		var targetRunner *TaskRunner
-		if len(restoredRunners) == 1 {
-			targetRunner = restoredRunners[0]
-		} else {
-			for _, r := range restoredRunners {
-				if r.task.RequestsUsed > 0 {
-					targetRunner = r
-					break
-				}
+	// Backfill historical task LLM token usage proportionally by RequestsUsed when upgrading
+	// from an older persisted state that only recorded global LLMPool totals.
+	if !anyTaskHasBreakdown && st.LLMUsage.Total.TotalTokens > 0 && len(restoredRunners) > 0 {
+		var weighted []*TaskRunner
+		var weightSum int64
+		for _, r := range restoredRunners {
+			if r.task.RequestsUsed > 0 {
+				weighted = append(weighted, r)
+				weightSum += int64(r.task.RequestsUsed)
 			}
 		}
-		if targetRunner != nil {
-			targetRunner.task.LLMTotalTokens = st.LLMUsage.Total.TotalTokens
-			targetRunner.task.LLMRequests = st.LLMUsage.Total.Requests
+		if len(weighted) == 0 {
+			weighted = restoredRunners[:1]
+			weightSum = 1
+		}
+		var assignedTotal, assignedPrompt, assignedComp, assignedReqs, assignedFailed int64
+		for i, r := range weighted {
+			w := int64(r.task.RequestsUsed)
+			if w <= 0 {
+				w = 1
+			}
+			if i == len(weighted)-1 {
+				r.task.LLMTotalTokens = max(0, st.LLMUsage.Total.TotalTokens-assignedTotal)
+				r.task.LLMPromptTokens = max(0, st.LLMUsage.Total.PromptTokens-assignedPrompt)
+				r.task.LLMCompletionTokens = max(0, st.LLMUsage.Total.CompletionTokens-assignedComp)
+				r.task.LLMRequests = max(0, st.LLMUsage.Total.Requests-assignedReqs)
+				r.task.LLMFailedRequests = max(0, st.LLMUsage.Total.FailedRequests-assignedFailed)
+			} else {
+				r.task.LLMTotalTokens = st.LLMUsage.Total.TotalTokens * w / weightSum
+				r.task.LLMPromptTokens = st.LLMUsage.Total.PromptTokens * w / weightSum
+				r.task.LLMCompletionTokens = st.LLMUsage.Total.CompletionTokens * w / weightSum
+				r.task.LLMRequests = st.LLMUsage.Total.Requests * w / weightSum
+				r.task.LLMFailedRequests = st.LLMUsage.Total.FailedRequests * w / weightSum
+				assignedTotal += r.task.LLMTotalTokens
+				assignedPrompt += r.task.LLMPromptTokens
+				assignedComp += r.task.LLMCompletionTokens
+				assignedReqs += r.task.LLMRequests
+				assignedFailed += r.task.LLMFailedRequests
+			}
 		}
 	}
 	m.mu.Unlock()
