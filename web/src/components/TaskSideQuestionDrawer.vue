@@ -39,6 +39,7 @@ const loadingHistory = ref(false)
 const asking = ref(false)
 const errorMsg = ref('')
 const questionInput = ref('')
+const pendingQuestion = ref('')
 const qaList = ref<TaskQAItem[]>([])
 const scrollAnchorRef = ref<HTMLElement | null>(null)
 
@@ -61,14 +62,23 @@ async function loadHistory() {
   }
 }
 
+function onQuestionKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    submitQuestion()
+  }
+}
+
 async function submitQuestion(rawQuestion?: string) {
   const q = (rawQuestion ?? questionInput.value).trim()
   if (!q || asking.value) return
   asking.value = true
+  pendingQuestion.value = q
   errorMsg.value = ''
   if (!rawQuestion) {
     questionInput.value = ''
   }
+  await scrollToBottom()
   try {
     const res = await askTaskQuestion(props.taskId, q)
     qaList.value = [
@@ -82,8 +92,10 @@ async function submitQuestion(rawQuestion?: string) {
         created_at: res.created_at || new Date().toISOString(),
       },
     ]
+    pendingQuestion.value = ''
     await scrollToBottom()
   } catch (err) {
+    pendingQuestion.value = ''
     errorMsg.value = err instanceof Error ? err.message : '旁路提问失败，请稍后重试'
     if (!rawQuestion) {
       questionInput.value = q
@@ -226,10 +238,22 @@ watch(
             </div>
           </div>
 
-          <div v-if="asking" class="flex justify-start">
-            <div class="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-neutral-200 bg-white px-4 py-3 text-xs text-neutral-700">
-              <Loader2 class="h-3.5 w-3.5 animate-spin text-neutral-700" />
-              <span>正在读取当前任务实时态势并生成回答...</span>
+          <!-- 乐观展示刚刚发出的用户提问 + 等待回答气泡 -->
+          <div v-if="asking" class="space-y-2.5">
+            <div v-if="pendingQuestion" class="flex justify-end">
+              <div class="max-w-[85%] rounded-2xl rounded-tr-sm border border-neutral-950 bg-neutral-950 px-3.5 py-2.5 text-xs text-white">
+                <div class="mb-1 flex items-center justify-end gap-1.5 text-[11px] text-neutral-300">
+                  <span>我的提问</span>
+                  <User class="h-3 w-3" />
+                </div>
+                <div class="whitespace-pre-wrap leading-relaxed">{{ pendingQuestion }}</div>
+              </div>
+            </div>
+            <div class="flex justify-start">
+              <div class="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-neutral-200 bg-white px-4 py-3 text-xs text-neutral-700">
+                <Loader2 class="h-3.5 w-3.5 animate-spin text-neutral-700" />
+                <span>正在读取当前任务实时态势并生成回答...</span>
+              </div>
             </div>
           </div>
         </template>
@@ -243,9 +267,9 @@ watch(
           v-model="questionInput"
           rows="2"
           :disabled="asking"
-          placeholder="输入任意关于当前任务的进展、绕过原理或修复建议问题（Ctrl + Enter 发送）..."
+          placeholder="输入任意关于当前任务的进展、绕过原理或修复建议问题（Enter 发送，Shift+Enter 换行）..."
           class="flex-1 rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15 disabled:opacity-60"
-          @keydown.ctrl.enter="submitQuestion()"
+          @keydown="onQuestionKeydown"
         />
         <Button
           variant="primary"

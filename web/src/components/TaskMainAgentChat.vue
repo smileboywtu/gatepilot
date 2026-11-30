@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
-import { Bot, Command, MessageCircleQuestion, Send, Sparkles, User, Zap } from 'lucide-vue-next'
+import { computed, nextTick, ref, watch } from 'vue'
+import { Bot, Command, Loader2, MessageCircleQuestion, Send, Sparkles, User, Zap } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -23,7 +23,18 @@ const emit = defineEmits<{
 
 const inputText = ref('')
 const sending = ref(false)
+const pendingUserMessage = ref<ChatMessage | null>(null)
 const scrollContainer = ref<HTMLElement | null>(null)
+
+const displayMessages = computed<ChatMessage[]>(() => {
+  if (!pendingUserMessage.value) return props.messages
+  const pending = pendingUserMessage.value
+  // 若服务端已同步返回该条用户消息，则去重不重复展示
+  const alreadySynced = props.messages.some(
+    (m) => m.role === 'user' && m.content.trim() === pending.content.trim() && m.created_at >= pending.created_at,
+  )
+  return alreadySynced ? props.messages : [...props.messages, pending]
+})
 
 const quickCommands: Array<{ label: string; prompt: string }> = [
   {
@@ -60,23 +71,51 @@ function getActionBadgeVariant(action: string): 'emerald' | 'coral' | 'amber' | 
   return 'cyan'
 }
 
+async function scrollToBottom() {
+  await nextTick()
+  if (scrollContainer.value) {
+    scrollContainer.value.scrollTop = scrollContainer.value.scrollHeight
+  }
+}
+
+watch(
+  () => [displayMessages.value.length, sending.value],
+  () => {
+    scrollToBottom()
+  },
+)
+
 watch(
   () => props.messages.length,
-  async () => {
-    await nextTick()
-    if (scrollContainer.value) {
-      scrollContainer.value.scrollTop = scrollContainer.value.scrollHeight
+  () => {
+    if (!sending.value) {
+      pendingUserMessage.value = null
     }
   },
 )
+
+function onInputKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    handleSend()
+  }
+}
 
 async function handleSend() {
   const text = inputText.value.trim()
   if (!text || sending.value) return
   sending.value = true
+  inputText.value = ''
+  pendingUserMessage.value = {
+    id: `pending_user_${Date.now()}`,
+    role: 'user',
+    content: text,
+    created_at: new Date().toISOString(),
+  }
+  await scrollToBottom()
+
   try {
     const reply = await sendMainAgentChat(props.taskId, text)
-    inputText.value = ''
     const actionCount = reply.actions_taken?.length ?? 0
     emit(
       'feedback',
@@ -85,7 +124,10 @@ async function handleSend() {
         : 'MainAgent 已响应并同步至任务规划器',
     )
     emit('updated')
+    pendingUserMessage.value = null
   } catch (err) {
+    pendingUserMessage.value = null
+    inputText.value = text
     emit('error', err instanceof Error ? err.message : '向 MainAgent 发送指挥指令失败')
   } finally {
     sending.value = false
@@ -128,7 +170,7 @@ async function handleSend() {
       ref="scrollContainer"
       class="min-h-[340px] max-h-[460px] space-y-3 overflow-y-auto rounded-xl border border-neutral-200 bg-neutral-50 p-4"
     >
-      <div v-if="!messages.length" class="flex flex-col items-center justify-center py-12 text-center">
+      <div v-if="!displayMessages.length && !sending" class="flex flex-col items-center justify-center py-12 text-center">
         <Sparkles class="mb-2.5 h-8 w-8 text-neutral-400" />
         <div class="text-sm font-medium text-neutral-800">MainAgent 主控指挥官已就绪</div>
         <p class="mt-1 max-w-lg text-xs leading-relaxed text-neutral-500">
@@ -137,7 +179,7 @@ async function handleSend() {
       </div>
 
       <div
-        v-for="msg in messages"
+        v-for="msg in displayMessages"
         :key="msg.id"
         class="flex flex-col gap-1.5"
         :class="msg.role === 'user' ? 'items-end' : 'items-start'"
@@ -189,6 +231,14 @@ async function handleSend() {
           </div>
         </div>
       </div>
+
+      <!-- 等待 MainAgent 响应的实时思考气泡 -->
+      <div v-if="sending" class="flex items-start">
+        <div class="inline-flex items-center gap-2 rounded-2xl border border-neutral-200 bg-white px-4 py-3 text-xs text-neutral-700 shadow-[0_1px_2px_rgba(9,9,11,0.04)]">
+          <Loader2 class="h-3.5 w-3.5 animate-spin text-neutral-700" />
+          <span>MainAgent 正在分析指令并执行指挥工具...</span>
+        </div>
+      </div>
     </div>
 
     <!-- 快捷指挥指令 -->
@@ -211,9 +261,9 @@ async function handleSend() {
       <textarea
         v-model="inputText"
         rows="2"
-        placeholder="向 MainAgent 下达实时指挥指令（Ctrl+Enter 发送）：如新增目标、添加禁止约束、纠偏或终止指定 Worker..."
+        placeholder="向 MainAgent 下达实时指挥指令（Enter 发送，Shift+Enter 换行）：如新增目标、添加禁止约束、纠偏或终止指定 Worker..."
         class="flex-1 rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
-        @keydown.ctrl.enter="handleSend"
+        @keydown="onInputKeydown"
       />
       <Button
         variant="primary"
