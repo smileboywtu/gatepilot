@@ -246,6 +246,23 @@ const selectedReportFormat = ref<ReportFormat>('md')
 const downloadingReport = ref(false)
 const exportMenuOpen = ref(false)
 const exportMenuRef = ref<HTMLElement | null>(null)
+const tabsScrollRef = ref<HTMLElement | null>(null)
+const tabsCanScrollLeft = ref(false)
+const tabsCanScrollRight = ref(false)
+let tabsResizeObserver: ResizeObserver | null = null
+
+function updateTabsScrollState() {
+  const el = tabsScrollRef.value
+  if (!el) return
+  tabsCanScrollLeft.value = el.scrollLeft > 2
+  tabsCanScrollRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+}
+
+function scrollTabsBy(delta: number) {
+  const el = tabsScrollRef.value
+  if (!el) return
+  el.scrollBy({ left: delta, behavior: 'smooth' })
+}
 
 const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
@@ -1625,6 +1642,11 @@ onMounted(() => {
       nowTs.value = Date.now()
     }
   }, 1000)
+  updateTabsScrollState()
+  if (typeof ResizeObserver !== 'undefined' && tabsScrollRef.value) {
+    tabsResizeObserver = new ResizeObserver(() => updateTabsScrollState())
+    tabsResizeObserver.observe(tabsScrollRef.value)
+  }
 })
 
 watch(
@@ -1655,14 +1677,16 @@ onBeforeUnmount(() => {
   unsubscribeSSE?.()
   document.removeEventListener('click', handleDocumentClick)
   if (clockTimer) clearInterval(clockTimer)
+  tabsResizeObserver?.disconnect()
+  tabsResizeObserver = null
 })
 </script>
 
 <template>
   <div class="space-y-4">
-    <!-- 严格单行紧凑顶栏（1280px+ 无需横向滚动） -->
+    <!-- 响应式紧凑顶栏（宽屏单行，窄屏自动折行且不裁切下拉菜单） -->
     <div
-      class="flex items-center justify-between gap-2 rounded-xl border border-neutral-200/90 bg-white px-3 py-2 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
+      class="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 rounded-xl border border-neutral-200/90 bg-white px-3 py-2 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
     >
       <!-- 左侧：返回 + 任务名 + 目标 URL 简写 + 状态徽章 + 终止原因 -->
       <div class="flex min-w-0 flex-1 items-center gap-2">
@@ -1673,7 +1697,7 @@ onBeforeUnmount(() => {
 
         <span class="h-4 w-px shrink-0 bg-neutral-200" />
 
-        <h1 class="max-w-[160px] shrink-0 truncate text-sm font-semibold text-neutral-950 xl:max-w-[210px] 2xl:max-w-[260px]" :title="task?.name">
+        <h1 class="min-w-0 truncate text-sm font-semibold text-neutral-950 xl:max-w-[220px] 2xl:max-w-[280px]" :title="task?.name">
           {{ task?.name || '加载中...' }}
         </h1>
 
@@ -1717,7 +1741,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 右侧：紧凑状态胶囊 + 待审批提醒 + 拦截模式快切 + 控制与合并导出菜单 -->
-      <div class="flex shrink-0 items-center gap-1.5">
+      <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
         <!-- 待审批脉冲提醒徽章 -->
         <button
           v-if="pendingApprovalsCount > 0"
@@ -1814,7 +1838,7 @@ onBeforeUnmount(() => {
           @click="sideQuestionOpen = true"
         >
           <MessageCircleQuestion class="h-3.5 w-3.5" />
-          <span class="hidden sm:inline">旁路提问</span>
+          <span class="hidden lg:inline">旁路提问</span>
         </Button>
 
         <!-- 下载报告（直接下载 + 预留格式扩展下拉） -->
@@ -1828,7 +1852,8 @@ onBeforeUnmount(() => {
             @click="handleDownloadReport(selectedReportFormat)"
           >
             <Download class="h-3.5 w-3.5" :class="downloadingReport && 'animate-bounce'" />
-            <span>{{ downloadingReport ? '生成中...' : '下载报告' }}</span>
+            <span class="hidden lg:inline">{{ downloadingReport ? '生成中...' : '下载报告' }}</span>
+            <span class="lg:hidden">{{ downloadingReport ? '...' : '报告' }}</span>
           </Button>
           <Button
             variant="outline"
@@ -2021,13 +2046,40 @@ onBeforeUnmount(() => {
       </div>
     </Card>
 
-    <!-- 清晰页签导航 -->
-    <div class="overflow-x-auto">
-      <Tabs
-        :model-value="activeTab"
-        :items="tabs"
-        @update:model-value="(v) => (activeTab = v as WorkbenchTab)"
-      />
+    <!-- 单行可横向滚动页签导航（窄屏支持左右滑块箭头，避免折行杂乱） -->
+    <div class="relative flex items-center gap-1">
+      <button
+        v-if="tabsCanScrollLeft"
+        type="button"
+        class="inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-600 shadow-xs transition-colors hover:bg-neutral-50 hover:text-neutral-950 cursor-pointer"
+        title="向左滚动页签"
+        aria-label="向左滚动页签"
+        @click="scrollTabsBy(-240)"
+      >
+        <ChevronLeft class="h-4 w-4" />
+      </button>
+      <div
+        ref="tabsScrollRef"
+        class="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        @scroll="updateTabsScrollState"
+      >
+        <Tabs
+          nowrap
+          :model-value="activeTab"
+          :items="tabs"
+          @update:model-value="(v) => (activeTab = v as WorkbenchTab)"
+        />
+      </div>
+      <button
+        v-if="tabsCanScrollRight"
+        type="button"
+        class="inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-600 shadow-xs transition-colors hover:bg-neutral-50 hover:text-neutral-950 cursor-pointer"
+        title="向右滚动页签"
+        aria-label="向右滚动页签"
+        @click="scrollTabsBy(240)"
+      >
+        <ChevronRight class="h-4 w-4" />
+      </button>
     </div>
 
     <!-- 页签 1：播报板 -->
