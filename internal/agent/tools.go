@@ -485,11 +485,11 @@ func defaultWorkerToolDefinitions() []ToolDefinition {
 					},
 					"summary": map[string]any{
 						"type":        "string",
-						"description": "缺陷成因与复现摘要",
+						"description": "请严格按以下两段 Markdown 结构编写：\n### 技术成因\n简明说明服务端缺失了哪项校验/防线及根本原因；\n### 复现步骤\n按编号列出可复现的请求与响应验证过程（每步注明对应 traffic_id）。",
 					},
 					"remediation": map[string]any{
 						"type":        "string",
-						"description": "可落地的修复建议",
+						"description": "可落地的分条修复建议（使用 Markdown 列表）",
 					},
 					"evidence_ids": map[string]any{
 						"type":        "array",

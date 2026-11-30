@@ -511,12 +511,112 @@ function stepExecutionDetail(delta: -1 | 1) {
   }
 }
 
-// 发现与复测：筛选、分页、业务风险直白解读与右侧详情抽屉
+// 发现与复测：筛选、分页、业务风险直白解读、技术成因/复现步骤结构化拆解与右侧详情抽屉
 const findingSearch = ref('')
 const findingSeverityFilter = ref<'all' | 'critical' | 'high' | 'medium' | 'low'>('all')
 const findingPage = ref(1)
 const findingPageSize = ref(15)
 const selectedFinding = ref<Finding | null>(null)
+const showAllEvidence = ref(false)
+
+const findingSeverityCounts = computed(() => {
+  const counts = { critical: 0, high: 0, medium: 0, low: 0 }
+  for (const f of findings.value) {
+    if (f.severity === 'critical') counts.critical++
+    else if (f.severity === 'high') counts.high++
+    else if (f.severity === 'medium') counts.medium++
+    else counts.low++
+  }
+  return counts
+})
+
+function toggleFindingSeverity(sev: 'critical' | 'high' | 'medium' | 'low') {
+  findingSeverityFilter.value = findingSeverityFilter.value === sev ? 'all' : sev
+}
+
+interface ParsedFindingDetail {
+  technicalCause: string
+  reproSteps: Array<{ text: string; trafficIds: string[] }>
+}
+
+function extractTrafficIds(text: string): string[] {
+  const matches = text.match(/\btr_[a-zA-Z0-9]+\b/g) || []
+  return Array.from(new Set(matches))
+}
+
+function splitFindingDetail(summary: string): ParsedFindingDetail {
+  const raw = (summary || '').trim()
+  if (!raw) return { technicalCause: '暂无技术成因描述', reproSteps: [] }
+
+  // 1. 优先识别显式 Markdown 分节（### 技术成因 / ### 复现步骤）
+  const reproHeadingMatch = raw.match(/(?:^|\n)#{1,4}\s*(?:复现步骤|复现过程|验证步骤|验证过程|复现与验证)[^\n]*\n([\s\S]*)$/i)
+  if (reproHeadingMatch) {
+    const causePart = raw
+      .slice(0, reproHeadingMatch.index)
+      .replace(/(?:^|\n)#{1,4}\s*(?:技术成因|技术风险|原因分析)[^\n]*\n?/i, '')
+      .trim()
+    const reproBody = reproHeadingMatch[1].trim()
+    const lines = reproBody
+      .split(/\n+/)
+      .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim())
+      .filter(Boolean)
+    return {
+      technicalCause: causePart || raw,
+      reproSteps: lines.map((line) => ({ text: line, trafficIds: extractTrafficIds(line) })),
+    }
+  }
+
+  // 2. 对历史单段长文本进行语义拆分：将「例如 / 实测 / 提交 / → / tr_xxx」类验证过程拆入复现步骤
+  const normalized = raw.replace(/\r\n/g, '\n')
+  const parts = normalized
+    .split(/(?:；|;|\n)+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+
+  const causeParts: string[] = []
+  const reproSteps: Array<{ text: string; trafficIds: string[] }> = []
+
+  const isReproClause = (s: string) =>
+    /(?:例如[：:]|实测|复现|验证[：:]|不提交|提交任意|发送\s*\d+|连续\s*\d+|→|->|\btr_[a-zA-Z0-9]+\b|返回\s*[245]\d{2}|响应[：:])/.test(s)
+
+  for (let idx = 0; idx < parts.length; idx++) {
+    const part = parts[idx]
+    // 如果首句包含“：”且后半句是具体请求/响应示例（如「...：不提交 ticket → 400」或「...，例如：{...}」）
+    if (idx === 0) {
+      const exampleSplit = part.match(/^(.{12,}?)[，,。]\s*(例如[：:][\s\S]+)$/)
+      if (exampleSplit) {
+        causeParts.push(exampleSplit[1].trim())
+        const ex = exampleSplit[2].trim()
+        reproSteps.push({ text: ex, trafficIds: extractTrafficIds(ex) })
+        continue
+      }
+      const colonSplit = part.match(/^(.{16,}?)[：:]\s*((?:不提交|提交|以\s*(?:GET|POST|PUT)|连续|向\s*\/)[\s\S]+)$/)
+      if (colonSplit) {
+        causeParts.push(colonSplit[1].trim())
+        const step = colonSplit[2].trim()
+        reproSteps.push({ text: step, trafficIds: extractTrafficIds(step) })
+        continue
+      }
+      causeParts.push(part)
+      continue
+    }
+
+    if (isReproClause(part) || reproSteps.length > 0) {
+      reproSteps.push({ text: part, trafficIds: extractTrafficIds(part) })
+    } else {
+      causeParts.push(part)
+    }
+  }
+
+  return {
+    technicalCause: causeParts.join('；') || raw,
+    reproSteps,
+  }
+}
+
+const parsedSelectedFinding = computed<ParsedFindingDetail>(() =>
+  splitFindingDetail(selectedFinding.value?.summary || ''),
+)
 
 function deriveBusinessRisk(finding: Finding): { headline: string; impact: string } {
   const hay = `${finding.title || ''} ${finding.summary || ''} ${finding.entry_point || ''} ${finding.auth_method || ''}`.toLowerCase()
@@ -597,6 +697,7 @@ const selectedFindingIndex = computed(() => {
 
 function openFindingDetail(finding: Finding) {
   selectedFinding.value = finding
+  showAllEvidence.value = false
 }
 
 function stepFindingDetail(delta: -1 | 1) {
@@ -605,6 +706,7 @@ function stepFindingDetail(delta: -1 | 1) {
   const next = filteredFindings.value[idx + delta]
   if (next) {
     selectedFinding.value = next
+    showAllEvidence.value = false
   }
 }
 
@@ -2274,165 +2376,219 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 页签 5：发现与复测（统一紧凑定高表格 + 业务风险优先的右侧详情抽屉） -->
-    <Card v-if="activeTab === 'findings'" class="space-y-3.5">
-      <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1E293B] pb-3">
-        <div class="flex items-center gap-2">
-          <ShieldAlert class="h-4 w-4 text-red-400" />
-          <h2 class="text-sm font-semibold text-slate-100">已确认业务风控短板</h2>
-          <Badge variant="slate" class="font-mono-code text-[10px]">
-            {{ filteredFindings.length }} / {{ findings.length }}
-          </Badge>
-        </div>
+    <!-- 页签 5：发现与复测（产品级安全报告视图：风险分布概览 + 紧凑定高表 + 结构化详情抽屉） -->
+    <div v-if="activeTab === 'findings'" class="space-y-4">
+      <!-- 顶部严重度概览与快捷筛选条 -->
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <button
+          v-for="item in [
+            { key: 'critical' as const, label: '严重 (Critical)', count: findingSeverityCounts.critical, bar: 'bg-red-500', text: 'text-red-400', activeRing: 'border-red-500/60 bg-red-500/10' },
+            { key: 'high' as const, label: '高危 (High)', count: findingSeverityCounts.high, bar: 'bg-orange-400', text: 'text-orange-300', activeRing: 'border-orange-400/60 bg-orange-500/10' },
+            { key: 'medium' as const, label: '中危 (Medium)', count: findingSeverityCounts.medium, bar: 'bg-amber-400', text: 'text-amber-300', activeRing: 'border-amber-400/60 bg-amber-500/10' },
+            { key: 'low' as const, label: '低危 (Low)', count: findingSeverityCounts.low, bar: 'bg-sky-400', text: 'text-sky-300', activeRing: 'border-sky-400/60 bg-sky-500/10' },
+          ]"
+          :key="item.key"
+          type="button"
+          class="group relative flex items-center justify-between overflow-hidden rounded-xl border px-4 py-3 text-left transition-all cursor-pointer"
+          :class="
+            findingSeverityFilter === item.key
+              ? item.activeRing
+              : 'border-[#1E293B] bg-[#0F172A]/85 hover:border-slate-700 hover:bg-[#0F172A]'
+          "
+          @click="toggleFindingSeverity(item.key)"
+        >
+          <span class="absolute inset-y-0 left-0 w-1" :class="item.bar" />
+          <div class="pl-1">
+            <div class="text-[11px] font-medium text-slate-400">{{ item.label }}</div>
+            <div class="mt-1 font-mono-code text-xl font-bold tabular-nums" :class="item.count > 0 ? item.text : 'text-slate-600'">
+              {{ item.count }}
+            </div>
+          </div>
+          <span
+            class="rounded-md px-2 py-0.5 text-[10px] transition-colors"
+            :class="findingSeverityFilter === item.key ? 'bg-slate-950/60 text-slate-200' : 'text-slate-500 group-hover:text-slate-300'"
+          >
+            {{ findingSeverityFilter === item.key ? '已筛选' : '筛选' }}
+          </span>
+        </button>
+      </div>
 
-        <div class="flex flex-wrap items-center gap-2 text-xs">
-          <div class="relative">
+      <Card :padded="false" class="overflow-hidden">
+        <!-- 表格顶部工具栏 -->
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E293B] bg-[#0F172A]/75 px-4 py-3">
+          <div class="flex items-center gap-2.5">
+            <ShieldAlert class="h-4 w-4 text-red-400" />
+            <h2 class="text-sm font-semibold text-slate-100">已确认防线短板</h2>
+            <Badge variant="slate" class="font-mono-code text-[10px]">
+              {{ filteredFindings.length }} / {{ findings.length }}
+            </Badge>
+            <button
+              v-if="findingSeverityFilter !== 'all'"
+              type="button"
+              class="inline-flex items-center gap-1 rounded-md border border-[#1E293B] bg-[#020617] px-2 py-0.5 text-[11px] text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 cursor-pointer"
+              @click="findingSeverityFilter = 'all'"
+            >
+              <span>清除等级筛选</span>
+              <X class="h-3 w-3" />
+            </button>
+          </div>
+
+          <div class="relative w-full sm:w-64">
             <Search class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
               v-model="findingSearch"
               type="text"
-              placeholder="搜索标题 / 业务风险 / 入口..."
-              class="h-8 w-56 rounded-lg border border-[#1E293B] bg-[#020617] pr-2.5 pl-8 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-cyan-500/60"
+              placeholder="搜索漏洞标题、业务风险或入口..."
+              class="h-8 w-full rounded-lg border border-[#1E293B] bg-[#020617] pr-3 pl-8 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-cyan-500/60"
             />
           </div>
-          <select
-            v-model="findingSeverityFilter"
-            class="h-8 rounded-lg border border-[#1E293B] bg-[#020617] px-2.5 text-xs text-slate-200 outline-none focus:border-cyan-500/60"
-          >
-            <option value="all">全部风险等级</option>
-            <option value="critical">严重 (Critical)</option>
-            <option value="high">高危 (High)</option>
-            <option value="medium">中危 (Medium)</option>
-            <option value="low">低危 (Low)</option>
-          </select>
-        </div>
-      </div>
-
-      <div v-if="!findings.length" class="py-14 text-center">
-        <ShieldAlert class="mx-auto mb-3 h-10 w-10 text-slate-600" />
-        <div class="text-sm font-medium text-slate-300">当前任务暂未发现已确认短板</div>
-        <p class="mt-1 text-xs text-slate-500">
-          随着 AI Worker 完成多入口探测与绕过验证，确认的注册防护弱点将自动汇总至此并支持一键独立复测。
-        </p>
-      </div>
-
-      <div v-else-if="!filteredFindings.length" class="py-10 text-center text-xs text-slate-500">
-        当前筛选条件下暂无匹配的短板记录。
-      </div>
-
-      <template v-else>
-        <div class="overflow-x-auto">
-          <Table class="w-full table-fixed">
-            <thead>
-              <tr class="border-b border-[#1E293B] text-left text-[11px] font-medium text-slate-400">
-                <th class="w-20 py-2 pr-3">风险等级</th>
-                <th class="w-[24%] py-2 pr-3">短板标题</th>
-                <th class="w-[34%] py-2 pr-3">业务风险（直白影响）</th>
-                <th class="w-[18%] py-2 pr-3">影响入口</th>
-                <th class="w-24 py-2 pr-3">复测状态</th>
-                <th class="w-32 py-2 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-[#1E293B]/70 text-xs">
-              <tr
-                v-for="finding in paginatedFindings"
-                :key="finding.id"
-                class="h-12 cursor-pointer transition-colors hover:bg-slate-800/45"
-                :class="selectedFinding?.id === finding.id ? 'bg-cyan-500/10' : ''"
-                @click="openFindingDetail(finding)"
-              >
-                <td class="py-2 pr-3 align-middle">
-                  <Badge :variant="SEVERITY_META[finding.severity]?.badge ?? 'slate'" class="whitespace-nowrap text-[10px]">
-                    <AlertTriangle class="h-3 w-3" />
-                    <span>{{ SEVERITY_META[finding.severity]?.label ?? finding.severity }}</span>
-                  </Badge>
-                </td>
-                <td class="py-2 pr-3 align-middle">
-                  <div class="truncate font-medium text-slate-100" :title="finding.title">
-                    {{ finding.title }}
-                  </div>
-                </td>
-                <td class="py-2 pr-3 align-middle">
-                  <div class="truncate text-amber-200/90" :title="deriveBusinessRisk(finding).impact">
-                    <span class="font-medium text-amber-300">{{ deriveBusinessRisk(finding).headline }}：</span>
-                    <span class="text-slate-300">{{ deriveBusinessRisk(finding).impact }}</span>
-                  </div>
-                </td>
-                <td class="py-2 pr-3 align-middle">
-                  <div
-                    class="truncate font-mono-code text-[11px] text-slate-400"
-                    :title="`${finding.entry_point || '未知入口'} · ${finding.auth_method || '未分类'}`"
-                  >
-                    {{ finding.entry_point || '未知入口' }}
-                  </div>
-                </td>
-                <td class="py-2 pr-3 align-middle">
-                  <Badge
-                    v-if="finding.retest_status && finding.retest_status !== 'none'"
-                    :variant="RETEST_STATUS_META[finding.retest_status]?.badge ?? 'slate'"
-                    class="whitespace-nowrap text-[10px]"
-                  >
-                    {{ RETEST_STATUS_META[finding.retest_status]?.label ?? finding.retest_status }}
-                  </Badge>
-                  <span v-else class="text-[11px] text-slate-500">未复测</span>
-                </td>
-                <td class="py-2 text-right align-middle" @click.stop>
-                  <div class="flex items-center justify-end gap-1.5">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      class="h-7 px-2 text-[11px] text-cyan-300 hover:text-cyan-200"
-                      @click="openFindingDetail(finding)"
-                    >
-                      详情
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      class="h-7 px-2 text-[11px]"
-                      :disabled="retestingId === finding.id"
-                      @click="handleRetest(finding)"
-                    >
-                      <RotateCcw class="h-3 w-3" :class="retestingId === finding.id && 'animate-spin'" />
-                      <span>复测</span>
-                    </Button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </Table>
         </div>
 
-        <div
-          v-if="filteredFindings.length > findingPageSize"
-          class="flex items-center justify-between border-t border-[#1E293B] pt-3 text-xs text-slate-400"
-        >
-          <span>
-            第 {{ Math.min(findingPage, findingTotalPages) }} / {{ findingTotalPages }} 页 · 共 {{ filteredFindings.length }} 条短板
-          </span>
-          <div class="flex items-center gap-1.5">
-            <Button
-              variant="outline"
-              size="sm"
-              class="h-7 px-2.5 text-xs"
-              :disabled="findingPage <= 1"
-              @click="findingPage = Math.max(1, findingPage - 1)"
-            >
-              上一页
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              class="h-7 px-2.5 text-xs"
-              :disabled="findingPage >= findingTotalPages"
-              @click="findingPage = Math.min(findingTotalPages, findingPage + 1)"
-            >
-              下一页
-            </Button>
+        <div v-if="!findings.length" class="py-16 text-center">
+          <ShieldAlert class="mx-auto mb-3 h-10 w-10 text-slate-600" />
+          <div class="text-sm font-medium text-slate-300">当前任务暂未发现已确认短板</div>
+          <p class="mt-1 text-xs text-slate-500">
+            随着 AI Worker 完成多入口探测与绕过验证，确认的注册防护弱点将自动汇总至此并支持一键独立复测。
+          </p>
+        </div>
+
+        <div v-else-if="!filteredFindings.length" class="py-12 text-center text-xs text-slate-500">
+          当前筛选条件下暂无匹配的短板记录。
+        </div>
+
+        <template v-else>
+          <div class="overflow-x-auto">
+            <Table class="w-full table-fixed">
+              <thead class="bg-[#0F172A]/60 text-left text-[11px] font-medium text-slate-400">
+                <tr class="border-b border-[#1E293B]">
+                  <th class="w-24 px-4 py-2.5">风险等级</th>
+                  <th class="w-[34%] px-3 py-2.5">漏洞标题 / 受影响入口</th>
+                  <th class="w-[30%] px-3 py-2.5">业务风险影响</th>
+                  <th class="w-20 px-3 py-2.5 text-center">证据</th>
+                  <th class="w-24 px-3 py-2.5">复测状态</th>
+                  <th class="w-32 px-4 py-2.5 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#1E293B]/70 bg-[#020617]/60 text-xs">
+                <tr
+                  v-for="finding in paginatedFindings"
+                  :key="finding.id"
+                  class="h-14 cursor-pointer border-l-2 transition-colors hover:bg-[#0F172A]/85"
+                  :class="[
+                    finding.severity === 'critical'
+                      ? 'border-l-red-500'
+                      : finding.severity === 'high'
+                        ? 'border-l-orange-400'
+                        : finding.severity === 'medium'
+                          ? 'border-l-amber-400'
+                          : 'border-l-sky-400',
+                    selectedFinding?.id === finding.id ? 'bg-cyan-500/10' : '',
+                  ]"
+                  @click="openFindingDetail(finding)"
+                >
+                  <td class="px-4 py-2 align-middle">
+                    <Badge :variant="SEVERITY_META[finding.severity]?.badge ?? 'slate'" class="whitespace-nowrap text-[10px]">
+                      <AlertTriangle class="h-3 w-3" />
+                      <span>{{ SEVERITY_META[finding.severity]?.label ?? finding.severity }}</span>
+                    </Badge>
+                  </td>
+                  <td class="px-3 py-2 align-middle">
+                    <div class="truncate font-medium text-slate-100" :title="finding.title">
+                      {{ finding.title }}
+                    </div>
+                    <div
+                      class="mt-0.5 truncate font-mono-code text-[11px] text-slate-400"
+                      :title="`${finding.entry_point || '未知入口'} · ${finding.auth_method || '未分类'}`"
+                    >
+                      {{ finding.entry_point || '未知入口' }}
+                      <span v-if="finding.auth_method" class="text-slate-600"> · {{ finding.auth_method }}</span>
+                    </div>
+                  </td>
+                  <td class="px-3 py-2 align-middle">
+                    <div class="truncate text-amber-300 font-medium" :title="deriveBusinessRisk(finding).headline">
+                      {{ deriveBusinessRisk(finding).headline }}
+                    </div>
+                    <div class="mt-0.5 truncate text-[11px] text-slate-400" :title="deriveBusinessRisk(finding).impact">
+                      {{ deriveBusinessRisk(finding).impact }}
+                    </div>
+                  </td>
+                  <td class="px-3 py-2 text-center align-middle">
+                    <span
+                      v-if="finding.evidence_ids?.length"
+                      class="inline-flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono-code text-[11px] text-cyan-300 tabular-nums"
+                    >
+                      {{ finding.evidence_ids.length }}
+                    </span>
+                    <span v-else class="text-slate-600">0</span>
+                  </td>
+                  <td class="px-3 py-2 align-middle">
+                    <Badge
+                      v-if="finding.retest_status && finding.retest_status !== 'none'"
+                      :variant="RETEST_STATUS_META[finding.retest_status]?.badge ?? 'slate'"
+                      class="whitespace-nowrap text-[10px]"
+                    >
+                      {{ RETEST_STATUS_META[finding.retest_status]?.label ?? finding.retest_status }}
+                    </Badge>
+                    <span v-else class="text-[11px] text-slate-500">待复测</span>
+                  </td>
+                  <td class="px-4 py-2 text-right align-middle" @click.stop>
+                    <div class="flex items-center justify-end gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        class="h-7 px-2 text-[11px] text-cyan-300 hover:text-cyan-200"
+                        @click="openFindingDetail(finding)"
+                      >
+                        详情
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        class="h-7 px-2 text-[11px]"
+                        :disabled="retestingId === finding.id"
+                        @click="handleRetest(finding)"
+                      >
+                        <RotateCcw class="h-3 w-3" :class="retestingId === finding.id && 'animate-spin'" />
+                        <span>复测</span>
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </Table>
           </div>
-        </div>
-      </template>
-    </Card>
+
+          <div
+            v-if="filteredFindings.length > findingPageSize"
+            class="flex items-center justify-between border-t border-[#1E293B] bg-[#0F172A]/40 px-4 py-2.5 text-xs text-slate-400"
+          >
+            <span>
+              第 {{ Math.min(findingPage, findingTotalPages) }} / {{ findingTotalPages }} 页 · 共 {{ filteredFindings.length }} 条短板
+            </span>
+            <div class="flex items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2.5 text-xs"
+                :disabled="findingPage <= 1"
+                @click="findingPage = Math.max(1, findingPage - 1)"
+              >
+                上一页
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2.5 text-xs"
+                :disabled="findingPage >= findingTotalPages"
+                @click="findingPage = Math.min(findingTotalPages, findingPage + 1)"
+              >
+                下一页
+              </Button>
+            </div>
+          </div>
+        </template>
+      </Card>
+    </div>
 
     <!-- 页签 6：流量录制（带搜索、方法筛选与分页，防止大流量卡顿） -->
     <Card v-if="activeTab === 'traffic'" class="space-y-3.5">
@@ -2807,101 +2963,167 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 发现短板右侧详情抽屉（业务风险优先 -> 技术成因 -> 修复建议 -> 流量证据与复测） -->
+    <!-- 发现短板右侧详情抽屉（产品级结构化漏洞报告：业务风险 -> 技术成因 -> 复现步骤 -> 修复建议 -> 流量证据） -->
     <div
       v-if="selectedFinding"
-      class="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[2px]"
+      class="fixed inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-[2px]"
       @click.self="selectedFinding = null"
     >
-      <div class="flex h-full w-full max-w-2xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-2xl">
+      <div class="flex h-full w-full max-w-2xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-[-24px_0_80px_rgba(2,6,23,0.95)]">
         <!-- 抽屉顶栏 -->
-        <div class="flex items-start justify-between gap-3 border-b border-[#1E293B] px-5 py-4">
-          <div class="min-w-0 space-y-1.5">
-            <div class="flex flex-wrap items-center gap-2">
-              <Badge :variant="SEVERITY_META[selectedFinding.severity]?.badge ?? 'slate'">
-                <AlertTriangle class="h-3 w-3" />
-                <span>{{ SEVERITY_META[selectedFinding.severity]?.label ?? selectedFinding.severity }}</span>
-              </Badge>
-              <Badge
-                v-if="selectedFinding.retest_status && selectedFinding.retest_status !== 'none'"
-                :variant="RETEST_STATUS_META[selectedFinding.retest_status]?.badge ?? 'slate'"
-              >
-                复测：{{ RETEST_STATUS_META[selectedFinding.retest_status]?.label ?? selectedFinding.retest_status }}
-              </Badge>
-              <Badge variant="slate" class="font-mono-code text-[10px]">
-                入口：{{ selectedFinding.entry_point || '未知入口' }}
-              </Badge>
-              <Badge variant="slate" class="font-mono-code text-[10px]">
-                方式：{{ selectedFinding.auth_method || '未分类' }}
-              </Badge>
+        <div class="border-b border-[#1E293B] bg-[#0F172A]/90 px-6 py-4 space-y-3">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0 space-y-1.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <Badge :variant="SEVERITY_META[selectedFinding.severity]?.badge ?? 'slate'">
+                  <AlertTriangle class="h-3 w-3" />
+                  <span>{{ SEVERITY_META[selectedFinding.severity]?.label ?? selectedFinding.severity }}</span>
+                </Badge>
+                <Badge
+                  v-if="selectedFinding.retest_status && selectedFinding.retest_status !== 'none'"
+                  :variant="RETEST_STATUS_META[selectedFinding.retest_status]?.badge ?? 'slate'"
+                >
+                  复测：{{ RETEST_STATUS_META[selectedFinding.retest_status]?.label ?? selectedFinding.retest_status }}
+                </Badge>
+                <span v-if="selectedFindingIndex >= 0" class="font-mono-code text-[11px] text-slate-400">
+                  第 {{ selectedFindingIndex + 1 }} / {{ filteredFindings.length }} 条
+                </span>
+              </div>
+              <h3 class="text-base font-semibold leading-snug text-slate-100">{{ selectedFinding.title }}</h3>
             </div>
-            <h3 class="text-sm font-semibold text-slate-100">{{ selectedFinding.title }}</h3>
-            <div class="font-mono-code text-[11px] text-slate-400">
-              ID：{{ selectedFinding.id }}
-              <span v-if="selectedFindingIndex >= 0" class="ml-2 text-slate-500">
-                (第 {{ selectedFindingIndex + 1 }} / {{ filteredFindings.length }} 条)
-              </span>
+
+            <div class="flex shrink-0 items-center gap-1">
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2"
+                title="上一条"
+                :disabled="selectedFindingIndex <= 0"
+                @click="stepFindingDetail(-1)"
+              >
+                <ChevronLeft class="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2"
+                title="下一条"
+                :disabled="selectedFindingIndex < 0 || selectedFindingIndex >= filteredFindings.length - 1"
+                @click="stepFindingDetail(1)"
+              >
+                <ChevronRight class="h-3.5 w-3.5" />
+              </Button>
+              <Button variant="ghost" size="sm" class="h-7 w-7 p-0" title="关闭" @click="selectedFinding = null">
+                <X class="h-4 w-4" />
+              </Button>
             </div>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1">
-            <Button
-              variant="outline"
-              size="sm"
-              class="h-7 px-2"
-              title="上一条"
-              :disabled="selectedFindingIndex <= 0"
-              @click="stepFindingDetail(-1)"
-            >
-              <ChevronLeft class="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              class="h-7 px-2"
-              title="下一条"
-              :disabled="selectedFindingIndex < 0 || selectedFindingIndex >= filteredFindings.length - 1"
-              @click="stepFindingDetail(1)"
-            >
-              <ChevronRight class="h-3.5 w-3.5" />
-            </Button>
-            <Button variant="ghost" size="sm" class="h-7 w-7 p-0" title="关闭" @click="selectedFinding = null">
-              <X class="h-4 w-4" />
-            </Button>
+          <!-- 结构化元信息条 -->
+          <div class="grid grid-cols-3 gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/75 px-3 py-2 text-[11px]">
+            <div class="min-w-0">
+              <div class="text-[10px] text-slate-500">受影响入口</div>
+              <div class="mt-0.5 truncate font-mono-code text-cyan-300" :title="selectedFinding.entry_point">
+                {{ selectedFinding.entry_point || '未知入口' }}
+              </div>
+            </div>
+            <div class="min-w-0">
+              <div class="text-[10px] text-slate-500">认证 / 交互方式</div>
+              <div class="mt-0.5 truncate text-slate-200">{{ selectedFinding.auth_method || '未分类' }}</div>
+            </div>
+            <div class="min-w-0">
+              <div class="text-[10px] text-slate-500">短板编号</div>
+              <div class="mt-0.5 truncate font-mono-code text-slate-400">{{ selectedFinding.id }}</div>
+            </div>
           </div>
         </div>
 
-        <!-- 抽屉内容区 -->
-        <div class="flex-1 space-y-4 overflow-y-auto p-5">
-          <!-- 1. 业务风险与潜在损失（优先直白呈现） -->
-          <div class="rounded-xl border border-amber-500/35 bg-amber-500/8 p-4 space-y-2">
-            <div class="flex items-center gap-2 text-xs font-semibold text-amber-300">
-              <AlertTriangle class="h-4 w-4 shrink-0" />
-              <span>业务风险与潜在损失 · {{ deriveBusinessRisk(selectedFinding).headline }}</span>
+        <!-- 抽屉主体 -->
+        <div class="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <!-- 01. 业务风险与潜在损失 -->
+          <section class="space-y-2">
+            <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-amber-300">
+              <span class="font-mono-code text-[10px] text-amber-400/70">01</span>
+              <span>业务风险与潜在损失</span>
             </div>
-            <p class="text-xs leading-relaxed text-slate-100">
-              {{ deriveBusinessRisk(selectedFinding).impact }}
-            </p>
-          </div>
+            <div class="rounded-xl border border-amber-500/30 border-l-4 border-l-amber-400 bg-amber-500/[0.06] p-4 space-y-1.5">
+              <div class="text-sm font-semibold text-amber-200">
+                {{ deriveBusinessRisk(selectedFinding).headline }}
+              </div>
+              <p class="text-xs leading-relaxed text-slate-200">
+                {{ deriveBusinessRisk(selectedFinding).impact }}
+              </p>
+            </div>
+          </section>
 
-          <!-- 2. 技术成因与验证详情 -->
-          <div class="space-y-2">
-            <div class="text-xs font-semibold text-cyan-300">技术风险与验证详情</div>
+          <!-- 02. 技术成因分析 -->
+          <section class="space-y-2">
+            <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-cyan-300">
+              <span class="font-mono-code text-[10px] text-cyan-400/70">02</span>
+              <span>技术成因分析</span>
+            </div>
             <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4">
-              <MarkdownContent :content="selectedFinding.summary || '暂无技术详情描述'" />
+              <MarkdownContent :content="parsedSelectedFinding.technicalCause" />
             </div>
-          </div>
+          </section>
 
-          <!-- 3. 修复建议 -->
-          <div class="rounded-xl border border-emerald-500/25 bg-emerald-500/6 p-4 space-y-2">
-            <div class="text-xs font-semibold text-emerald-300">修复建议</div>
-            <MarkdownContent :content="selectedFinding.remediation || '请补充服务端频控与校验闭环。'" />
-          </div>
+          <!-- 03. 复现与验证步骤 -->
+          <section v-if="parsedSelectedFinding.reproSteps.length" class="space-y-2">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-sky-300">
+                <span class="font-mono-code text-[10px] text-sky-400/70">03</span>
+                <span>复现与验证步骤</span>
+              </div>
+              <span class="font-mono-code text-[11px] text-slate-500">
+                共 {{ parsedSelectedFinding.reproSteps.length }} 步
+              </span>
+            </div>
+            <div class="space-y-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/65 p-4">
+              <div
+                v-for="(step, idx) in parsedSelectedFinding.reproSteps"
+                :key="idx"
+                class="flex items-start gap-3 rounded-lg border border-[#1E293B]/80 bg-[#020617]/75 p-3"
+              >
+                <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-500/15 font-mono-code text-[10px] font-semibold text-sky-300">
+                  {{ idx + 1 }}
+                </span>
+                <div class="min-w-0 flex-1 space-y-2">
+                  <p class="break-words text-xs leading-relaxed text-slate-200">{{ step.text }}</p>
+                  <div v-if="step.trafficIds.length" class="flex flex-wrap gap-1.5">
+                    <button
+                      v-for="tid in step.trafficIds"
+                      :key="tid"
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono-code text-[10px] text-cyan-300 transition-colors hover:bg-cyan-500/20 cursor-pointer"
+                      @click="openTrafficById(tid)"
+                    >
+                      <ExternalLink class="h-2.5 w-2.5" />
+                      <span>查看流量 {{ tid }}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
 
-          <!-- 4. 流量证据与独立复测 -->
-          <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/70 p-4 space-y-3">
+          <!-- 04. 修复建议 -->
+          <section class="space-y-2">
+            <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-emerald-300">
+              <span class="font-mono-code text-[10px] text-emerald-400/70">{{ parsedSelectedFinding.reproSteps.length ? '04' : '03' }}</span>
+              <span>修复建议</span>
+            </div>
+            <div class="rounded-xl border border-emerald-500/25 border-l-4 border-l-emerald-400 bg-emerald-500/[0.05] p-4">
+              <MarkdownContent :content="selectedFinding.remediation || '请补充服务端频控与校验闭环。'" />
+            </div>
+          </section>
+
+          <!-- 05. 关联染色流量证据与复测 -->
+          <section class="space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-slate-200">流量证据与复测验证</span>
+              <div class="flex items-center gap-2 text-xs font-semibold tracking-wide text-slate-200">
+                <span class="font-mono-code text-[10px] text-slate-500">{{ parsedSelectedFinding.reproSteps.length ? '05' : '04' }}</span>
+                <span>染色流量证据（{{ selectedFinding.evidence_ids?.length || 0 }} 条）</span>
+              </div>
               <Button
                 variant="cyan"
                 size="sm"
@@ -2913,25 +3135,37 @@ onBeforeUnmount(() => {
               </Button>
             </div>
 
-            <div v-if="selectedFinding.evidence_ids?.length" class="flex flex-wrap gap-2">
-              <Button
-                v-for="(eid, i) in selectedFinding.evidence_ids"
-                :key="eid"
-                variant="outline"
-                size="sm"
-                class="h-7 font-mono-code text-[11px]"
-                @click="openTrafficById(eid)"
-              >
-                <ExternalLink class="h-3 w-3" />
-                <span>流量证据 #{{ i + 1 }} ({{ eid.slice(0, 10) }})</span>
-              </Button>
-            </div>
-            <div v-else class="text-xs text-slate-500">暂未关联具体录制流量 ID。</div>
+            <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/70 p-4 space-y-3">
+              <template v-if="selectedFinding.evidence_ids?.length">
+                <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <button
+                    v-for="(eid, i) in (showAllEvidence ? selectedFinding.evidence_ids : selectedFinding.evidence_ids.slice(0, 6))"
+                    :key="eid"
+                    type="button"
+                    class="flex items-center justify-between gap-1.5 rounded-lg border border-[#1E293B] bg-[#020617]/85 px-2.5 py-2 text-left font-mono-code text-[11px] text-cyan-300 transition-colors hover:border-cyan-500/50 hover:bg-cyan-500/10 cursor-pointer"
+                    :title="`点击查看完整脱敏报文：${eid}`"
+                    @click="openTrafficById(eid)"
+                  >
+                    <span class="truncate">#{{ i + 1 }} {{ eid.slice(0, 12) }}</span>
+                    <ExternalLink class="h-3 w-3 shrink-0 text-slate-400" />
+                  </button>
+                </div>
+                <button
+                  v-if="selectedFinding.evidence_ids.length > 6"
+                  type="button"
+                  class="text-xs font-medium text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                  @click="showAllEvidence = !showAllEvidence"
+                >
+                  {{ showAllEvidence ? '收起部分证据' : `展开全部 ${selectedFinding.evidence_ids.length} 条流量证据` }}
+                </button>
+              </template>
+              <div v-else class="text-xs text-slate-500">暂未关联具体录制流量 ID。</div>
 
-            <div v-if="selectedFinding.retest_note" class="rounded-lg border border-[#1E293B] bg-[#020617]/80 px-3 py-2 text-[11px] text-slate-300">
-              最近复测记录（{{ formatTime(selectedFinding.retested_at) }}）：{{ selectedFinding.retest_note }}
+              <div v-if="selectedFinding.retest_note" class="rounded-lg border border-[#1E293B] bg-[#020617]/80 px-3 py-2 text-[11px] text-slate-300">
+                最近复测记录（{{ formatTime(selectedFinding.retested_at) }}）：{{ selectedFinding.retest_note }}
+              </div>
             </div>
-          </div>
+          </section>
         </div>
       </div>
     </div>

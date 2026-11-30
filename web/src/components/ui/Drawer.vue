@@ -48,7 +48,7 @@ onBeforeUnmount(() => {
     <Transition name="drawer-fade">
       <div
         v-if="open"
-        class="fixed inset-0 z-50 flex justify-end bg-slate-950/75 backdrop-blur-sm"
+        class="fixed inset-0 z-[70] flex justify-end bg-slate-950/75 backdrop-blur-sm"
         @click.self="emit('close')"
       >
         <aside
