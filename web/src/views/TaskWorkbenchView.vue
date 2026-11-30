@@ -2422,9 +2422,9 @@ onBeforeUnmount(() => {
               <div v-if="!taskHistoryContext.context.top_open_findings.length" class="text-neutral-400">
                 暂无历史未修复漏洞
               </div>
-              <ul v-else class="space-y-1.5">
+              <ul v-else class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
                 <li
-                  v-for="hf in taskHistoryContext.context.top_open_findings.slice(0, 6)"
+                  v-for="hf in taskHistoryContext.context.top_open_findings"
                   :key="hf.id"
                   class="flex items-start justify-between gap-2 rounded border border-neutral-100 bg-neutral-50/70 px-2.5 py-1.5"
                 >
@@ -2454,15 +2454,17 @@ onBeforeUnmount(() => {
             <!-- 历史已知资产样本 -->
             <div class="rounded-lg border border-neutral-200 bg-white p-3">
               <div class="mb-2 flex items-center justify-between">
-                <span class="font-semibold text-neutral-900">历史已知资产样本</span>
+                <span class="font-semibold text-neutral-900">
+                  历史已知资产样本（{{ taskHistoryContext.context.sample_assets.length }} / 共 {{ taskHistoryContext.context.known_asset_count }}）
+                </span>
                 <span class="text-[11px] text-neutral-400">本轮将按任务维度重新追踪覆盖</span>
               </div>
               <div v-if="!taskHistoryContext.context.sample_assets.length" class="text-neutral-400">
                 暂无历史端点资产
               </div>
-              <ul v-else class="space-y-1">
+              <ul v-else class="max-h-64 space-y-1 overflow-y-auto pr-1">
                 <li
-                  v-for="sa in taskHistoryContext.context.sample_assets.slice(0, 8)"
+                  v-for="sa in taskHistoryContext.context.sample_assets"
                   :key="sa.id"
                   class="flex items-center justify-between gap-2 truncate rounded bg-neutral-50/70 px-2 py-1 font-mono-code text-[11px] text-neutral-700"
                 >
