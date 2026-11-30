@@ -27,11 +27,11 @@ function go(target: number) {
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-4 py-2.5 text-xs text-slate-500">
+  <div class="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 bg-neutral-50/60 px-4 py-2.5 text-xs text-neutral-500">
     <span class="tabular-nums">
-      显示第 <span class="font-medium text-slate-700">{{ rangeStart }}</span> -
-      <span class="font-medium text-slate-700">{{ rangeEnd }}</span> 条，共
-      <span class="font-medium text-slate-700">{{ total }}</span> 条
+      显示第 <span class="font-medium text-neutral-700">{{ rangeStart }}</span> -
+      <span class="font-medium text-neutral-700">{{ rangeEnd }}</span> 条，共
+      <span class="font-medium text-neutral-700">{{ total }}</span> 条
     </span>
     <div class="flex items-center gap-1.5">
       <Button

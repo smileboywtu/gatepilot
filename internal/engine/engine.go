@@ -3418,8 +3418,28 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 		}
 	}
 
+	// Continue round numbering monotonically if this task was restarted after prior planner rounds.
+	baseRound := 0
+	r.mu.RLock()
+	for _, act := range r.activities {
+		if act.Type == EventPlannerThink && act.Data != nil {
+			switch v := act.Data["round"].(type) {
+			case int:
+				if v > baseRound {
+					baseRound = v
+				}
+			case float64:
+				if int(v) > baseRound {
+					baseRound = int(v)
+				}
+			}
+		}
+	}
+	r.mu.RUnlock()
+
 	idleRounds := 0
-	for round := 1; round <= maxRounds; round++ {
+	for iter := 1; iter <= maxRounds; iter++ {
+		round := baseRound + iter
 		var triggers []TriggerEvent
 		select {
 		case <-ctx.Done():

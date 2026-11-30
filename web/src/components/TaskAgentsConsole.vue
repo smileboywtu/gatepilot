@@ -224,8 +224,8 @@ const plannerRounds = computed<PlannerRoundGroup[]>(() => {
     }
   }
 
-  // 3. 汇总每轮的工具胶囊并按轮次倒序输出
-  return Array.from(groupMap.values())
+  // 3. 按时间正序重编严格单调递增的展示轮次号（避免旧任务重试/缺失 round 元数据时出现 5 -> 2 跳动），再倒序展示
+  const chronological = Array.from(groupMap.values())
     .map((g) => {
       const counts = new Map<string, { count: number; hasError: boolean }>()
       for (const tool of g.tools) {
@@ -241,7 +241,14 @@ const plannerRounds = computed<PlannerRoundGroup[]>(() => {
       }))
       return g
     })
-    .sort((a, b) => b.roundNum - a.roundNum || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() || a.roundNum - b.roundNum)
+
+  return chronological
+    .map((g, idx) => ({
+      ...g,
+      roundNum: idx + 1,
+    }))
+    .reverse()
 })
 
 // 按不同 Worker 独立分组（只读，各自展示自己的工具执行输入输出轨迹）

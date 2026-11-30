@@ -54,29 +54,29 @@ onBeforeUnmount(() => {
         <div
           :class="
             cn(
-              'w-full overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_20px_50px_-12px_rgba(15,23,42,0.18)]',
+              'w-full overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-[0_20px_50px_-12px_rgba(15,23,42,0.22)]',
               maxWidthClass,
             )
           "
         >
-          <div class="relative flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div class="relative flex items-center justify-between border-b border-neutral-200 px-6 py-4">
             <div class="min-w-0 pr-8">
-              <h3 class="text-base font-semibold text-slate-900">{{ title }}</h3>
-              <p v-if="description" class="mt-0.5 text-xs text-slate-500">{{ description }}</p>
+              <h3 class="text-base font-semibold text-neutral-950">{{ title }}</h3>
+              <p v-if="description" class="mt-0.5 text-xs text-neutral-500">{{ description }}</p>
             </div>
             <button
               type="button"
-              class="absolute top-1/2 right-4 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              class="absolute top-1/2 right-4 -translate-y-1/2 rounded-lg p-1.5 text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 cursor-pointer"
               aria-label="关闭弹窗"
               @click="emit('close')"
             >
               <X class="h-4 w-4" />
             </button>
           </div>
-          <div class="max-h-[75vh] overflow-y-auto px-6 py-5 text-slate-700">
+          <div class="max-h-[75vh] overflow-y-auto px-6 py-5 text-neutral-700">
             <slot />
           </div>
-          <div v-if="$slots.footer" class="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/80 px-6 py-3.5">
+          <div v-if="$slots.footer" class="flex items-center justify-end gap-2 border-t border-neutral-200 bg-neutral-50/80 px-6 py-3.5">
             <slot name="footer" />
           </div>
         </div>
