@@ -33,10 +33,12 @@ func TestDomainToolsRegistryAndAgentCatalog(t *testing.T) {
 	}
 	plannerOnlyNew := []string{
 		"set_goals",
+	}
+	governanceOnlyNew := []string{
 		"set_constraints",
 	}
 
-	allNew := append(slices.Clone(sharedTools), plannerOnlyNew...)
+	allNew := append(append(slices.Clone(sharedTools), plannerOnlyNew...), governanceOnlyNew...)
 	for _, name := range allNew {
 		spec, ok := mgr.Tools().GetTool(name)
 		if !ok {
@@ -79,6 +81,29 @@ func TestDomainToolsRegistryAndAgentCatalog(t *testing.T) {
 		}
 		if slices.Contains(workerAgent.EnabledTools, name) {
 			t.Fatalf("did not expect worker EnabledTools to contain planner-only tool %q", name)
+		}
+	}
+	// Aligned with ARTEX: set_constraints is restricted to Goals Decomposer and MainAgent, not Planner/Worker.
+	goalsAgent, ok := mgr.Agents().GetAgent(agent.RoleGoals)
+	if !ok {
+		t.Fatal("goals decomposer agent missing")
+	}
+	mainAgent, ok := mgr.Agents().GetAgent(agent.RoleMainAgent)
+	if !ok {
+		t.Fatal("mainagent missing")
+	}
+	for _, name := range governanceOnlyNew {
+		if slices.Contains(plannerAgent.EnabledTools, name) {
+			t.Fatalf("did not expect planner EnabledTools to contain governance tool %q", name)
+		}
+		if slices.Contains(workerAgent.EnabledTools, name) {
+			t.Fatalf("did not expect worker EnabledTools to contain governance tool %q", name)
+		}
+		if !slices.Contains(goalsAgent.EnabledTools, name) {
+			t.Fatalf("expected goals decomposer EnabledTools to contain %q", name)
+		}
+		if !slices.Contains(mainAgent.EnabledTools, name) {
+			t.Fatalf("expected mainagent EnabledTools to contain %q", name)
 		}
 	}
 }
@@ -522,16 +547,24 @@ func TestDomainToolsSetGoalsAndSetConstraintsLive(t *testing.T) {
 
 	llm := &funcMockLLM{
 		chat: func(_ context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {
+			// Round-0 Goals Decomposer (only has set_goals & set_constraints, aligned with ARTEX).
+			if len(req.Tools) == 2 && req.Tools[0].Name == "set_goals" && req.Tools[1].Name == "set_constraints" {
+				return agent.ChatResponse{
+					Content: "提取运行约束",
+					ToolCalls: []agent.ToolCall{
+						{ID: "g1", Name: "set_constraints", Arguments: `{"constraints":[{"type":"deny","description":"禁止请求 /admin 路径"},{"type":"allow","description":"允许探测 /h5/register 接口"}]}`},
+					},
+				}, nil
+			}
 			if isPlannerRequest(req) {
 				n := plannerCalls.Add(1)
 				if n == 1 {
-					// Sub-turn 1: Planner calls list_untested_assets, set_goals, and set_constraints.
+					// Sub-turn 1: Planner calls list_untested_assets and set_goals (Planner cannot call set_constraints).
 					return agent.ChatResponse{
-						Content: "先检查未测资产并追加新目标与运行约束",
+						Content: "先检查未测资产并追加新目标",
 						ToolCalls: []agent.ToolCall{
 							{ID: "c1", Name: "list_untested_assets", Arguments: `{"asset_type":"url"}`},
 							{ID: "c2", Name: "set_goals", Arguments: `{"goals":[{"text":"验证 H5 渠道短信验证码重放","category":"captcha"}]}`},
-							{ID: "c3", Name: "set_constraints", Arguments: `{"constraints":[{"type":"deny","description":"禁止请求 /admin 路径"},{"type":"allow","description":"允许探测 /h5/register 接口"}]}`},
 						},
 					}, nil
 				}
@@ -581,6 +614,7 @@ func TestDomainToolsSetGoalsAndSetConstraintsLive(t *testing.T) {
 		TargetURL:         "https://live.acme.test/register",
 		Authorized:        true,
 		TemplateIDs:       []string{"multi_entry_discovery"},
+		Note:              "请提取运行约束并覆盖 H5 注册面",
 		WorkerConcurrency: 1,
 	})
 	if err != nil {

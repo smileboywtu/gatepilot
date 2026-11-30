@@ -2819,9 +2819,6 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 				case "set_goals":
 					r.manager.tools.IncrementCallCount("set_goals")
 					out.toolOut = r.applySetGoals(tc.Arguments)
-				case "set_constraints":
-					r.manager.tools.IncrementCallCount("set_constraints")
-					out.toolOut = r.applySetConstraints(tc.Arguments)
 				case "list_untested_assets",
 					"list_assets",
 					"list_companies",

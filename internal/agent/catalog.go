@@ -115,7 +115,6 @@ func NewAgentRegistry() *AgentRegistry {
 		"update_todos",
 		"prove_goal",
 		"set_goals",
-		"set_constraints",
 		"expand_digest",
 	}, sharedDomainTools...)
 	retesterTools := []string{
@@ -459,8 +458,18 @@ func plannerOnlyToolDefinitions() []ToolDefinition {
 
 // PlannerToolDefinitions returns the canonical JSON Schema tool definitions for the Planner agent,
 // including both Planner-exclusive orchestration tools and shared dual-graph/trace/traffic domain tools.
+// Aligned with ARTEX: Planner is governed by constraints and cannot mutate them via set_constraints
+// (only Round-0 Goals Decomposer and interactive MainAgent may call set_constraints).
 func PlannerToolDefinitions() []ToolDefinition {
-	return append(plannerOnlyToolDefinitions(), SharedDomainToolDefinitions()...)
+	plannerDefs := plannerOnlyToolDefinitions()
+	filtered := make([]ToolDefinition, 0, len(plannerDefs))
+	for _, d := range plannerDefs {
+		if d.Name == "set_constraints" {
+			continue
+		}
+		filtered = append(filtered, d)
+	}
+	return append(filtered, SharedDomainToolDefinitions()...)
 }
 
 // mainAgentExtraToolDefinitions returns JSON Schema tool definitions added specifically for MainAgent live command.
@@ -742,6 +751,7 @@ func NewToolRegistry() *ToolRegistry {
 	}
 
 	defs := append(allWorkerToolDefinitions(), PlannerToolDefinitions()...)
+	defs = append(defs, GoalsDecomposerToolDefinitions()...)
 	defs = append(defs, mainAgentExtraToolDefinitions()...)
 	defs = append(defs, DeferredDiscoveryToolDefinitions()...)
 	reg := &ToolRegistry{
