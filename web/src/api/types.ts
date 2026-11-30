@@ -563,6 +563,8 @@ export interface AgentProfile {
   llm_profile_id: string
   max_turns: number
   enabled_tools: string[]
+  enabled_mcp_servers?: string[]
+  enabled_skills?: string[]
   enabled: boolean
 }
 

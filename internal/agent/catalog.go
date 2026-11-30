@@ -46,17 +46,19 @@ const (
 
 // --- Agent Registry ---
 
-// AgentSpec describes a configurable built-in role agent (planner, worker, retester).
+// AgentSpec describes a configurable built-in role agent (mainagent, goals, planner, worker, retester).
 type AgentSpec struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Role         string   `json:"role"`
-	Description  string   `json:"description"`
-	SystemPrompt string   `json:"system_prompt"`
-	LLMProfileID string   `json:"llm_profile_id,omitempty"`
-	MaxTurns     int      `json:"max_turns"`
-	EnabledTools []string `json:"enabled_tools"`
-	Enabled      bool     `json:"enabled"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Role              string   `json:"role"`
+	Description       string   `json:"description"`
+	SystemPrompt      string   `json:"system_prompt"`
+	LLMProfileID      string   `json:"llm_profile_id,omitempty"`
+	MaxTurns          int      `json:"max_turns"`
+	EnabledTools      []string `json:"enabled_tools"`
+	EnabledMCPServers []string `json:"enabled_mcp_servers"`
+	EnabledSkills     []string `json:"enabled_skills"`
+	Enabled           bool     `json:"enabled"`
 }
 
 // AgentRegistry manages editable built-in agents in a thread-safe manner.
@@ -181,6 +183,16 @@ func NewAgentRegistry() *AgentRegistry {
 	for _, a := range seeded {
 		cp := a
 		cp.EnabledTools = slices.Clone(a.EnabledTools)
+		if cp.ID == RoleWorker {
+			cp.EnabledMCPServers = []string{"*"}
+			cp.EnabledSkills = []string{"*"}
+		} else if cp.ID == RolePlanner || cp.ID == RoleRetester {
+			cp.EnabledMCPServers = []string{}
+			cp.EnabledSkills = []string{"*"}
+		} else {
+			cp.EnabledMCPServers = []string{}
+			cp.EnabledSkills = []string{}
+		}
 		reg.agents[cp.ID] = &cp
 		reg.order = append(reg.order, cp.ID)
 	}
@@ -197,6 +209,8 @@ func (r *AgentRegistry) ListAgents() []AgentSpec {
 		if a, ok := r.agents[id]; ok {
 			cp := *a
 			cp.EnabledTools = slices.Clone(a.EnabledTools)
+			cp.EnabledMCPServers = slices.Clone(a.EnabledMCPServers)
+			cp.EnabledSkills = slices.Clone(a.EnabledSkills)
 			out = append(out, cp)
 		}
 	}
@@ -214,18 +228,22 @@ func (r *AgentRegistry) GetAgent(id string) (AgentSpec, bool) {
 	}
 	cp := *a
 	cp.EnabledTools = slices.Clone(a.EnabledTools)
+	cp.EnabledMCPServers = slices.Clone(a.EnabledMCPServers)
+	cp.EnabledSkills = slices.Clone(a.EnabledSkills)
 	return cp, true
 }
 
 // AgentUpdatePatch represents editable fields for PUT /api/v1/agents/{id}.
 type AgentUpdatePatch struct {
-	Name         *string   `json:"name,omitempty"`
-	Description  *string   `json:"description,omitempty"`
-	SystemPrompt *string   `json:"system_prompt,omitempty"`
-	LLMProfileID *string   `json:"llm_profile_id,omitempty"`
-	MaxTurns     *int      `json:"max_turns,omitempty"`
-	EnabledTools *[]string `json:"enabled_tools,omitempty"`
-	Enabled      *bool     `json:"enabled,omitempty"`
+	Name              *string   `json:"name,omitempty"`
+	Description       *string   `json:"description,omitempty"`
+	SystemPrompt      *string   `json:"system_prompt,omitempty"`
+	LLMProfileID      *string   `json:"llm_profile_id,omitempty"`
+	MaxTurns          *int      `json:"max_turns,omitempty"`
+	EnabledTools      *[]string `json:"enabled_tools,omitempty"`
+	EnabledMCPServers *[]string `json:"enabled_mcp_servers,omitempty"`
+	EnabledSkills     *[]string `json:"enabled_skills,omitempty"`
+	Enabled           *bool     `json:"enabled,omitempty"`
 }
 
 // UpdateAgent applies editable fields to an existing agent.
@@ -267,12 +285,34 @@ func (r *AgentRegistry) UpdateAgent(id string, patch AgentUpdatePatch) (AgentSpe
 		}
 		a.EnabledTools = tools
 	}
+	if patch.EnabledMCPServers != nil {
+		servers := make([]string, 0, len(*patch.EnabledMCPServers))
+		for _, s := range *patch.EnabledMCPServers {
+			s = strings.TrimSpace(s)
+			if s != "" && !slices.Contains(servers, s) {
+				servers = append(servers, s)
+			}
+		}
+		a.EnabledMCPServers = servers
+	}
+	if patch.EnabledSkills != nil {
+		skills := make([]string, 0, len(*patch.EnabledSkills))
+		for _, s := range *patch.EnabledSkills {
+			s = strings.TrimSpace(s)
+			if s != "" && !slices.Contains(skills, s) {
+				skills = append(skills, s)
+			}
+		}
+		a.EnabledSkills = skills
+	}
 	if patch.Enabled != nil {
 		a.Enabled = *patch.Enabled
 	}
 
 	cp := *a
 	cp.EnabledTools = slices.Clone(a.EnabledTools)
+	cp.EnabledMCPServers = slices.Clone(a.EnabledMCPServers)
+	cp.EnabledSkills = slices.Clone(a.EnabledSkills)
 	return cp, true
 }
 
@@ -1066,8 +1106,25 @@ func (r *SkillRegistry) DeleteSkill(id string) error {
 
 // BuildPromptAppendix formats all enabled skills into a prompt section for Planner/Worker.
 func (r *SkillRegistry) BuildPromptAppendix() string {
+	return r.BuildPromptAppendixFor(nil)
+}
+
+// BuildPromptAppendixFor formats enabled skills filtered by per-agent allowedSkillIDs.
+// When allowedSkillIDs is nil or contains "*", all enabled skills are included.
+// When allowedSkillIDs is an explicit empty slice, no skills are injected.
+func (r *SkillRegistry) BuildPromptAppendixFor(allowedSkillIDs []string) string {
 	if r == nil {
 		return ""
+	}
+	allowAll := allowedSkillIDs == nil || slices.Contains(allowedSkillIDs, "*")
+	if !allowAll && len(allowedSkillIDs) == 0 {
+		return ""
+	}
+	allowedSet := make(map[string]struct{}, len(allowedSkillIDs))
+	if !allowAll {
+		for _, id := range allowedSkillIDs {
+			allowedSet[strings.TrimSpace(id)] = struct{}{}
+		}
 	}
 	skills := r.ListSkills()
 	var b strings.Builder
@@ -1075,6 +1132,11 @@ func (r *SkillRegistry) BuildPromptAppendix() string {
 	for _, s := range skills {
 		if !s.Enabled {
 			continue
+		}
+		if !allowAll {
+			if _, ok := allowedSet[s.ID]; !ok {
+				continue
+			}
 		}
 		if count == 0 {
 			b.WriteString("\n\n## 已启用攻防技能 (Active Skills)\n")

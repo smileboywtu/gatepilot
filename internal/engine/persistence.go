@@ -312,6 +312,14 @@ func (m *Manager) loadPersistedState() {
 			MaxTurns:     &ag.MaxTurns,
 			EnabledTools: &toolsCopy,
 		}
+		if ag.EnabledMCPServers != nil {
+			mcpCopy := slices.Clone(ag.EnabledMCPServers)
+			patch.EnabledMCPServers = &mcpCopy
+		}
+		if ag.EnabledSkills != nil {
+			skillsCopy := slices.Clone(ag.EnabledSkills)
+			patch.EnabledSkills = &skillsCopy
+		}
 		m.agents.UpdateAgent(ag.ID, patch)
 	}
 

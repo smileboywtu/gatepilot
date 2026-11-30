@@ -91,6 +91,7 @@ type ToolBoxConfig struct {
 	HTTPTimeout          time.Duration
 	ToolRegistry         *ToolRegistry
 	AllowedTools         []string
+	AllowedMCPServers    []string
 	DeferredMCPThreshold int
 	PreExecuteHook       func(ctx context.Context, intentID, toolName, rawArgs string) error
 }
@@ -98,17 +99,19 @@ type ToolBoxConfig struct {
 // ToolBox provides guarded HTTP, mail, web search, MCP, graph, and trace tools to autonomous worker agents.
 // ALL target-probing HTTP traffic is routed strictly through guardrails.Guard + recorder.Transport.
 type ToolBox struct {
-	httpClient        *http.Client
-	guard             *guardrails.Guard
-	mailChannel       mail.VerificationChannel
-	webSearcher       *WebSearcher
-	mcpManager        *mcp.Manager
-	sink              GraphSink
-	toolRegistry      *ToolRegistry
-	allowedTools      map[string]struct{}
-	deferred          *DeferredToolRegistry
-	deferredThreshold int
-	preExecuteHook    func(ctx context.Context, intentID, toolName, rawArgs string) error
+	httpClient          *http.Client
+	guard               *guardrails.Guard
+	mailChannel         mail.VerificationChannel
+	webSearcher         *WebSearcher
+	mcpManager          *mcp.Manager
+	sink                GraphSink
+	toolRegistry        *ToolRegistry
+	allowedTools        map[string]struct{}
+	mcpServerRestricted bool
+	allowedMCPServers   map[string]struct{}
+	deferred            *DeferredToolRegistry
+	deferredThreshold   int
+	preExecuteHook      func(ctx context.Context, intentID, toolName, rawArgs string) error
 }
 
 type trafficCaptureKey struct{}
@@ -168,6 +171,27 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 			}
 		}
 	}
+	var allowedMCP map[string]struct{}
+	mcpRestricted := false
+	if cfg.AllowedMCPServers != nil {
+		allowAll := false
+		for _, sid := range cfg.AllowedMCPServers {
+			if strings.TrimSpace(sid) == "*" {
+				allowAll = true
+				break
+			}
+		}
+		if !allowAll {
+			mcpRestricted = true
+			allowedMCP = make(map[string]struct{}, len(cfg.AllowedMCPServers))
+			for _, sid := range cfg.AllowedMCPServers {
+				sid = strings.TrimSpace(sid)
+				if sid != "" {
+					allowedMCP[sid] = struct{}{}
+				}
+			}
+		}
+	}
 	threshold := cfg.DeferredMCPThreshold
 	if threshold <= 0 {
 		threshold = DefaultDeferredMCPThreshold
@@ -177,16 +201,18 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 			Transport: transport,
 			Timeout:   timeout,
 		},
-		guard:             cfg.Guard,
-		mailChannel:       cfg.MailChannel,
-		webSearcher:       cfg.WebSearch,
-		mcpManager:        cfg.MCPManager,
-		sink:              cfg.Sink,
-		toolRegistry:      cfg.ToolRegistry,
-		allowedTools:      allowed,
-		deferred:          NewDeferredToolRegistry(),
-		deferredThreshold: threshold,
-		preExecuteHook:    cfg.PreExecuteHook,
+		guard:               cfg.Guard,
+		mailChannel:         cfg.MailChannel,
+		webSearcher:         cfg.WebSearch,
+		mcpManager:          cfg.MCPManager,
+		sink:                cfg.Sink,
+		toolRegistry:        cfg.ToolRegistry,
+		allowedTools:        allowed,
+		mcpServerRestricted: mcpRestricted,
+		allowedMCPServers:   allowedMCP,
+		deferred:            NewDeferredToolRegistry(),
+		deferredThreshold:   threshold,
+		preExecuteHook:      cfg.PreExecuteHook,
 	}
 }
 
@@ -198,6 +224,14 @@ func (tb *ToolBox) DeferredRegistry() *DeferredToolRegistry {
 	return tb.deferred
 }
 
+func (tb *ToolBox) isMCPServerAllowed(serverID string) bool {
+	if tb == nil || !tb.mcpServerRestricted {
+		return true
+	}
+	_, ok := tb.allowedMCPServers[strings.TrimSpace(serverID)]
+	return ok
+}
+
 func (tb *ToolBox) syncDeferredMCPTools() (directMCP []ToolDefinition, deferredActive bool) {
 	if tb == nil || tb.mcpManager == nil {
 		return nil, tb != nil && tb.deferred.Count() > 0
@@ -205,6 +239,9 @@ func (tb *ToolBox) syncDeferredMCPTools() (directMCP []ToolDefinition, deferredA
 	enabled := tb.mcpManager.ListEnabledTools()
 	mcpDefs := make([]ToolDefinition, 0, len(enabled))
 	for _, rt := range enabled {
+		if !tb.isMCPServerAllowed(rt.ServerID) {
+			continue
+		}
 		if !tb.isToolEnabled(rt.QualifiedName) {
 			continue
 		}
@@ -680,6 +717,18 @@ func (tb *ToolBox) execDomainTool(ctx context.Context, toolName, rawArgs string)
 }
 
 func (tb *ToolBox) execMCPTool(ctx context.Context, toolName, rawArgs string) (string, error) {
+	if tb.mcpServerRestricted {
+		allowed := false
+		for _, rt := range tb.mcpManager.ListEnabledTools() {
+			if rt.QualifiedName == toolName && tb.isMCPServerAllowed(rt.ServerID) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return "", fmt.Errorf("mcp tool %s is not bound to this agent", toolName)
+		}
+	}
 	args := make(map[string]any)
 	if strings.TrimSpace(rawArgs) != "" && strings.TrimSpace(rawArgs) != "{}" {
 		if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {

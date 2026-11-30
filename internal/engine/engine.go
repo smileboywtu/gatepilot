@@ -1459,8 +1459,12 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 	}
 
 	var workerAllowedTools []string
-	if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok && len(wa.EnabledTools) > 0 {
-		workerAllowedTools = wa.EnabledTools
+	var workerAllowedMCPServers []string
+	if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok {
+		if len(wa.EnabledTools) > 0 {
+			workerAllowedTools = wa.EnabledTools
+		}
+		workerAllowedMCPServers = wa.EnabledMCPServers
 	}
 
 	r.toolbox = agent.NewToolBox(agent.ToolBoxConfig{
@@ -1471,13 +1475,14 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 			ProjectID: r.task.ProjectID,
 			RunID:     r.task.ID,
 		},
-		MailChannel:    mailCh,
-		WebSearch:      webSearcher,
-		MCPManager:     r.manager.mcpManager,
-		Sink:           r,
-		ToolRegistry:   r.manager.tools,
-		AllowedTools:   workerAllowedTools,
-		PreExecuteHook: r.interceptToolCall,
+		MailChannel:       mailCh,
+		WebSearch:         webSearcher,
+		MCPManager:        r.manager.mcpManager,
+		Sink:              r,
+		ToolRegistry:      r.manager.tools,
+		AllowedTools:      workerAllowedTools,
+		AllowedMCPServers: workerAllowedMCPServers,
+		PreExecuteHook:    r.interceptToolCall,
 	})
 
 	deadlineCtx, deadlineCancel := context.WithCancel(context.Background())
@@ -1844,11 +1849,20 @@ func (r *TaskRunner) compactionBreakerFor(role string) *agent.CompactionBreaker 
 	return b
 }
 
-func (r *TaskRunner) standingSkillPrompt() string {
+func (r *TaskRunner) skillsPromptForRole(role string) string {
 	if r == nil || r.manager == nil || r.manager.skills == nil {
 		return ""
 	}
+	if r.manager.agents != nil {
+		if ag, ok := r.manager.agents.GetAgent(role); ok {
+			return r.manager.skills.BuildPromptAppendixFor(ag.EnabledSkills)
+		}
+	}
 	return r.manager.skills.BuildPromptAppendix()
+}
+
+func (r *TaskRunner) standingSkillPrompt() string {
+	return r.skillsPromptForRole(agent.RoleWorker)
 }
 
 func (r *TaskRunner) isToolReadOnly(tc agent.ToolCall) bool {
@@ -3024,7 +3038,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 		if pa, ok := r.manager.agents.GetAgent(agent.RolePlanner); ok && strings.TrimSpace(pa.SystemPrompt) != "" {
 			sysPrompt = pa.SystemPrompt
 		}
-		sysPrompt += r.manager.skills.BuildPromptAppendix()
+		sysPrompt += r.skillsPromptForRole(agent.RolePlanner)
 
 		if r.compactor != nil {
 			r.compactor.OnPlannerRound(ctx, r)
@@ -3940,7 +3954,7 @@ func (r *TaskRunner) executeIntent(poolCtx context.Context, workerID string, int
 	if wa, ok := r.manager.agents.GetAgent(agent.RoleWorker); ok && strings.TrimSpace(wa.SystemPrompt) != "" {
 		sysPrompt = wa.SystemPrompt
 	}
-	sysPrompt += r.manager.skills.BuildPromptAppendix()
+	sysPrompt += r.skillsPromptForRole(agent.RoleWorker)
 
 	naturalDone := false
 	hitTurnLimit := false

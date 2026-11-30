@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
+  BookOpen,
   Check,
+  Plug,
   RefreshCw,
   RotateCcw,
   Save,
@@ -15,11 +17,19 @@ import Button from '@/components/ui/Button.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import Input from '@/components/ui/Input.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
-import { listAgents, listLLMProfiles, listTools, updateAgent } from '@/api/client'
-import type { AgentProfile, LLMProfile, ToolSpec } from '@/api/types'
+import {
+  listAgents,
+  listLLMProfiles,
+  listMCPServers,
+  listSkills,
+  listTools,
+  updateAgent,
+} from '@/api/client'
+import type { AgentProfile, LLMProfile, MCPServer, SkillItem, ToolSpec } from '@/api/types'
 import { getToolCategoryLabel, sortToolCategories } from '@/lib/toolCategories'
 
-type DetailTab = 'prompt' | 'tools'
+type DetailTab = 'prompt' | 'tools' | 'mcp' | 'skills'
+type BindingMode = 'all' | 'custom'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -29,6 +39,8 @@ const feedbackMsg = ref('')
 const agents = ref<AgentProfile[]>([])
 const llmProfiles = ref<LLMProfile[]>([])
 const tools = ref<ToolSpec[]>([])
+const mcpServers = ref<MCPServer[]>([])
+const skills = ref<SkillItem[]>([])
 
 const selectedAgentId = ref<string>('')
 const activeTab = ref<DetailTab>('prompt')
@@ -40,11 +52,16 @@ const editSystemPrompt = ref('')
 const editLlmProfileId = ref('')
 const editMaxTurns = ref(0)
 const editEnabledTools = ref<string[]>([])
+const editMcpMode = ref<BindingMode>('custom')
+const editEnabledMcpServers = ref<string[]>([])
+const editSkillMode = ref<BindingMode>('custom')
+const editEnabledSkills = ref<string[]>([])
 const editEnabled = ref(true)
 
-// 工具权限筛选状态
+// 筛选状态
 const toolKeyword = ref('')
 const toolCategoryFilter = ref('all')
+const skillKeyword = ref('')
 
 const ROLE_META: Record<
   string,
@@ -105,6 +122,30 @@ const selectedAgent = computed<AgentProfile | null>(() => {
 
 const enabledProfiles = computed(() => llmProfiles.value.filter((p) => p.enabled))
 
+function sameStringList(a: string[], b: string[]): boolean {
+  const sa = [...a].sort()
+  const sb = [...b].sort()
+  if (sa.length !== sb.length) return false
+  for (let i = 0; i < sa.length; i++) {
+    if (sa[i] !== sb[i]) return false
+  }
+  return true
+}
+
+function effectiveMcpPayload(): string[] {
+  return editMcpMode.value === 'all' ? ['*'] : [...editEnabledMcpServers.value]
+}
+
+function effectiveSkillPayload(): string[] {
+  return editSkillMode.value === 'all' ? ['*'] : [...editEnabledSkills.value]
+}
+
+function formatBindingLabel(list: string[] | undefined, unit: string): string {
+  if (!list) return `0 ${unit}`
+  if (list.includes('*')) return `全部${unit}`
+  return `${list.length} ${unit}`
+}
+
 const isDirty = computed(() => {
   const a = selectedAgent.value
   if (!a) return false
@@ -114,14 +155,22 @@ const isDirty = computed(() => {
   if (editLlmProfileId.value !== (a.llm_profile_id || '')) return true
   if (editMaxTurns.value !== (a.max_turns ?? 0)) return true
   if (editEnabled.value !== a.enabled) return true
-
-  const origTools = [...(a.enabled_tools || [])].sort()
-  const currTools = [...editEnabledTools.value].sort()
-  if (origTools.length !== currTools.length) return true
-  for (let i = 0; i < origTools.length; i++) {
-    if (origTools[i] !== currTools[i]) return true
-  }
+  if (!sameStringList(a.enabled_tools || [], editEnabledTools.value)) return true
+  if (!sameStringList(a.enabled_mcp_servers || [], effectiveMcpPayload())) return true
+  if (!sameStringList(a.enabled_skills || [], effectiveSkillPayload())) return true
   return false
+})
+
+const filteredSkills = computed(() => {
+  const kw = skillKeyword.value.trim().toLowerCase()
+  if (!kw) return skills.value
+  return skills.value.filter(
+    (s) =>
+      s.name.toLowerCase().includes(kw) ||
+      s.id.toLowerCase().includes(kw) ||
+      (s.description || '').toLowerCase().includes(kw) ||
+      (s.category || '').toLowerCase().includes(kw),
+  )
 })
 
 const promptStats = computed(() => {
@@ -161,7 +210,56 @@ function syncDraftFromAgent(agent: AgentProfile) {
   editLlmProfileId.value = agent.llm_profile_id || ''
   editMaxTurns.value = agent.max_turns ?? 0
   editEnabledTools.value = [...(agent.enabled_tools || [])]
+  const rawMcp = agent.enabled_mcp_servers || []
+  if (rawMcp.includes('*')) {
+    editMcpMode.value = 'all'
+    editEnabledMcpServers.value = []
+  } else {
+    editMcpMode.value = 'custom'
+    editEnabledMcpServers.value = [...rawMcp]
+  }
+  const rawSkills = agent.enabled_skills || []
+  if (rawSkills.includes('*')) {
+    editSkillMode.value = 'all'
+    editEnabledSkills.value = []
+  } else {
+    editSkillMode.value = 'custom'
+    editEnabledSkills.value = [...rawSkills]
+  }
   editEnabled.value = agent.enabled
+}
+
+function toggleMcpServer(serverId: string) {
+  editMcpMode.value = 'custom'
+  if (editEnabledMcpServers.value.includes(serverId)) {
+    editEnabledMcpServers.value = editEnabledMcpServers.value.filter((id) => id !== serverId)
+  } else {
+    editEnabledMcpServers.value = [...editEnabledMcpServers.value, serverId]
+  }
+}
+
+function toggleSkill(skillId: string) {
+  editSkillMode.value = 'custom'
+  if (editEnabledSkills.value.includes(skillId)) {
+    editEnabledSkills.value = editEnabledSkills.value.filter((id) => id !== skillId)
+  } else {
+    editEnabledSkills.value = [...editEnabledSkills.value, skillId]
+  }
+}
+
+function selectAllFilteredSkills() {
+  editSkillMode.value = 'custom'
+  const set = new Set(editEnabledSkills.value)
+  for (const s of filteredSkills.value) {
+    set.add(s.id)
+  }
+  editEnabledSkills.value = Array.from(set)
+}
+
+function clearFilteredSkills() {
+  editSkillMode.value = 'custom'
+  const toRemove = new Set(filteredSkills.value.map((s) => s.id))
+  editEnabledSkills.value = editEnabledSkills.value.filter((id) => !toRemove.has(id))
 }
 
 function selectAgent(agent: AgentProfile) {
@@ -206,17 +304,21 @@ async function loadAll(preserveSelection = true) {
   loading.value = true
   errorMsg.value = ''
   try {
-    const [agentList, poolRes, toolList] = await Promise.all([
+    const [agentList, poolRes, toolList, mcpList, skillList] = await Promise.all([
       listAgents(),
       listLLMProfiles().catch(() => ({
         profiles: [],
         routing: { default_chain: [], planner_profile_id: '', worker_profile_id: '', retester_profile_id: '' },
       })),
       listTools().catch(() => []),
+      listMCPServers().catch(() => []),
+      listSkills().catch(() => []),
     ])
     agents.value = agentList
     llmProfiles.value = poolRes.profiles
     tools.value = toolList
+    mcpServers.value = mcpList
+    skills.value = skillList
 
     if (agentList.length > 0) {
       const target =
@@ -248,6 +350,8 @@ async function handleSave() {
       llm_profile_id: editLlmProfileId.value,
       max_turns: Math.max(0, Math.min(100, Number(editMaxTurns.value) || 0)),
       enabled_tools: editEnabledTools.value,
+      enabled_mcp_servers: effectiveMcpPayload(),
+      enabled_skills: effectiveSkillPayload(),
       enabled: editEnabled.value,
     })
     feedbackMsg.value = `已保存 Agent「${nextName}」配置并同步至运行引擎`
@@ -373,14 +477,16 @@ onMounted(() => {
               </div>
 
               <div
-                class="flex items-center justify-between gap-2 text-[11px]"
+                class="flex flex-wrap items-center justify-between gap-1.5 text-xs"
                 :class="selectedAgentId === agent.id ? 'text-neutral-300' : 'text-neutral-500'"
               >
                 <span class="truncate">{{ getRoleMeta(agent).shortLabel }}</span>
-                <div class="flex shrink-0 items-center gap-1.5 font-mono-code text-[10px] tabular-nums">
-                  <span>{{ agent.max_turns === 0 ? '不限' : `${agent.max_turns} 轮` }}</span>
-                  <span :class="selectedAgentId === agent.id ? 'text-neutral-500' : 'text-neutral-300'">·</span>
+                <div class="flex shrink-0 items-center gap-1.5 font-mono-code text-xs tabular-nums">
                   <span>{{ (agent.enabled_tools || []).length }} 工具</span>
+                  <span :class="selectedAgentId === agent.id ? 'text-neutral-500' : 'text-neutral-300'">·</span>
+                  <span>{{ formatBindingLabel(agent.enabled_mcp_servers, 'MCP') }}</span>
+                  <span :class="selectedAgentId === agent.id ? 'text-neutral-500' : 'text-neutral-300'">·</span>
+                  <span>{{ formatBindingLabel(agent.enabled_skills, '技能') }}</span>
                 </div>
               </div>
             </button>
@@ -479,12 +585,12 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- 内层标签栏：系统提示词 | 工具权限 -->
-        <div class="flex items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50/60 px-5">
-          <div class="flex items-center gap-1">
+        <!-- 内层标签栏：系统提示词 | 内置工具 | MCP 服务 | 攻防技能 -->
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50/60 px-5">
+          <div class="flex flex-wrap items-center gap-1">
             <button
               type="button"
-              class="relative inline-flex items-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer"
+              class="relative inline-flex items-center gap-1.5 px-3 py-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer"
               :class="activeTab === 'prompt' ? 'text-neutral-950' : 'text-neutral-500 hover:text-neutral-900'"
               @click="activeTab = 'prompt'"
             >
@@ -498,20 +604,52 @@ onMounted(() => {
 
             <button
               type="button"
-              class="relative inline-flex items-center gap-2 px-3 py-2.5 text-xs font-medium transition-colors duration-150 cursor-pointer"
+              class="relative inline-flex items-center gap-1.5 px-3 py-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer"
               :class="activeTab === 'tools' ? 'text-neutral-950' : 'text-neutral-500 hover:text-neutral-900'"
               @click="activeTab = 'tools'"
             >
               <Wrench class="h-3.5 w-3.5" />
-              <span class="tabular-nums">工具权限（已选 {{ editEnabledTools.length }}/{{ tools.length }}）</span>
+              <span class="tabular-nums">内置工具（{{ editEnabledTools.length }}/{{ tools.length }}）</span>
               <span
                 v-if="activeTab === 'tools'"
                 class="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-neutral-950"
               />
             </button>
+
+            <button
+              type="button"
+              class="relative inline-flex items-center gap-1.5 px-3 py-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer"
+              :class="activeTab === 'mcp' ? 'text-neutral-950' : 'text-neutral-500 hover:text-neutral-900'"
+              @click="activeTab = 'mcp'"
+            >
+              <Plug class="h-3.5 w-3.5" />
+              <span class="tabular-nums">
+                MCP 服务（{{ editMcpMode === 'all' ? '全部' : `${editEnabledMcpServers.length}/${mcpServers.length}` }}）
+              </span>
+              <span
+                v-if="activeTab === 'mcp'"
+                class="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-neutral-950"
+              />
+            </button>
+
+            <button
+              type="button"
+              class="relative inline-flex items-center gap-1.5 px-3 py-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer"
+              :class="activeTab === 'skills' ? 'text-neutral-950' : 'text-neutral-500 hover:text-neutral-900'"
+              @click="activeTab = 'skills'"
+            >
+              <BookOpen class="h-3.5 w-3.5" />
+              <span class="tabular-nums">
+                攻防技能（{{ editSkillMode === 'all' ? '全部' : `${editEnabledSkills.length}/${skills.length}` }}）
+              </span>
+              <span
+                v-if="activeTab === 'skills'"
+                class="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-neutral-950"
+              />
+            </button>
           </div>
 
-          <div v-if="activeTab === 'prompt'" class="font-mono-code text-[11px] text-neutral-500 tabular-nums">
+          <div v-if="activeTab === 'prompt'" class="font-mono-code text-xs text-neutral-500 tabular-nums">
             {{ promptStats.chars.toLocaleString() }} 字符 · {{ promptStats.lines }} 行
           </div>
         </div>
@@ -526,7 +664,7 @@ onMounted(() => {
         </div>
 
         <!-- Tab 2: 结构化工具权限选择器 -->
-        <div v-else class="space-y-3.5 p-5">
+        <div v-else-if="activeTab === 'tools'" class="space-y-3.5 p-5">
           <!-- 工具筛选与批量操作栏 -->
           <div class="flex flex-wrap items-center justify-between gap-2.5">
             <div class="relative w-full sm:w-64">
@@ -632,6 +770,223 @@ onMounted(() => {
                 </div>
                 <div class="mt-0.5 truncate font-mono-code text-[10px] text-neutral-500">
                   {{ tool.name }}
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab 3: MCP 服务绑定 -->
+        <div v-else-if="activeTab === 'mcp'" class="space-y-4 p-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3">
+            <div>
+              <div class="text-sm font-medium text-neutral-950">MCP 远端工具挂载策略</div>
+              <p class="mt-0.5 text-xs text-neutral-500">
+                控制该 Agent 运行时可发现并调用哪些已启用的 MCP 服务（当前引擎对 Worker 角色自动挂载远端 MCP 工具）
+              </p>
+            </div>
+            <div class="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-1">
+              <button
+                type="button"
+                class="rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer"
+                :class="editMcpMode === 'all' ? 'bg-neutral-950 text-white' : 'text-neutral-600 hover:text-neutral-950'"
+                @click="editMcpMode = 'all'"
+              >
+                继承全部已启用
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer"
+                :class="editMcpMode === 'custom' ? 'bg-neutral-950 text-white' : 'text-neutral-600 hover:text-neutral-950'"
+                @click="editMcpMode = 'custom'"
+              >
+                仅绑定指定服务
+              </button>
+            </div>
+          </div>
+
+          <EmptyState
+            v-if="!mcpServers.length"
+            compact
+            title="尚未接入任何 MCP 服务"
+            description="前往左侧菜单「MCP 服务」添加外部 MCP Server 并同步工具后，即可在此处按 Agent 角色精细绑定。"
+          >
+            <template #icon><Plug class="h-5 w-5" /></template>
+          </EmptyState>
+
+          <div v-else class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              v-for="srv in mcpServers"
+              :key="srv.id"
+              type="button"
+              class="flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors cursor-pointer"
+              :class="
+                editMcpMode === 'all'
+                  ? srv.enabled
+                    ? 'border-neutral-300 bg-neutral-50/70 text-neutral-900'
+                    : 'border-neutral-200 bg-white opacity-60'
+                  : editEnabledMcpServers.includes(srv.id)
+                    ? 'border-neutral-950 bg-neutral-50 text-neutral-950'
+                    : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400'
+              "
+              @click="toggleMcpServer(srv.id)"
+            >
+              <span
+                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors"
+                :class="
+                  editMcpMode === 'all'
+                    ? srv.enabled
+                      ? 'border-neutral-700 bg-neutral-700 text-white'
+                      : 'border-neutral-300 bg-white'
+                    : editEnabledMcpServers.includes(srv.id)
+                      ? 'border-neutral-950 bg-neutral-950 text-white'
+                      : 'border-neutral-300 bg-white'
+                "
+              >
+                <Check
+                  v-if="(editMcpMode === 'all' && srv.enabled) || (editMcpMode === 'custom' && editEnabledMcpServers.includes(srv.id))"
+                  class="h-3 w-3 stroke-[3]"
+                />
+              </span>
+
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="truncate text-sm font-medium text-neutral-950">{{ srv.name }}</span>
+                  <Badge :variant="srv.enabled ? 'emerald' : 'slate'">
+                    {{ srv.enabled ? '全局已启用' : '全局已停用' }}
+                  </Badge>
+                  <Badge variant="slate" class="font-mono-code tabular-nums">
+                    {{ (srv.tools || []).length }} 工具
+                  </Badge>
+                </div>
+                <div class="truncate font-mono-code text-xs text-neutral-500" :title="srv.url">
+                  {{ srv.url }}
+                </div>
+                <div class="flex items-center gap-2 text-xs text-neutral-500">
+                  <span>传输协议：{{ srv.transport }}</span>
+                  <span>·</span>
+                  <span>{{ srv.healthy ? '连接正常' : '未连通' }}</span>
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab 4: 攻防技能（Skill）绑定 -->
+        <div v-else class="space-y-4 p-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3">
+            <div>
+              <div class="text-sm font-medium text-neutral-950">攻防技能（Skill）注入策略</div>
+              <p class="mt-0.5 text-xs text-neutral-500">
+                绑定后的已启用技能将在任务运行时自动拼接到该 Agent 的 System Prompt 中，并在上下文压缩时持久保留
+              </p>
+            </div>
+            <div class="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-1">
+              <button
+                type="button"
+                class="rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer"
+                :class="editSkillMode === 'all' ? 'bg-neutral-950 text-white' : 'text-neutral-600 hover:text-neutral-950'"
+                @click="editSkillMode = 'all'"
+              >
+                继承全部已启用
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-3 py-1 text-xs font-medium transition-colors cursor-pointer"
+                :class="editSkillMode === 'custom' ? 'bg-neutral-950 text-white' : 'text-neutral-600 hover:text-neutral-950'"
+                @click="editSkillMode = 'custom'"
+              >
+                仅绑定指定技能
+              </button>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div class="relative w-full sm:w-64">
+              <Search class="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-neutral-400" />
+              <Input
+                v-model="skillKeyword"
+                placeholder="搜索技能名称、分类或说明..."
+                class="h-8 pl-8 pr-7 text-xs"
+              />
+              <button
+                v-if="skillKeyword"
+                type="button"
+                class="absolute top-2 right-2 rounded p-0.5 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                aria-label="清空技能搜索"
+                @click="skillKeyword = ''"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <Button variant="outline" size="sm" :disabled="!filteredSkills.length" @click="selectAllFilteredSkills">
+                全选当前
+              </Button>
+              <Button variant="ghost" size="sm" :disabled="!filteredSkills.length" @click="clearFilteredSkills">
+                清空当前
+              </Button>
+            </div>
+          </div>
+
+          <EmptyState
+            v-if="!filteredSkills.length"
+            compact
+            title="暂无匹配的攻防技能"
+            description="可在左侧菜单「技能管理」中创建或启用攻防技能 Playbook。"
+          >
+            <template #icon><BookOpen class="h-5 w-5" /></template>
+          </EmptyState>
+
+          <div v-else class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              v-for="skill in filteredSkills"
+              :key="skill.id"
+              type="button"
+              class="flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors cursor-pointer"
+              :class="
+                editSkillMode === 'all'
+                  ? skill.enabled
+                    ? 'border-neutral-300 bg-neutral-50/70 text-neutral-900'
+                    : 'border-neutral-200 bg-white opacity-60'
+                  : editEnabledSkills.includes(skill.id)
+                    ? 'border-neutral-950 bg-neutral-50 text-neutral-950'
+                    : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-400'
+              "
+              @click="toggleSkill(skill.id)"
+            >
+              <span
+                class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors"
+                :class="
+                  editSkillMode === 'all'
+                    ? skill.enabled
+                      ? 'border-neutral-700 bg-neutral-700 text-white'
+                      : 'border-neutral-300 bg-white'
+                    : editEnabledSkills.includes(skill.id)
+                      ? 'border-neutral-950 bg-neutral-950 text-white'
+                      : 'border-neutral-300 bg-white'
+                "
+              >
+                <Check
+                  v-if="(editSkillMode === 'all' && skill.enabled) || (editSkillMode === 'custom' && editEnabledSkills.includes(skill.id))"
+                  class="h-3 w-3 stroke-[3]"
+                />
+              </span>
+
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="truncate text-sm font-medium text-neutral-950">{{ skill.name }}</span>
+                  <Badge variant="slate">{{ skill.category }}</Badge>
+                  <Badge :variant="skill.enabled ? 'emerald' : 'slate'">
+                    {{ skill.enabled ? '全局已启用' : '全局已停用' }}
+                  </Badge>
+                </div>
+                <p v-if="skill.description" class="line-clamp-2 text-xs text-neutral-500">
+                  {{ skill.description }}
+                </p>
+                <div class="truncate font-mono-code text-xs text-neutral-400">
+                  {{ skill.id }}
                 </div>
               </div>
             </button>
