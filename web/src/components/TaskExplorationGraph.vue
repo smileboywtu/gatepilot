@@ -20,7 +20,10 @@ import {
 } from 'lucide-vue-next'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import { useTheme, type SemanticKind } from '@/lib/themes'
 import type { ExplorationEdge, ExplorationNode, GraphAnchor } from '@/api/types'
+
+const { currentTheme } = useTheme()
 
 const props = defineProps<{
   nodes: ExplorationNode[]
@@ -37,7 +40,7 @@ const { fitView } = useVueFlow()
 const layoutDir = ref<'LR' | 'TB'>('LR')
 const selectedNodeId = ref<string | null>(null)
 
-type PrunedKind = 'root' | 'intent' | 'hint' | 'fact' | 'finding' | 'goal'
+type PrunedKind = SemanticKind
 
 interface KindVisual {
   label: string
@@ -45,59 +48,38 @@ interface KindVisual {
   border: string
   bg: string
   text: string
-  badge: 'cyan' | 'amber' | 'emerald' | 'coral' | 'purple' | 'default'
+  badgeClass: string
 }
 
-const KIND_STYLE: Record<PrunedKind, KindVisual> = {
-  root: {
-    label: '任务起点',
-    accent: '#18181B',
-    border: '#18181B',
-    bg: '#FFFFFF',
-    text: '#09090B',
-    badge: 'cyan',
-  },
-  intent: {
-    label: '探索意图',
-    accent: '#52525B',
-    border: '#D4D4D8',
-    bg: '#FFFFFF',
-    text: '#3F3F46',
-    badge: 'default',
-  },
-  hint: {
-    label: '人工提示',
-    accent: '#D97706',
-    border: '#FCD34D',
-    bg: '#FFFFFF',
-    text: '#B45309',
-    badge: 'amber',
-  },
-  fact: {
-    label: '关键事实',
-    accent: '#059669',
-    border: '#6EE7B7',
-    bg: '#FFFFFF',
-    text: '#047857',
-    badge: 'emerald',
-  },
-  finding: {
-    label: '确认短板',
-    accent: '#DC2626',
-    border: '#FCA5A5',
-    bg: '#FFFFFF',
-    text: '#B91C1C',
-    badge: 'coral',
-  },
-  goal: {
-    label: '已证目标',
-    accent: '#09090B',
-    border: '#3F3F46',
-    bg: '#FFFFFF',
-    text: '#09090B',
-    badge: 'purple',
-  },
+const KIND_LABELS: Record<PrunedKind, string> = {
+  root: '任务起点',
+  intent: '探索意图',
+  hint: '人工提示',
+  fact: '关键事实',
+  finding: '确认短板',
+  goal: '已证目标',
 }
+
+const kindStyle = computed<Record<PrunedKind, KindVisual>>(() => {
+  const sem = currentTheme.value.semantic
+  const surface = currentTheme.value.chart.surface
+  const make = (k: PrunedKind): KindVisual => ({
+    label: KIND_LABELS[k],
+    accent: sem[k].accent,
+    border: sem[k].border,
+    bg: surface,
+    text: sem[k].text,
+    badgeClass: `gp-kind-badge gp-kind-${k}`,
+  })
+  return {
+    root: make('root'),
+    intent: make('intent'),
+    hint: make('hint'),
+    fact: make('fact'),
+    finding: make('finding'),
+    goal: make('goal'),
+  }
+})
 
 function normalizeNodeKind(node: ExplorationNode): string {
   return String(node.kind || node.data?.kind || '').toLowerCase().trim()
@@ -364,26 +346,26 @@ function toggleLayout() {
   <div class="space-y-3">
     <!-- 顶部精简图例与布局工具栏 -->
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200/90 bg-white px-3.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
-      <div class="flex flex-wrap items-center gap-2.5 text-[11px]">
+      <div class="flex flex-wrap items-center gap-2.5 text-xs">
         <span class="font-semibold text-neutral-900">裁剪因果链路</span>
         <span class="text-neutral-300">|</span>
-        <span class="inline-flex items-center gap-1.5 text-neutral-900">
-          <span class="h-2 w-2 rounded-full bg-[#18181B]" />起点
+        <span class="inline-flex items-center gap-1.5 font-medium" :style="{ color: kindStyle.root.text }">
+          <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: kindStyle.root.accent }" />起点
         </span>
-        <span class="inline-flex items-center gap-1.5 text-neutral-700">
-          <span class="h-2 w-2 rounded-full bg-[#52525B]" />意图 ({{ kindCounts.intent }})
+        <span class="inline-flex items-center gap-1.5 font-medium" :style="{ color: kindStyle.intent.text }">
+          <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: kindStyle.intent.accent }" />意图 ({{ kindCounts.intent }})
         </span>
-        <span class="inline-flex items-center gap-1.5 text-amber-800">
-          <span class="h-2 w-2 rounded-full bg-[#D97706]" />提示 ({{ kindCounts.hint }})
+        <span class="inline-flex items-center gap-1.5 font-medium" :style="{ color: kindStyle.hint.text }">
+          <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: kindStyle.hint.accent }" />提示 ({{ kindCounts.hint }})
         </span>
-        <span class="inline-flex items-center gap-1.5 text-emerald-800">
-          <span class="h-2 w-2 rounded-full bg-[#059669]" />事实 ({{ kindCounts.fact }})
+        <span class="inline-flex items-center gap-1.5 font-medium" :style="{ color: kindStyle.fact.text }">
+          <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: kindStyle.fact.accent }" />事实 ({{ kindCounts.fact }})
         </span>
-        <span class="inline-flex items-center gap-1.5 text-red-700">
-          <span class="h-2 w-2 rounded-full bg-[#DC2626]" />短板 ({{ kindCounts.finding }})
+        <span class="inline-flex items-center gap-1.5 font-medium" :style="{ color: kindStyle.finding.text }">
+          <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: kindStyle.finding.accent }" />短板 ({{ kindCounts.finding }})
         </span>
-        <span class="inline-flex items-center gap-1.5 font-medium text-neutral-950">
-          <span class="h-2 w-2 rounded-full border border-neutral-950 bg-neutral-950" />已证目标 ({{ kindCounts.goal }})
+        <span class="inline-flex items-center gap-1.5 font-medium" :style="{ color: kindStyle.goal.text }">
+          <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: kindStyle.goal.accent }" />已证目标 ({{ kindCounts.goal }})
         </span>
       </div>
 
@@ -416,8 +398,9 @@ function toggleLayout() {
     <!-- 主画布 + 右侧节点详情面板 -->
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
       <div
-        class="relative h-[560px] overflow-hidden rounded-xl border border-neutral-200/90 bg-[#F4F4F5] shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
+        class="relative h-[560px] overflow-hidden rounded-xl border border-neutral-200/90 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
         :class="selectedNode ? 'lg:col-span-8' : 'lg:col-span-12'"
+        :style="{ backgroundColor: currentTheme.chart.bg }"
       >
         <div
           v-if="prunedGraph.nodes.length <= 1"
@@ -441,28 +424,28 @@ function toggleLayout() {
           @node-click="onNodeClick"
           @pane-click="selectedNodeId = null"
         >
-          <Background pattern-color="#D4D4D8" :gap="22" :size="1" />
+          <Background :pattern-color="currentTheme.chart.border" :gap="22" :size="1" />
           <Controls position="bottom-left" />
 
-          <!-- 自定义高对比浅色卡片节点 -->
+          <!-- 自定义高对比主题感知卡片节点 -->
           <template #node-causal="{ data }">
             <div
-              class="group relative w-[240px] rounded-xl border bg-white px-3 py-2.5 transition-all duration-150"
+              class="group relative w-[240px] rounded-xl border px-3 py-2.5 transition-all duration-150"
               :style="{
-                backgroundColor: KIND_STYLE[data.kind as PrunedKind]?.bg ?? '#FFFFFF',
+                backgroundColor: kindStyle[data.kind as PrunedKind]?.bg ?? currentTheme.chart.surface,
                 borderColor: data.selected
-                  ? KIND_STYLE[data.kind as PrunedKind]?.accent
-                  : KIND_STYLE[data.kind as PrunedKind]?.border,
+                  ? kindStyle[data.kind as PrunedKind]?.accent
+                  : kindStyle[data.kind as PrunedKind]?.border,
                 opacity: data.dimmed ? 0.3 : 1,
                 boxShadow: data.selected
-                  ? `0 0 0 2px ${KIND_STYLE[data.kind as PrunedKind]?.accent}33, 0 8px 20px rgba(9,9,11,0.12)`
-                  : '0 1px 3px rgba(9,9,11,0.07)',
+                  ? `0 0 0 2px ${kindStyle[data.kind as PrunedKind]?.accent}44, 0 8px 20px rgba(9,9,11,0.16)`
+                  : '0 1px 3px rgba(9,9,11,0.08)',
               }"
             >
               <!-- 左侧语义强调条 -->
               <span
                 class="absolute bottom-2 left-0 top-2 w-[3px] rounded-r-full"
-                :style="{ backgroundColor: KIND_STYLE[data.kind as PrunedKind]?.accent }"
+                :style="{ backgroundColor: kindStyle[data.kind as PrunedKind]?.accent }"
               />
 
               <Handle
@@ -473,8 +456,8 @@ function toggleLayout() {
 
               <div class="flex items-center justify-between gap-1.5">
                 <span
-                  class="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide"
-                  :style="{ color: KIND_STYLE[data.kind as PrunedKind]?.text }"
+                  class="inline-flex items-center gap-1 text-xs font-semibold tracking-wide"
+                  :style="{ color: kindStyle[data.kind as PrunedKind]?.text }"
                 >
                   <Flag v-if="data.kind === 'root'" class="h-3 w-3" />
                   <Compass v-else-if="data.kind === 'intent'" class="h-3 w-3" />
@@ -482,7 +465,7 @@ function toggleLayout() {
                   <Lightbulb v-else-if="data.kind === 'fact'" class="h-3 w-3" />
                   <ShieldAlert v-else-if="data.kind === 'finding'" class="h-3 w-3" />
                   <CheckCircle2 v-else class="h-3 w-3" />
-                  <span>{{ KIND_STYLE[data.kind as PrunedKind]?.label }}</span>
+                  <span>{{ kindStyle[data.kind as PrunedKind]?.label }}</span>
                 </span>
                 <span
                   v-if="data.running"
@@ -531,10 +514,10 @@ function toggleLayout() {
         <div class="mt-3 flex-1 space-y-3.5 overflow-y-auto pr-1 text-xs">
           <div class="space-y-1.5">
             <div class="flex flex-wrap items-center gap-1.5">
-              <Badge :variant="KIND_STYLE[normalizeNodeKind(selectedNode) as PrunedKind]?.badge ?? 'default'">
-                {{ KIND_STYLE[normalizeNodeKind(selectedNode) as PrunedKind]?.label ?? selectedNode.kind }}
-              </Badge>
-              <Badge v-if="selectedNode.status" variant="slate" class="font-mono-code text-[10px]">
+              <span :class="kindStyle[normalizeNodeKind(selectedNode) as PrunedKind]?.badgeClass ?? 'gp-kind-badge gp-kind-root'">
+                {{ kindStyle[normalizeNodeKind(selectedNode) as PrunedKind]?.label ?? selectedNode.kind }}
+              </span>
+              <Badge v-if="selectedNode.status" variant="slate" class="font-mono-code">
                 {{ selectedNode.status }}
               </Badge>
             </div>

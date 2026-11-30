@@ -40,6 +40,7 @@ import {
 } from '@/api/fallbackData'
 import { formatTime } from '@/lib/utils'
 import { formatTokens, formatTokensWithExact } from '@/lib/format'
+import { broadcastCategoryToSemanticKind } from '@/lib/themes'
 import type { BroadcastItem, Finding, LLMUsageResponse, Task, TestTemplate } from '@/api/types'
 
 defineProps<{
@@ -365,9 +366,11 @@ defineExpose({ refresh: loadDashboard })
               <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="shrink-0">
                 {{ BROADCAST_LEVEL_META[item.level]?.label ?? item.level }}
               </Badge>
-              <Badge variant="slate" class="shrink-0">
+              <span
+                :class="`gp-kind-badge gp-kind-${broadcastCategoryToSemanticKind(item.category)} shrink-0`"
+              >
                 {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
-              </Badge>
+              </span>
               <span class="truncate font-medium text-slate-800" :title="item.title">
                 {{ item.title }}
               </span>
@@ -403,9 +406,11 @@ defineExpose({ refresh: loadDashboard })
             <Badge :variant="BROADCAST_LEVEL_META[selectedBroadcast.level]?.badge ?? 'cyan'">
               {{ BROADCAST_LEVEL_META[selectedBroadcast.level]?.label ?? selectedBroadcast.level }}
             </Badge>
-            <Badge variant="slate">
+            <span
+              :class="`gp-kind-badge gp-kind-${broadcastCategoryToSemanticKind(selectedBroadcast.category)}`"
+            >
               {{ BROADCAST_CATEGORY_META[selectedBroadcast.category] ?? selectedBroadcast.category }}
-            </Badge>
+            </span>
           </div>
           <div class="flex items-center gap-1.5">
             <Button

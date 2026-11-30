@@ -83,6 +83,7 @@ import {
   TERMINAL_REASON_META,
 } from '@/api/fallbackData'
 import { downloadTextFile, formatTime } from '@/lib/utils'
+import { broadcastCategoryToSemanticKind } from '@/lib/themes'
 import type {
   ActivityEvent,
   ApprovalRecord,
@@ -1813,13 +1814,15 @@ onBeforeUnmount(() => {
                       class="h-2 w-2 shrink-0 rounded-full"
                       :class="getBroadcastDotClass(item.level)"
                     />
-                    <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="shrink-0 text-[11px]">
+                    <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="shrink-0">
                       {{ BROADCAST_LEVEL_META[item.level]?.label ?? item.level }}
                     </Badge>
-                    <Badge variant="slate" class="shrink-0 text-[11px]">
+                    <span
+                      :class="`gp-kind-badge gp-kind-${broadcastCategoryToSemanticKind(item.category)} shrink-0`"
+                    >
                       {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
-                    </Badge>
-                    <Badge v-if="item.worker" variant="outline" class="shrink-0 font-mono-code text-[11px]">
+                    </span>
+                    <Badge v-if="item.worker" variant="outline" class="shrink-0 font-mono-code">
                       {{ item.worker }}
                     </Badge>
                   </div>
