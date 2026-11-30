@@ -172,27 +172,21 @@ async function handleSend(payload: { text: string; attachments: ChatAttachment[]
 </script>
 
 <template>
-  <Card class="flex flex-col space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-3">
-      <div class="flex min-w-0 items-center gap-2.5">
-        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-100 text-neutral-900">
-          <Command class="h-4 w-4" />
-        </div>
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
-            <h2 class="text-sm font-semibold text-neutral-950">主控指挥</h2>
-            <Badge variant="default" class="text-[11px]">MainAgent 工具闭环</Badge>
-          </div>
-          <p class="mt-0.5 truncate text-xs text-neutral-500">
-            实时下达战术指令、增删目标约束或纠偏在途 Worker；只读态势咨询请点右侧「旁路提问」
-          </p>
-        </div>
+  <Card class="flex flex-col space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-2.5">
+      <div class="flex min-w-0 items-center gap-2">
+        <Command class="h-4 w-4 shrink-0 text-neutral-700" />
+        <h2 class="text-sm font-semibold text-neutral-950">主控指挥</h2>
+        <Badge variant="default" class="text-[11px]">MainAgent</Badge>
+        <span class="hidden truncate text-xs text-neutral-500 xl:inline">
+          实时下达战术指令、增删目标约束或纠偏在途 Worker
+        </span>
       </div>
 
       <Button
         variant="outline"
         size="sm"
-        class="shrink-0"
+        class="h-7 shrink-0 px-2.5 text-xs"
         title="打开旁路提问抽屉（只读实时态势，不打断探索执行）"
         @click="emit('openSideQuestion')"
       >
@@ -201,10 +195,10 @@ async function handleSend(payload: { text: string; attachments: ChatAttachment[]
       </Button>
     </div>
 
-    <!-- 对话历史流 -->
+    <!-- 对话历史流（扩大可视对话区） -->
     <div
       ref="scrollContainer"
-      class="min-h-[340px] max-h-[460px] space-y-3 overflow-y-auto rounded-xl border border-neutral-200 bg-neutral-50 p-4"
+      class="h-[calc(100vh-360px)] min-h-[400px] max-h-[640px] space-y-3 overflow-y-auto rounded-xl border border-neutral-200 bg-neutral-50 p-4"
     >
       <div v-if="!displayMessages.length && !sending" class="flex flex-col items-center justify-center py-12 text-center">
         <Sparkles class="mb-2.5 h-8 w-8 text-neutral-400" />
@@ -277,31 +271,32 @@ async function handleSend(payload: { text: string; attachments: ChatAttachment[]
       </div>
     </div>
 
-    <!-- 快捷指挥指令 -->
-    <div class="flex flex-wrap items-center gap-1.5">
-      <span class="text-xs text-neutral-500">快捷指令：</span>
-      <button
-        v-for="cmd in quickCommands"
-        :key="cmd.label"
-        type="button"
-        class="rounded-full border border-neutral-300 bg-white px-3 py-1 text-xs text-neutral-700 transition-colors hover:border-neutral-950 hover:bg-neutral-950 hover:text-white cursor-pointer"
-        :title="cmd.prompt"
-        @click="inputText = cmd.prompt"
-      >
-        {{ cmd.label }}
-      </button>
-    </div>
+    <!-- 快捷指令紧贴输入框上方 + 内置发送/暂停/附件 -->
+    <div class="space-y-2">
+      <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <Sparkles class="h-3.5 w-3.5 shrink-0 text-neutral-500" />
+        <button
+          v-for="cmd in quickCommands"
+          :key="cmd.label"
+          type="button"
+          class="shrink-0 whitespace-nowrap rounded-full border border-neutral-300 bg-white px-2.5 py-1 text-[11px] text-neutral-700 transition-colors hover:border-neutral-950 hover:bg-neutral-950 hover:text-white cursor-pointer"
+          :title="cmd.prompt"
+          @click="inputText = cmd.prompt"
+        >
+          {{ cmd.label }}
+        </button>
+      </div>
 
-    <!-- 指令输入框（内置附件上传 + 发送/暂停按钮） -->
-    <ChatComposer
-      ref="composerRef"
-      v-model="inputText"
-      :busy="sending"
-      send-label="下达指挥"
-      stop-label="暂停"
-      placeholder="向 MainAgent 下达实时指挥指令（Enter 发送，Shift+Enter 换行）：如新增目标、添加禁止约束、纠偏 Worker，或上传 HAR/JSON/日志附件..."
-      @send="handleSend"
-      @stop="handleStop"
-    />
+      <ChatComposer
+        ref="composerRef"
+        v-model="inputText"
+        :busy="sending"
+        send-label="下达指挥"
+        stop-label="暂停"
+        placeholder="向 MainAgent 下达实时指挥指令（Enter 发送，Shift+Enter 换行）：如新增目标、添加禁止约束、纠偏 Worker，或上传 HAR/JSON/日志附件..."
+        @send="handleSend"
+        @stop="handleStop"
+      />
+    </div>
   </Card>
 </template>

@@ -2,7 +2,6 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   Bot,
-  Eye,
   Loader2,
   MessageCircleQuestion,
   RefreshCw,
@@ -171,58 +170,15 @@ watch(
 <template>
   <Drawer
     :open="open"
-    title="旁路提问模式（Side Question）"
-    :subtitle="taskName ? `任务：${taskName}` : '实时态势只读问答'"
+    title="旁路提问（只读实时态势）"
+    :subtitle="taskName ? `任务：${taskName} · 零干扰探索执行` : '只读实时态势 · 零干扰探索执行'"
     @close="emit('close')"
   >
-    <div class="flex h-full min-h-[calc(100vh-140px)] flex-col gap-4">
-      <!-- 只读无打扰说明横幅 -->
-      <div class="flex items-start gap-2.5 rounded-xl border border-neutral-200 bg-white px-3.5 py-3 text-xs text-neutral-700 shadow-[0_1px_2px_rgba(9,9,11,0.04)]">
-        <Eye class="mt-0.5 h-4 w-4 shrink-0 text-neutral-900" />
-        <div class="space-y-1">
-          <div class="font-semibold text-neutral-950">只读实时态势 · 零干扰探索执行</div>
-          <p class="leading-relaxed text-neutral-600">
-            只读当前任务实时态势，绝不干扰正在运行的探索流程，适合随时了解进展、风险与修复建议。
-          </p>
-        </div>
-      </div>
-
-      <!-- 4 个通俗快捷问题胶囊 -->
-      <div class="space-y-2">
-        <div class="flex items-center justify-between">
-          <span class="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
-            <Sparkles class="h-3.5 w-3.5 text-neutral-700" />
-            <span>快捷提问</span>
-          </span>
-          <Button
-            variant="ghost"
-            size="sm"
-            class="h-7 px-2 text-xs"
-            :disabled="loadingHistory"
-            @click="loadHistory"
-          >
-            <RefreshCw class="h-3 w-3" :class="loadingHistory && 'animate-spin'" />
-            <span>刷新记录</span>
-          </Button>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button
-            v-for="q in QUICK_QUESTIONS"
-            :key="q"
-            type="button"
-            :disabled="asking"
-            class="rounded-full border border-neutral-300 bg-white px-3 py-1.5 text-xs text-neutral-800 transition-colors hover:border-neutral-950 hover:bg-neutral-950 hover:text-white disabled:opacity-50 cursor-pointer"
-            @click="submitQuestion(q)"
-          >
-            {{ q }}
-          </button>
-        </div>
-      </div>
-
+    <div class="flex h-full min-h-[calc(100vh-140px)] flex-col gap-3">
       <!-- 错误 / 状态提示 -->
       <div
         v-if="errorMsg"
-        class="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
+        class="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2 text-xs text-red-700"
       >
         {{ errorMsg }}
       </div>
@@ -233,8 +189,21 @@ watch(
         {{ infoMsg }}
       </div>
 
-      <!-- 历史问答列表 -->
-      <div class="flex-1 space-y-4 overflow-y-auto rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+      <!-- 历史问答列表（占据主要对话空间） -->
+      <div class="relative flex-1 space-y-4 overflow-y-auto rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+        <div class="sticky top-0 z-10 flex justify-end pointer-events-none -mb-6">
+          <Button
+            variant="ghost"
+            size="sm"
+            class="pointer-events-auto h-7 border border-neutral-200/80 bg-white/90 px-2 text-[11px] backdrop-blur-xs"
+            :disabled="loadingHistory"
+            title="刷新旁路问答历史"
+            @click="loadHistory"
+          >
+            <RefreshCw class="h-3 w-3" :class="loadingHistory && 'animate-spin'" />
+            <span>刷新</span>
+          </Button>
+        </div>
         <div
           v-if="loadingHistory && !qaList.length"
           class="flex items-center justify-center gap-2 py-12 text-xs text-neutral-500"
@@ -310,17 +279,34 @@ watch(
         <div ref="scrollAnchorRef" />
       </div>
 
-      <!-- 底部自由提问输入区（内置附件上传 + 发送/暂停按钮） -->
-      <ChatComposer
-        ref="composerRef"
-        v-model="questionInput"
-        :busy="asking"
-        send-label="发送"
-        stop-label="暂停"
-        placeholder="输入关于当前任务的进展、绕过原理或修复建议问题，或上传日志/HAR/JSON 附件（Enter 发送，Shift+Enter 换行）..."
-        @send="handleComposerSend"
-        @stop="stopAsking"
-      />
+      <!-- 快捷提问胶囊紧贴输入框上方，不挤压上方对话空间 -->
+      <div class="space-y-2">
+        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <Sparkles class="h-3.5 w-3.5 shrink-0 text-neutral-500" />
+          <button
+            v-for="q in QUICK_QUESTIONS"
+            :key="q"
+            type="button"
+            :disabled="asking"
+            class="shrink-0 whitespace-nowrap rounded-full border border-neutral-300 bg-white px-2.5 py-1 text-[11px] text-neutral-700 transition-colors hover:border-neutral-950 hover:bg-neutral-950 hover:text-white disabled:opacity-50 cursor-pointer"
+            @click="submitQuestion(q)"
+          >
+            {{ q }}
+          </button>
+        </div>
+
+        <!-- 底部自由提问输入区（内置附件上传 + 发送/暂停按钮） -->
+        <ChatComposer
+          ref="composerRef"
+          v-model="questionInput"
+          :busy="asking"
+          send-label="发送"
+          stop-label="暂停"
+          placeholder="输入关于当前任务的进展、绕过原理或修复建议问题，或上传日志/HAR/JSON 附件（Enter 发送，Shift+Enter 换行）..."
+          @send="handleComposerSend"
+          @stop="stopAsking"
+        />
+      </div>
     </div>
   </Drawer>
 </template>
