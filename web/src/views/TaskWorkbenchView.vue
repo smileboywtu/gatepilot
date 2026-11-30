@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   AlertTriangle,
   ArrowLeft,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -55,6 +56,7 @@ import TaskApprovalsPanel from '@/components/TaskApprovalsPanel.vue'
 import TaskAgentsConsole from '@/components/TaskAgentsConsole.vue'
 import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import {
+  decideApproval,
   downloadTaskReport,
   getAssetGraph,
   getLLMUsage,
@@ -268,9 +270,61 @@ const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeSSE: (() => void) | null = null
 
-const pendingApprovalsCount = computed(
-  () => approvals.value.filter((a) => a.status === 'pending').length,
+const pendingApprovals = computed(() =>
+  approvals.value
+    .filter((a) => a.status === 'pending')
+    .sort((a, b) => {
+      const ae = a.expires_at ? new Date(a.expires_at).getTime() : Number.MAX_SAFE_INTEGER
+      const be = b.expires_at ? new Date(b.expires_at).getTime() : Number.MAX_SAFE_INTEGER
+      return ae - be
+    }),
 )
+
+const pendingApprovalsCount = computed(() => pendingApprovals.value.length)
+const urgentPendingApproval = computed(() => pendingApprovals.value[0] ?? null)
+const quickDecidingApprovalId = ref<string | null>(null)
+
+const urgentPendingRemainingSec = computed<number | null>(() => {
+  const exp = urgentPendingApproval.value?.expires_at
+  if (!exp) return null
+  const expMs = new Date(exp).getTime()
+  if (Number.isNaN(expMs)) return null
+  return Math.max(0, Math.ceil((expMs - nowTs.value) / 1000))
+})
+
+const urgentPendingClock = computed(() => {
+  const rem = urgentPendingRemainingSec.value
+  if (rem === null) return ''
+  if (rem <= 0) return '00:00'
+  const mins = Math.floor(rem / 60)
+  const secs = rem % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+})
+
+const urgentPendingProgressPct = computed<number | null>(() => {
+  const rec = urgentPendingApproval.value
+  if (!rec?.expires_at || !rec.created_at) return null
+  const startMs = new Date(rec.created_at).getTime()
+  const expMs = new Date(rec.expires_at).getTime()
+  if (Number.isNaN(startMs) || Number.isNaN(expMs) || expMs <= startMs) return null
+  return Math.max(0, Math.min(100, ((expMs - nowTs.value) / (expMs - startMs)) * 100))
+})
+
+async function handleQuickApprovalDecision(decision: 'approve' | 'reject') {
+  const rec = urgentPendingApproval.value
+  if (!rec || quickDecidingApprovalId.value) return
+  quickDecidingApprovalId.value = rec.id
+  errorMsg.value = ''
+  try {
+    await decideApproval(rec.id, decision)
+    feedbackMsg.value = `已快速${decision === 'approve' ? '单次放行' : '拒绝'}「${rec.tool_name}」`
+    await refreshApprovals()
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '快速提交审批决策失败'
+  } finally {
+    quickDecidingApprovalId.value = null
+  }
+}
 
 const todoProgress = computed(() => {
   const total = todos.value.length
@@ -1638,7 +1692,7 @@ onMounted(() => {
   document.addEventListener('click', handleDocumentClick)
   clockTimer = setInterval(() => {
     const st = task.value?.status
-    if (st === 'running' || st === 'wrapping_up') {
+    if (st === 'running' || st === 'wrapping_up' || pendingApprovalsCount.value > 0) {
       nowTs.value = Date.now()
     }
   }, 1000)
@@ -1742,16 +1796,25 @@ onBeforeUnmount(() => {
 
       <!-- 右侧：紧凑状态胶囊 + 待审批提醒 + 拦截模式快切 + 控制与合并导出菜单 -->
       <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
-        <!-- 待审批脉冲提醒徽章 -->
+        <!-- 待审批脉冲提醒徽章（带实时倒计时） -->
         <button
           v-if="pendingApprovalsCount > 0"
           type="button"
-          class="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 cursor-pointer"
+          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer"
+          :class="
+            (urgentPendingRemainingSec ?? 999) <= 30
+              ? 'animate-pulse border-red-500 bg-red-600 text-white shadow-xs hover:bg-red-700'
+              : 'border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200'
+          "
           title="存在待人工审批的高危动作，点击立即前往「拦截审批」"
           @click="activeTab = 'approvals'"
         >
-          <span class="h-1.5 w-1.5 rounded-full bg-red-600" />
-          <span>{{ pendingApprovalsCount }} 待审批</span>
+          <span
+            class="h-2 w-2 rounded-full"
+            :class="(urgentPendingRemainingSec ?? 999) <= 30 ? 'bg-white' : 'animate-pulse bg-red-600'"
+          />
+          <span>{{ pendingApprovalsCount }} 待审</span>
+          <span v-if="urgentPendingClock" class="font-mono-code tabular-nums">· {{ urgentPendingClock }}</span>
         </button>
 
         <!-- 高危拦截模式快速切换下拉 -->
@@ -1891,6 +1954,122 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 全局醒目待审批 / Agent 托管转人工倒计时横幅（任意页签均可见） -->
+    <div
+      v-if="urgentPendingApproval && activeTab !== 'approvals'"
+      class="overflow-hidden rounded-xl border-2 shadow-sm transition-colors"
+      :class="
+        (urgentPendingRemainingSec ?? 999) <= 30
+          ? 'border-red-500 bg-red-50/90'
+          : 'border-amber-400 bg-amber-50/80'
+      "
+    >
+      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div class="flex min-w-0 flex-1 items-start gap-3">
+          <div
+            class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+            :class="
+              (urgentPendingRemainingSec ?? 999) <= 30
+                ? 'animate-pulse bg-red-600 text-white'
+                : urgentPendingApproval.mode === 'custody'
+                  ? 'bg-purple-600 text-white'
+                  : 'bg-amber-500 text-white'
+            "
+          >
+            <Bot v-if="urgentPendingApproval.mode === 'custody'" class="h-5 w-5" />
+            <ShieldAlert v-else class="h-5 w-5" />
+          </div>
+
+          <div class="min-w-0 flex-1 space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span
+                class="text-sm font-bold"
+                :class="(urgentPendingRemainingSec ?? 999) <= 30 ? 'text-red-800' : 'text-neutral-950'"
+              >
+                {{
+                  urgentPendingApproval.mode === 'custody'
+                    ? 'Agent 托管研判不确定 · 已转人工审批'
+                    : '高危动作挂起 · 等待人工审批'
+                }}
+              </span>
+              <Badge v-if="pendingApprovalsCount > 1" variant="coral" class="font-mono-code text-[11px]">
+                共 {{ pendingApprovalsCount }} 项挂起
+              </Badge>
+              <span class="rounded border border-amber-300 bg-white px-1.5 py-0.5 font-mono-code text-xs font-semibold text-amber-950">
+                {{ urgentPendingApproval.tool_name }}
+              </span>
+              <Badge v-if="urgentPendingApproval.worker" variant="cyan" class="font-mono-code text-[11px]">
+                {{ urgentPendingApproval.worker }}
+              </Badge>
+            </div>
+            <p class="truncate text-xs text-neutral-700" :title="urgentPendingApproval.risk_reason">
+              {{ urgentPendingApproval.risk_reason }}
+            </p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- 大号倒计时胶囊 -->
+          <div
+            v-if="urgentPendingClock"
+            class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5"
+            :class="
+              (urgentPendingRemainingSec ?? 999) <= 30
+                ? 'animate-pulse border-red-600 bg-red-600 text-white'
+                : (urgentPendingRemainingSec ?? 999) <= 60
+                  ? 'border-orange-500 bg-orange-500 text-white'
+                  : 'border-amber-400 bg-amber-100 text-amber-950'
+            "
+          >
+            <Clock class="h-4 w-4 shrink-0" />
+            <span class="font-mono-code text-base font-bold leading-none tabular-nums">
+              {{ urgentPendingClock }}
+            </span>
+            <span class="text-[11px] font-medium opacity-90">
+              {{ (urgentPendingRemainingSec ?? 1) <= 0 ? '即将自动拒绝' : '后超时自动拒绝' }}
+            </span>
+          </div>
+
+          <Button
+            variant="emerald"
+            size="sm"
+            :disabled="quickDecidingApprovalId === urgentPendingApproval.id"
+            @click="handleQuickApprovalDecision('approve')"
+          >
+            <Check class="h-3.5 w-3.5" />
+            <span>放行</span>
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            :disabled="quickDecidingApprovalId === urgentPendingApproval.id"
+            @click="handleQuickApprovalDecision('reject')"
+          >
+            <X class="h-3.5 w-3.5" />
+            <span>拒绝</span>
+          </Button>
+          <Button variant="primary" size="sm" @click="activeTab = 'approvals'">
+            <span>查看详情</span>
+          </Button>
+        </div>
+      </div>
+
+      <!-- 底部实时缩减倒计时进度条 -->
+      <div v-if="urgentPendingProgressPct !== null" class="h-1.5 w-full bg-neutral-200/80">
+        <div
+          class="h-full transition-all duration-1000 ease-linear"
+          :class="
+            (urgentPendingRemainingSec ?? 999) <= 30
+              ? 'bg-red-600'
+              : (urgentPendingRemainingSec ?? 999) <= 60
+                ? 'bg-orange-500'
+                : 'bg-amber-500'
+          "
+          :style="{ width: `${urgentPendingProgressPct}%` }"
+        />
       </div>
     </div>
 

@@ -62,14 +62,34 @@ function getRemainingSeconds(expiresAt?: string): number | null {
   return Math.max(0, Math.ceil((expMs - nowMs.value) / 1000))
 }
 
-function formatCountdown(expiresAt?: string): string {
+function getCountdownProgress(rec: ApprovalRecord): number | null {
+  if (!rec.expires_at || !rec.created_at) return null
+  const startMs = new Date(rec.created_at).getTime()
+  const expMs = new Date(rec.expires_at).getTime()
+  if (Number.isNaN(startMs) || Number.isNaN(expMs) || expMs <= startMs) return null
+  const pct = ((expMs - nowMs.value) / (expMs - startMs)) * 100
+  return Math.max(0, Math.min(100, pct))
+}
+
+function formatCountdownClock(expiresAt?: string): string {
   const rem = getRemainingSeconds(expiresAt)
   if (rem === null) return ''
-  if (rem <= 0) return '即将超时自动拒绝'
-  if (rem < 60) return `剩余 ${rem}s`
+  if (rem <= 0) return '00:00'
   const mins = Math.floor(rem / 60)
   const secs = rem % 60
-  return `剩余 ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
+function getCountdownUrgency(expiresAt?: string): 'critical' | 'warn' | 'normal' {
+  const rem = getRemainingSeconds(expiresAt)
+  if (rem === null) return 'normal'
+  if (rem <= 30) return 'critical'
+  if (rem <= 60) return 'warn'
+  return 'normal'
+}
+
+function isEscalatedFromCustody(rec: ApprovalRecord): boolean {
+  return rec.mode === 'custody'
 }
 
 function isTimeoutDecision(rec: ApprovalRecord): boolean {
@@ -204,43 +224,99 @@ async function handleDecide(rec: ApprovalRecord, decision: ApprovalDecision) {
         <div
           v-for="item in pendingApprovals"
           :key="item.id"
-          class="space-y-3 rounded-xl border border-red-300 bg-red-50/50 p-4"
+          class="overflow-hidden rounded-xl border-2 shadow-xs transition-colors"
+          :class="
+            getCountdownUrgency(item.expires_at) === 'critical'
+              ? 'border-red-500 bg-red-50/70'
+              : 'border-amber-400 bg-amber-50/45'
+          "
         >
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <Badge variant="coral" class="animate-pulse text-[11px]">待人工审批</Badge>
-              <Badge
-                v-if="item.expires_at"
-                :variant="(getRemainingSeconds(item.expires_at) ?? 999) <= 30 ? 'coral' : 'amber'"
-                :class="
-                  (getRemainingSeconds(item.expires_at) ?? 999) <= 30
-                    ? 'font-mono-code text-[11px] animate-pulse'
-                    : 'font-mono-code text-[11px]'
-                "
-              >
-                <Clock class="h-3 w-3" />
-                <span>{{ formatCountdown(item.expires_at) }}</span>
-              </Badge>
-              <span class="rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono-code text-xs font-semibold text-amber-900">
-                {{ item.tool_name }}
-              </span>
-              <Badge v-if="item.worker" variant="cyan" class="font-mono-code text-[11px]">
-                {{ item.worker }}
-              </Badge>
-              <Badge v-if="item.rule_key" variant="slate" class="font-mono-code text-[11px]">
-                规则：{{ item.rule_key }}
-              </Badge>
-            </div>
-            <span class="font-mono-code text-xs text-neutral-500">
-              <Clock class="mr-1 inline h-3 w-3" />
-              {{ formatTime(item.created_at) }}
-            </span>
+          <!-- 顶部实时倒计时进度条 -->
+          <div v-if="item.expires_at" class="h-1.5 w-full bg-neutral-200/80">
+            <div
+              class="h-full transition-all duration-1000 ease-linear"
+              :class="
+                getCountdownUrgency(item.expires_at) === 'critical'
+                  ? 'bg-red-600'
+                  : getCountdownUrgency(item.expires_at) === 'warn'
+                    ? 'bg-orange-500'
+                    : 'bg-amber-500'
+              "
+              :style="{ width: `${getCountdownProgress(item) ?? 100}%` }"
+            />
           </div>
 
-          <div class="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs text-neutral-800">
-            <span class="font-semibold text-red-700">风险触发原因：</span>
-            <span>{{ item.risk_reason }}</span>
-          </div>
+          <div class="space-y-3 p-4">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
+                <span
+                  v-if="isEscalatedFromCustody(item)"
+                  class="inline-flex items-center gap-1.5 rounded-full border border-purple-300 bg-purple-100 px-2.5 py-0.5 text-xs font-semibold text-purple-900"
+                >
+                  <Bot class="h-3.5 w-3.5" />
+                  <span>Agent 托管转人工</span>
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center gap-1.5 rounded-full border border-red-300 bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800"
+                >
+                  <span class="h-2 w-2 animate-pulse rounded-full bg-red-600" />
+                  <span>等待人工审批</span>
+                </span>
+                <span class="rounded-md border border-amber-300 bg-white px-2 py-0.5 font-mono-code text-xs font-semibold text-amber-950">
+                  {{ item.tool_name }}
+                </span>
+                <Badge v-if="item.worker" variant="cyan" class="font-mono-code text-[11px]">
+                  {{ item.worker }}
+                </Badge>
+                <Badge v-if="item.rule_key" variant="slate" class="font-mono-code text-[11px]">
+                  规则：{{ item.rule_key }}
+                </Badge>
+              </div>
+
+              <!-- 醒目大号数字倒计时模块 -->
+              <div
+                v-if="item.expires_at"
+                class="flex shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5"
+                :class="
+                  getCountdownUrgency(item.expires_at) === 'critical'
+                    ? 'animate-pulse border-red-500 bg-red-600 text-white shadow-sm'
+                    : getCountdownUrgency(item.expires_at) === 'warn'
+                      ? 'border-orange-400 bg-orange-500 text-white'
+                      : 'border-amber-400 bg-amber-100 text-amber-950'
+                "
+              >
+                <Clock class="h-4 w-4 shrink-0" />
+                <div class="flex items-baseline gap-1.5">
+                  <span class="font-mono-code text-base font-bold leading-none tabular-nums">
+                    {{ formatCountdownClock(item.expires_at) }}
+                  </span>
+                  <span class="text-[11px] font-medium opacity-90">
+                    {{ (getRemainingSeconds(item.expires_at) ?? 1) <= 0 ? '即将超时自动拒绝' : '后超时自动拒绝' }}
+                  </span>
+                </div>
+              </div>
+              <span v-else class="font-mono-code text-xs text-neutral-500">
+                <Clock class="mr-1 inline h-3 w-3" />
+                {{ formatTime(item.created_at) }}
+              </span>
+            </div>
+
+            <div class="rounded-lg border border-red-200/90 bg-white px-3 py-2 text-xs text-neutral-800">
+              <span class="font-semibold text-red-700">风险触发原因：</span>
+              <span>{{ item.risk_reason }}</span>
+            </div>
+
+            <div
+              v-if="isEscalatedFromCustody(item) && item.decision_note"
+              class="flex items-start gap-2 rounded-lg border border-purple-200 bg-purple-50/70 px-3 py-2 text-xs text-purple-950"
+            >
+              <Bot class="mt-0.5 h-3.5 w-3.5 shrink-0 text-purple-700" />
+              <div>
+                <span class="font-semibold">托管 Agent 转人工说明：</span>
+                <span>{{ item.decision_note }}</span>
+              </div>
+            </div>
 
           <!-- 可展开 JSON 参数 -->
           <div>
@@ -286,15 +362,16 @@ async function handleDecide(rec: ApprovalRecord, decision: ApprovalDecision) {
                 <CheckCheck class="h-3.5 w-3.5" />
                 <span>放行同类</span>
               </Button>
-              <Button
-                variant="destructive"
-                size="sm"
-                :disabled="decidingId === item.id"
-                @click="handleDecide(item, 'reject')"
-              >
-                <X class="h-3.5 w-3.5" />
-                <span>拒绝</span>
-              </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  :disabled="decidingId === item.id"
+                  @click="handleDecide(item, 'reject')"
+                >
+                  <X class="h-3.5 w-3.5" />
+                  <span>拒绝</span>
+                </Button>
+              </div>
             </div>
           </div>
         </div>
