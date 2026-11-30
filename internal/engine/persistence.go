@@ -402,6 +402,38 @@ func (m *Manager) loadPersistedState() {
 		m.tasks[t.ID] = runner
 		m.taskOrder = append(m.taskOrder, t.ID)
 	}
+
+	// Rebuild global approval index (m.approvalRecords / m.approvalOrder) from restored tasks
+	// so GET /api/v1/approvals and global interception statistics survive restarts.
+	restoredApprovals := make([]ApprovalRecord, 0)
+	for _, pt := range st.Tasks {
+		for _, rec := range pt.Approvals {
+			if strings.TrimSpace(rec.ID) == "" {
+				continue
+			}
+			restoredApprovals = append(restoredApprovals, rec)
+		}
+	}
+	slices.SortFunc(restoredApprovals, func(a, b ApprovalRecord) int {
+		if a.CreatedAt.Before(b.CreatedAt) {
+			return -1
+		}
+		if a.CreatedAt.After(b.CreatedAt) {
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	m.approvalMu.Lock()
+	m.approvalRecords = make(map[string]ApprovalRecord, len(restoredApprovals))
+	m.approvalOrder = make([]string, 0, len(restoredApprovals))
+	for _, rec := range restoredApprovals {
+		if _, exists := m.approvalRecords[rec.ID]; !exists {
+			m.approvalOrder = append(m.approvalOrder, rec.ID)
+		}
+		m.approvalRecords[rec.ID] = rec
+	}
+	m.approvalMu.Unlock()
+
 	restoredRunners := make([]*TaskRunner, 0, len(m.taskOrder))
 	anyTaskHasBreakdown := false
 	for _, id := range m.taskOrder {
