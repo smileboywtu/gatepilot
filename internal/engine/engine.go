@@ -35,8 +35,8 @@ const (
 	safetyMaxWorkerTurns         = 100
 	safetyMaxPlannerRounds       = 100
 	defaultGlobalProjectID       = "global"
-	defaultPlannerDebounce       = 400 * time.Millisecond
-	defaultPlannerInterval       = 30 * time.Second
+	defaultPlannerDebounce       = 3 * time.Second
+	defaultPlannerInterval       = 90 * time.Second
 )
 
 var (
@@ -2180,6 +2180,9 @@ func (r *TaskRunner) plannerScheduler(ctx context.Context) {
 		}
 		batch := pending
 		pending = nil
+		// Reset periodic idle timer whenever Planner is woken so periodic_check
+		// only fires after a full idle interval with active workers (aligned with ARTEX).
+		ticker.Reset(intervalDur)
 		r.pushPlannerBatch(batch)
 	}
 
@@ -2190,8 +2193,14 @@ func (r *TaskRunner) plannerScheduler(ctx context.Context) {
 
 		case ev := <-r.triggerIn:
 			pending = append(pending, ev)
-			if ev.Kind == TriggerInit {
-				// Startup/resume wakes Planner immediately without waiting for debounce.
+			switch ev.Kind {
+			case TriggerInit,
+				TriggerHumanHint,
+				TriggerGoalAdded,
+				TriggerGoalEdited,
+				TriggerGoalDeleted,
+				TriggerConstraintChanged:
+				// Startup, resume, and interactive operator commands wake Planner immediately.
 				flush()
 				continue
 			}
@@ -2369,11 +2378,8 @@ func (r *TaskRunner) RecordAsset(ctx context.Context, input agent.AssetInput) (s
 			Timestamp: now,
 		})
 		r.emitBroadcast("info", "asset", "发现防御控件", input.Name, "worker")
-		r.emitTrigger(TriggerEvent{
-			Kind:   TriggerAsset,
-			Detail: fmt.Sprintf("defense_control: %s (%s)", input.Name, defID),
-			At:     now,
-		})
+		// Aligned with ARTEX: mid-intent asset discoveries silently update the Asset Graph;
+		// Planner sees the full batch on IntentDone / Finding instead of waking mid-flight.
 		return defID, nil
 	}
 
@@ -2436,11 +2442,6 @@ func (r *TaskRunner) RecordAsset(ctx context.Context, input agent.AssetInput) (s
 	if !existed {
 		r.emitBroadcast("info", "asset", fmt.Sprintf("发现新资产：%s", input.Name), rawURL, "worker")
 	}
-	r.emitTrigger(TriggerEvent{
-		Kind:   TriggerAsset,
-		Detail: fmt.Sprintf("asset: %s (%s)", input.Name, urlNodeID),
-		At:     now,
-	})
 	return urlNodeID, nil
 }
 
@@ -2785,12 +2786,8 @@ func (r *TaskRunner) RecordFact(_ context.Context, input agent.FactInput) (strin
 		Timestamp: now,
 	})
 	r.emitBroadcast("info", "fact", fmt.Sprintf("关键事实：%s", summary), detail, "worker")
-	r.emitTrigger(TriggerEvent{
-		Kind:     TriggerAsset,
-		IntentID: input.IntentID,
-		Detail:   fmt.Sprintf("fact: %s", summary),
-		At:       now,
-	})
+	// Aligned with ARTEX: mid-intent facts persist silently into the Exploration Graph;
+	// Planner reviews consolidated facts when the intent finishes or a Finding is recorded.
 	return factID, nil
 }
 

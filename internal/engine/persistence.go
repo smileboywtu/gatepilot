@@ -389,9 +389,31 @@ func (m *Manager) loadPersistedState() {
 		m.taskOrder = append(m.taskOrder, t.ID)
 	}
 	restoredRunners := make([]*TaskRunner, 0, len(m.taskOrder))
+	anyTaskHasTokens := false
 	for _, id := range m.taskOrder {
 		if r, ok := m.tasks[id]; ok {
 			restoredRunners = append(restoredRunners, r)
+			if r.task.LLMTotalTokens > 0 {
+				anyTaskHasTokens = true
+			}
+		}
+	}
+	// Backfill historical task LLM token usage when upgrading from a state that only tracked global LLMPool usage.
+	if !anyTaskHasTokens && st.LLMUsage.Total.TotalTokens > 0 && len(restoredRunners) > 0 {
+		var targetRunner *TaskRunner
+		if len(restoredRunners) == 1 {
+			targetRunner = restoredRunners[0]
+		} else {
+			for _, r := range restoredRunners {
+				if r.task.RequestsUsed > 0 {
+					targetRunner = r
+					break
+				}
+			}
+		}
+		if targetRunner != nil {
+			targetRunner.task.LLMTotalTokens = st.LLMUsage.Total.TotalTokens
+			targetRunner.task.LLMRequests = st.LLMUsage.Total.Requests
 		}
 	}
 	m.mu.Unlock()

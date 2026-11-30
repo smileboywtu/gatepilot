@@ -156,12 +156,17 @@ func TestPlannerEventDrivenDebounceCoalescing(t *testing.T) {
 		t.Fatal("timed out waiting for coalesced planner round 2")
 	}
 
-	// Verify multiple burst triggers were coalesced into the single round 2 digest.
-	if !strings.Contains(digest, "[asset]") || !strings.Contains(digest, "[human_hint]") {
-		t.Fatalf("expected coalesced [asset] and [human_hint] triggers in round 2 digest, got:\n%s", digest)
+	// Aligned with ARTEX: mid-intent RecordAsset/RecordFact silently persist to dual graphs
+	// without waking Planner, while AddHumanHint wakes Planner immediately and Planner sees
+	// all newly recorded assets, facts, and the human hint in one single round 2 digest.
+	if !strings.Contains(digest, "[human_hint]") {
+		t.Fatalf("expected [human_hint] trigger in round 2 digest, got:\n%s", digest)
+	}
+	if !strings.Contains(digest, "POST /api/reg1") || !strings.Contains(digest, "POST /api/reg2") || !strings.Contains(digest, "burst fact 1") {
+		t.Fatalf("expected silently persisted assets and facts in round 2 digest, got:\n%s", digest)
 	}
 	if !strings.Contains(digest, "重点看 /api/reg2") {
-		t.Fatalf("expected human hint detail in coalesced digest, got:\n%s", digest)
+		t.Fatalf("expected human hint detail in round 2 digest, got:\n%s", digest)
 	}
 	// Shortly after round 2, no extra spurious rounds should have fired for the same burst.
 	time.Sleep(60 * time.Millisecond)
