@@ -11,7 +11,7 @@ import { useTheme } from '@/lib/themes'
 
 echarts.use([GraphChart, TooltipComponent, CanvasRenderer])
 
-const { currentTheme } = useTheme()
+const { currentTheme, graphTokens } = useTheme()
 
 export interface StarDomainItem {
   id: string
@@ -31,6 +31,7 @@ export interface StarUrlItem {
   domainNodeId: string
   tested: boolean
   findingCount: number
+  defenses?: string[]
 }
 
 const props = defineProps<{
@@ -127,64 +128,201 @@ const filteredDomains = computed(() => {
 
 function buildOption() {
   const c = currentTheme.value.chart
+  const gt = graphTokens.value
   const isDark = currentTheme.value.isDark
+
+  interface RawLink {
+    source: string
+    target: string
+    tier: 'company' | 'domain_finding' | 'domain_tested' | 'domain_untested' | 'defense'
+  }
+  const rawLinks: RawLink[] = []
+  const companyMap = new Map<string, { id: string; name: string; domainCount: number }>()
+  const defenseMap = new Map<string, { id: string; label: string; urlCount: number }>()
+
+  for (const d of filteredDomains.value) {
+    const compName = (d.company || '').trim()
+    if (compName) {
+      const compId = `star-company:${compName.toLowerCase()}`
+      const existing = companyMap.get(compId)
+      if (existing) {
+        existing.domainCount += 1
+      } else {
+        companyMap.set(compId, { id: compId, name: compName, domainCount: 1 })
+      }
+      rawLinks.push({ source: compId, target: d.id, tier: 'company' })
+    }
+  }
+
+  for (const u of filteredUrls.value) {
+    const hasFinding = u.findingCount > 0
+    rawLinks.push({
+      source: u.domainNodeId,
+      target: u.id,
+      tier: hasFinding ? 'domain_finding' : u.tested ? 'domain_tested' : 'domain_untested',
+    })
+    for (const rawDef of u.defenses || []) {
+      const defLabel = rawDef.trim()
+      if (!defLabel) continue
+      const defId = `star-defense:${defLabel.toLowerCase()}`
+      const existing = defenseMap.get(defId)
+      if (existing) {
+        existing.urlCount += 1
+      } else {
+        defenseMap.set(defId, { id: defId, label: defLabel, urlCount: 1 })
+      }
+      rawLinks.push({ source: u.id, target: defId, tier: 'defense' })
+    }
+  }
+
+  // 选中节点时计算上下游完整连通路径（company ↔ domain ↔ url ↔ defense_control），淡化无关路径
+  let highlightedNodes: Set<string> | null = null
+  let highlightedEdgeKeys: Set<string> | null = null
+  const sel = props.selectedId
+  if (sel) {
+    highlightedNodes = new Set<string>([sel])
+    highlightedEdgeKeys = new Set<string>()
+    const upQueue = [sel]
+    const upVisited = new Set<string>([sel])
+    while (upQueue.length) {
+      const cur = upQueue.shift()!
+      for (const l of rawLinks) {
+        if (l.target === cur) {
+          highlightedEdgeKeys.add(`${l.source}->${l.target}`)
+          highlightedNodes.add(l.source)
+          if (!upVisited.has(l.source)) {
+            upVisited.add(l.source)
+            upQueue.push(l.source)
+          }
+        }
+      }
+    }
+    const downQueue = [sel]
+    const downVisited = new Set<string>([sel])
+    while (downQueue.length) {
+      const cur = downQueue.shift()!
+      for (const l of rawLinks) {
+        if (l.source === cur) {
+          highlightedEdgeKeys.add(`${l.source}->${l.target}`)
+          highlightedNodes.add(l.target)
+          if (!downVisited.has(l.target)) {
+            downVisited.add(l.target)
+            downQueue.push(l.target)
+          }
+        }
+      }
+    }
+  }
+
+  const dimNodeOpacity = Math.min(0.28, gt.edgeDimOpacity + 0.06)
   const nodes: Array<Record<string, unknown>> = []
   const links: Array<Record<string, unknown>> = []
 
+  // Tier 0: Company 节点
+  for (const comp of companyMap.values()) {
+    const isSel = sel === comp.id
+    const active = highlightedNodes === null || highlightedNodes.has(comp.id)
+    nodes.push({
+      id: comp.id,
+      name: comp.name,
+      category: 0,
+      symbol: 'roundRect',
+      symbolSize: isSel ? [46, 32] : [40, 26],
+      value: `企业主体 · ${comp.domainCount} 个域名`,
+      itemStyle: {
+        color: gt.surface,
+        borderColor: gt.nodeStrokeCompany,
+        borderWidth: isSel ? 3 : 2.2,
+        opacity: active ? 1 : dimNodeOpacity,
+        shadowBlur: isSel ? 12 : 4,
+        shadowColor: isDark ? 'rgba(0,0,0,0.45)' : 'rgba(9, 9, 11, 0.14)',
+      },
+      label: {
+        show: true,
+        position: 'top',
+        distance: 6,
+        color: c.text,
+        backgroundColor: gt.labelBg,
+        borderColor: gt.nodeStrokeCompany,
+        borderWidth: 1,
+        borderRadius: 4,
+        padding: [2, 6],
+        fontSize: 11,
+        fontWeight: 600,
+        opacity: active ? 1 : dimNodeOpacity,
+        formatter: shortenMiddle(comp.name, 22),
+      },
+    })
+  }
+
+  // Tier 1: Domain 节点
   for (const d of filteredDomains.value) {
-    const isSel = props.selectedId === d.id
+    const isSel = sel === d.id
+    const active = highlightedNodes === null || highlightedNodes.has(d.id)
     nodes.push({
       id: d.id,
       name: d.domain,
-      category: 0,
-      symbolSize: isSel ? 48 : 40,
+      category: 1,
+      symbolSize: isSel ? 46 : 38,
       value: `${d.urlCount} URL · ${d.findingUrlCount} 短板`,
       itemStyle: {
-        color: c.accent,
-        borderColor: isSel ? c.text : c.textMuted,
+        color: gt.edgeDomain,
+        borderColor: isSel ? c.text : gt.nodeStrokeCompany,
         borderWidth: isSel ? 3 : 2,
+        opacity: active ? 1 : dimNodeOpacity,
         shadowBlur: isSel ? 12 : 4,
-        shadowColor: isDark ? 'rgba(0,0,0,0.4)' : 'rgba(9, 9, 11, 0.16)',
+        shadowColor: isDark ? 'rgba(0,0,0,0.45)' : 'rgba(9, 9, 11, 0.16)',
       },
       label: {
         show: true,
         position: 'bottom',
-        backgroundColor: c.accent,
-        color: isDark ? '#09090B' : '#FFFFFF',
+        distance: 6,
+        backgroundColor: gt.labelBg,
+        borderColor: gt.edgeDomain,
+        borderWidth: isSel ? 1.5 : 1,
+        color: c.text,
         padding: [3, 7],
         borderRadius: 4,
         fontSize: 12,
         fontWeight: 600,
+        opacity: active ? 1 : dimNodeOpacity,
         formatter: shortenMiddle(d.domain, 26),
       },
     })
   }
 
+  // Tier 2: URL 节点（按 含漏洞 / 已测 / 待测 区分描边状态色）
   for (const u of filteredUrls.value) {
-    const isSel = props.selectedId === u.id
+    const isSel = sel === u.id
+    const active = highlightedNodes === null || highlightedNodes.has(u.id)
     const hasFinding = u.findingCount > 0
-    const borderColor = hasFinding ? c.critical : u.tested ? c.emerald : c.textMuted
+    const borderColor = hasFinding
+      ? gt.nodeStrokeFinding
+      : u.tested
+        ? gt.nodeStrokeTested
+        : gt.nodeStrokeUntested
     const shortLabel = formatNodeUrlLabel(u)
 
     nodes.push({
       id: u.id,
       name: shortLabel,
-      category: hasFinding ? 2 : u.tested ? 1 : 3,
-      symbolSize: isSel ? 26 : hasFinding ? 22 : 16,
-      value: `${u.method || 'GET'} ${u.url}`,
+      category: hasFinding ? 3 : u.tested ? 2 : 4,
+      symbolSize: isSel ? 26 : hasFinding ? 22 : 17,
+      value: `${u.method || 'GET'} ${u.url}${u.defenses?.length ? ` · 防护: ${u.defenses.join(', ')}` : ''}`,
       itemStyle: {
-        color: c.surface,
+        color: gt.surface,
         borderColor,
-        borderWidth: isSel ? 3 : 2,
+        borderWidth: isSel ? 3 : 2.2,
+        opacity: active ? 1 : dimNodeOpacity,
         shadowBlur: isSel ? 10 : 2,
-        shadowColor: isDark ? 'rgba(0,0,0,0.35)' : 'rgba(9, 9, 11, 0.10)',
+        shadowColor: isDark ? 'rgba(0,0,0,0.4)' : 'rgba(9, 9, 11, 0.12)',
       },
       label: {
         show: true,
         position: 'right',
         distance: 6,
-        color: hasFinding ? c.critical : c.text,
-        backgroundColor: isDark ? 'rgba(23, 26, 33, 0.85)' : 'rgba(255, 255, 255, 0.9)',
+        color: hasFinding ? gt.nodeStrokeFinding : c.text,
+        backgroundColor: gt.labelBg,
         borderColor: isSel ? borderColor : 'transparent',
         borderWidth: isSel ? 1 : 0,
         borderRadius: 4,
@@ -192,23 +330,104 @@ function buildOption() {
         fontSize: 11,
         fontFamily: 'ui-monospace, "SF Mono", Consolas, monospace',
         fontWeight: hasFinding || isSel ? 600 : 400,
+        opacity: active ? 1 : dimNodeOpacity,
         formatter: shortLabel,
       },
     })
+  }
+
+  // Tier 3: Defense Control 防护控制节点
+  for (const def of defenseMap.values()) {
+    const isSel = sel === def.id
+    const active = highlightedNodes === null || highlightedNodes.has(def.id)
+    nodes.push({
+      id: def.id,
+      name: def.label,
+      category: 5,
+      symbol: 'diamond',
+      symbolSize: isSel ? 22 : 16,
+      value: `防护控制 · 关联 ${def.urlCount} 个端点`,
+      itemStyle: {
+        color: gt.surface,
+        borderColor: gt.nodeStrokeDefense,
+        borderWidth: isSel ? 2.6 : 2,
+        opacity: active ? 1 : dimNodeOpacity,
+      },
+      label: {
+        show: true,
+        position: 'right',
+        distance: 5,
+        color: gt.nodeStrokeDefense,
+        backgroundColor: gt.labelBg,
+        borderRadius: 4,
+        padding: [1, 4],
+        fontSize: 11,
+        fontWeight: 500,
+        opacity: active ? 1 : dimNodeOpacity,
+        formatter: shortenMiddle(def.label, 20),
+      },
+    })
+  }
+
+  // 构造分层有向边（company→domain 粗实线 / domain→url 按漏洞/已测/待测区分色相与实虚 / url→defense 紫色虚线）
+  for (const rl of rawLinks) {
+    const key = `${rl.source}->${rl.target}`
+    const active = highlightedEdgeKeys === null || highlightedEdgeKeys.has(key)
+
+    let color = gt.edgeDomain
+    let width = gt.widthDomain
+    let lineType: 'solid' | 'dashed' = 'solid'
+
+    switch (rl.tier) {
+      case 'company':
+        color = gt.edgeCompany
+        width = gt.widthCompany
+        lineType = 'solid'
+        break
+      case 'domain_finding':
+        color = gt.edgeFinding
+        width = gt.widthEmphasis
+        lineType = 'solid'
+        break
+      case 'domain_tested':
+        color = gt.edgeTested
+        width = gt.widthDomain
+        lineType = 'solid'
+        break
+      case 'domain_untested':
+        color = gt.edgeUntested
+        width = gt.widthUrl
+        lineType = 'dashed'
+        break
+      case 'defense':
+        color = gt.edgeDefense
+        width = gt.widthDefense
+        lineType = 'dashed'
+        break
+    }
+
+    if (!active) {
+      color = gt.edgeDimmed
+      width = 1.1
+    } else if (highlightedEdgeKeys !== null) {
+      width = Number((width + 0.6).toFixed(1))
+    }
 
     links.push({
-      source: u.domainNodeId,
-      target: u.id,
+      source: rl.source,
+      target: rl.target,
       lineStyle: {
-        color: c.border,
-        width: hasFinding ? 2 : 1.2,
+        color,
+        width,
+        type: lineType,
+        opacity: active ? (highlightedEdgeKeys !== null ? 1 : gt.edgeOpacity) : gt.edgeDimOpacity,
         curveness: starLayout.value === 'circular' ? 0.18 : 0.08,
       },
     })
   }
 
   return {
-    backgroundColor: c.surface,
+    backgroundColor: gt.surface,
     tooltip: {
       trigger: 'item',
       backgroundColor: c.tooltipBg,
@@ -229,13 +448,13 @@ function buildOption() {
         roam: true,
         draggable: true,
         edgeSymbol: ['none', 'arrow'],
-        edgeSymbolSize: [0, 7],
+        edgeSymbolSize: [0, 9],
         labelLayout: {
           hideOverlap: true,
         },
         force: {
-          repulsion: 380,
-          edgeLength: [105, 175],
+          repulsion: 420,
+          edgeLength: [110, 185],
           gravity: 0.08,
           friction: 0.6,
         },
@@ -244,7 +463,12 @@ function buildOption() {
         },
         emphasis: {
           focus: 'adjacency',
-          lineStyle: { width: 2.8 },
+          lineStyle: { width: 3.2, opacity: 1 },
+        },
+        blur: {
+          itemStyle: { opacity: dimNodeOpacity },
+          lineStyle: { opacity: gt.edgeDimOpacity },
+          label: { opacity: 0.22 },
         },
         data: nodes,
         links,
@@ -270,7 +494,12 @@ function renderChart() {
     chart.on('click', (params) => {
       const nodeData = params.data as { id?: string } | null | undefined
       if (params.dataType === 'node' && nodeData?.id) {
-        emit('select', nodeData.id)
+        emit('select', props.selectedId === nodeData.id ? '' : nodeData.id)
+      }
+    })
+    chart.getZr().on('click', (evt) => {
+      if (!evt.target && props.selectedId) {
+        emit('select', '')
       }
     })
     if (typeof ResizeObserver !== 'undefined') {
@@ -437,21 +666,24 @@ onBeforeUnmount(() => {
         没有匹配「{{ searchQuery }}」的资产节点，可清空搜索条件或切换状态筛选。
       </div>
       <template v-else>
-        <!-- 左下角图例 -->
+        <!-- 左下角层级与连线图例（全量使用 themes.css Token） -->
         <div
-          class="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2.5 rounded-lg border border-neutral-200 bg-white/95 px-3 py-1.5 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
+          class="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-3 rounded-lg border border-neutral-200 bg-white/95 px-3 py-1.5 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
         >
           <span class="flex items-center gap-1.5 text-xs font-medium text-neutral-800">
-            <span class="h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: currentTheme.chart.accent }" />核心域名
+            <span class="h-[2.5px] w-4 rounded-full" :style="{ backgroundColor: graphTokens.edgeCompany }" />主体→域名
+          </span>
+          <span class="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+            <span class="h-[2.5px] w-4 rounded-full" :style="{ backgroundColor: graphTokens.edgeFinding }" />含漏洞
+          </span>
+          <span class="flex items-center gap-1.5 text-xs font-medium text-neutral-700">
+            <span class="h-[2px] w-4 rounded-full" :style="{ backgroundColor: graphTokens.edgeTested }" />已测
           </span>
           <span class="flex items-center gap-1.5 text-xs font-medium text-neutral-600">
-            <span class="h-2.5 w-2.5 rounded-full border-2 bg-white" :style="{ borderColor: currentTheme.chart.critical }" />短板 URL
+            <span class="w-4 border-t-2 border-dashed" :style="{ borderColor: graphTokens.edgeUntested }" />待测
           </span>
           <span class="flex items-center gap-1.5 text-xs font-medium text-neutral-600">
-            <span class="h-2.5 w-2.5 rounded-full border-2 bg-white" :style="{ borderColor: currentTheme.chart.emerald }" />已测 URL
-          </span>
-          <span class="flex items-center gap-1.5 text-xs font-medium text-neutral-600">
-            <span class="h-2.5 w-2.5 rounded-full border-2 bg-white" :style="{ borderColor: currentTheme.chart.textMuted }" />待测 URL
+            <span class="w-4 border-t-2 border-dashed" :style="{ borderColor: graphTokens.edgeDefense }" />防护控制
           </span>
         </div>
         <div ref="chartRef" class="h-full w-full" />

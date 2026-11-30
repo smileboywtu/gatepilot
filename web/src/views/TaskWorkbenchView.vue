@@ -1114,6 +1114,14 @@ const taskScopedAssets = computed(() => {
     const defenseSet = new Set<string>(urlIdToDefenses.get(n.id) ?? [])
     const directDef = (n.defense_type || String(n.metadata?.control_type || '')).trim()
     if (directDef) defenseSet.add(directDef)
+    const obsDefs = n.metadata?.observed_defenses
+    if (Array.isArray(obsDefs)) {
+      for (const item of obsDefs) {
+        if (typeof item === 'string' && item.trim()) {
+          defenseSet.add(item.trim())
+        }
+      }
+    }
 
     domItem.urlCount += 1
     if (tested) domItem.testedCount += 1
@@ -1152,6 +1160,7 @@ const taskStarUrls = computed(() =>
     domainNodeId: u.domainNodeId,
     tested: u.tested,
     findingCount: u.linkedFindings.length,
+    defenses: u.defenses,
   })),
 )
 
@@ -2498,7 +2507,7 @@ onBeforeUnmount(() => {
             :domains="taskScopedAssets.domains"
             :urls="taskStarUrls"
             :selected-id="selectedTaskAssetId"
-            @select="(id) => (selectedTaskAssetId = id)"
+            @select="(id) => (selectedTaskAssetId = id || null)"
           />
         </div>
 

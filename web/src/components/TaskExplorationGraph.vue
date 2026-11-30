@@ -25,7 +25,7 @@ import Button from '@/components/ui/Button.vue'
 import { useTheme, type SemanticKind } from '@/lib/themes'
 import type { ExplorationEdge, ExplorationNode, GraphAnchor } from '@/api/types'
 
-const { currentTheme } = useTheme()
+const { currentTheme, graphTokens } = useTheme()
 
 const props = defineProps<{
   nodes: ExplorationNode[]
@@ -41,6 +41,7 @@ const emit = defineEmits<{
 const { fitView } = useVueFlow()
 const layoutDir = ref<'LR' | 'TB'>('LR')
 const selectedNodeId = ref<string | null>(null)
+const hoveredNodeId = ref<string | null>(null)
 const isFullscreen = ref(false)
 
 function onFullscreenKeydown(e: KeyboardEvent) {
@@ -215,36 +216,49 @@ const kindCounts = computed(() => {
   return counts
 })
 
-// 点击节点后计算上下游完整因果链路（用于高亮路径、淡化无关节点）
-const highlightedIds = computed<Set<string> | null>(() => {
-  const sel = selectedNodeId.value
-  if (!sel) return null
-  const set = new Set<string>([sel])
+// hover 预览或点击锁定后，计算上下游完整因果链路（用于高亮路径、淡化无关节点与边）
+const focusNodeId = computed<string | null>(() => hoveredNodeId.value || selectedNodeId.value)
+
+const highlightedPath = computed<{ nodes: Set<string>; edges: Set<string> } | null>(() => {
+  const focus = focusNodeId.value
+  if (!focus) return null
+  const nodeSet = new Set<string>([focus])
+  const edgeSet = new Set<string>()
   const edges = prunedGraph.value.edges
 
   // 向上溯源
-  const upQueue = [sel]
+  const upQueue = [focus]
+  const upVisited = new Set<string>([focus])
   while (upQueue.length) {
     const cur = upQueue.shift()!
     for (const e of edges) {
-      if (e.target === cur && !set.has(e.source)) {
-        set.add(e.source)
-        upQueue.push(e.source)
+      if (e.target === cur) {
+        edgeSet.add(e.id)
+        nodeSet.add(e.source)
+        if (!upVisited.has(e.source)) {
+          upVisited.add(e.source)
+          upQueue.push(e.source)
+        }
       }
     }
   }
   // 向下追踪
-  const downQueue = [sel]
+  const downQueue = [focus]
+  const downVisited = new Set<string>([focus])
   while (downQueue.length) {
     const cur = downQueue.shift()!
     for (const e of edges) {
-      if (e.source === cur && !set.has(e.target)) {
-        set.add(e.target)
-        downQueue.push(e.target)
+      if (e.source === cur) {
+        edgeSet.add(e.id)
+        nodeSet.add(e.target)
+        if (!downVisited.has(e.target)) {
+          downVisited.add(e.target)
+          downQueue.push(e.target)
+        }
       }
     }
   }
-  return set
+  return { nodes: nodeSet, edges: edgeSet }
 })
 
 // 3. Dagre 自动分层有向无环图布局（自动最小化交叉边）
@@ -279,10 +293,16 @@ const layouted = computed(() => {
     }
   }
 
-  const hl = highlightedIds.value
+  const gt = graphTokens.value
+  const hl = highlightedPath.value
+  const kindById = new Map<string, PrunedKind>()
+  for (const item of prunedGraph.value.nodes) {
+    kindById.set(item.id, item.kind)
+  }
+
   const nodes: Node[] = prunedGraph.value.nodes.map((item) => {
     const pos = g.node(item.id)
-    const dimmed = hl !== null && !hl.has(item.id)
+    const dimmed = hl !== null && !hl.nodes.has(item.id)
     return {
       id: item.id,
       type: 'causal',
@@ -298,24 +318,48 @@ const layouted = computed(() => {
         raw: item.raw,
         dimmed,
         selected: selectedNodeId.value === item.id,
+        hovered: hoveredNodeId.value === item.id,
       },
     }
   })
 
   const edges: Edge[] = prunedGraph.value.edges.map((e) => {
-    const active = hl === null || (hl.has(e.source) && hl.has(e.target))
-    const isProve = e.relation === 'proves'
-    const isYield = e.relation === 'yields'
+    const active = hl === null || hl.edges.has(e.id)
+    const targetKind = kindById.get(e.target)
     const isRunningEdge = runningNodeIds.has(e.target)
-    const stroke = !active
-      ? '#D4D4D8'
-      : isRunningEdge
-        ? '#18181B'
-        : isProve
-          ? '#09090B'
-          : isYield
-            ? '#059669'
-            : '#71717A'
+    const isProve = e.relation === 'proves' || targetKind === 'goal'
+    const isFinding = targetKind === 'finding'
+    const isYield = e.relation === 'yields' || targetKind === 'fact'
+    const isHint = e.relation === 'starts' || targetKind === 'hint'
+
+    let stroke = gt.edgeDefault
+    let baseWidth = gt.widthDefault
+    let dashArray: string | undefined
+
+    if (!active) {
+      stroke = gt.edgeDimmed
+      baseWidth = 1.2
+    } else if (isRunningEdge) {
+      stroke = gt.edgeRunning
+      baseWidth = gt.widthEmphasis
+    } else if (isFinding) {
+      stroke = gt.edgeFinding
+      baseWidth = gt.widthEmphasis
+    } else if (isProve) {
+      stroke = gt.edgeProve
+      baseWidth = gt.widthEmphasis
+    } else if (isYield) {
+      stroke = gt.edgeTested
+      baseWidth = gt.widthDomain
+    } else if (isHint) {
+      stroke = gt.edgeHint
+      baseWidth = gt.widthDefault
+      dashArray = '6 4'
+    }
+
+    const strokeWidth = active && hl !== null ? Number((baseWidth + 0.6).toFixed(1)) : baseWidth
+    const opacity = active ? (hl !== null ? 1 : gt.edgeOpacity) : gt.edgeDimOpacity
+
     return {
       id: e.id,
       source: e.source,
@@ -324,14 +368,15 @@ const layouted = computed(() => {
       animated: isRunningEdge && active,
       markerEnd: {
         type: MarkerType.ArrowClosed,
-        width: 16,
-        height: 16,
+        width: 18,
+        height: 18,
         color: stroke,
       },
       style: {
         stroke,
-        strokeWidth: active ? (isRunningEdge || isProve ? 2.2 : 1.5) : 1,
-        opacity: active ? 0.9 : 0.3,
+        strokeWidth,
+        strokeDasharray: dashArray,
+        opacity,
       },
     }
   })
@@ -357,6 +402,16 @@ function onNodeClick(payload: { node: Node }) {
     return
   }
   selectedNodeId.value = selectedNodeId.value === payload.node.id ? null : payload.node.id
+}
+
+function onNodeMouseEnter(payload: { node: Node }) {
+  hoveredNodeId.value = payload.node.id
+}
+
+function onNodeMouseLeave(payload: { node: Node }) {
+  if (hoveredNodeId.value === payload.node.id) {
+    hoveredNodeId.value = null
+  }
 }
 
 function toggleLayout() {
@@ -446,7 +501,7 @@ function toggleLayout() {
           selectedNode ? 'lg:col-span-8' : 'lg:col-span-12',
           isFullscreen ? 'h-full min-h-0' : 'h-[560px]',
         ]"
-        :style="{ backgroundColor: currentTheme.chart.bg }"
+        :style="{ backgroundColor: graphTokens.bg }"
       >
         <div
           v-if="prunedGraph.nodes.length <= 1"
@@ -455,7 +510,7 @@ function toggleLayout() {
           <GitBranch class="mb-3 h-9 w-9 text-neutral-400" />
           <div class="text-sm font-medium text-neutral-900">等待因果探索节点生成</div>
           <p class="mt-1 max-w-md text-xs text-neutral-500">
-            任务启动后，将在此自动绘制精简的「起点 → 意图 / 提示 → 事实 → 短板 → 已证目标」分层 DAG，点击任意节点高亮完整因果链。
+            任务启动后，将在此自动绘制精简的「起点 → 意图 / 提示 → 事实 → 短板 → 已证目标」分层 DAG，悬停预览或点击锁定高亮完整因果链。
           </p>
         </div>
 
@@ -468,9 +523,11 @@ function toggleLayout() {
           :max-zoom="1.8"
           class="exploration-flow h-full w-full"
           @node-click="onNodeClick"
+          @node-mouse-enter="onNodeMouseEnter"
+          @node-mouse-leave="onNodeMouseLeave"
           @pane-click="selectedNodeId = null"
         >
-          <Background :pattern-color="currentTheme.chart.border" :gap="22" :size="1" />
+          <Background :pattern-color="graphTokens.gridDot" :gap="22" :size="1.2" />
           <Controls position="bottom-left" />
 
           <!-- 自定义高对比主题感知卡片节点 -->
@@ -478,14 +535,18 @@ function toggleLayout() {
             <div
               class="group relative w-[240px] rounded-xl border px-3 py-2.5 transition-all duration-150"
               :style="{
-                backgroundColor: kindStyle[data.kind as PrunedKind]?.bg ?? currentTheme.chart.surface,
-                borderColor: data.selected
-                  ? kindStyle[data.kind as PrunedKind]?.accent
-                  : kindStyle[data.kind as PrunedKind]?.border,
-                opacity: data.dimmed ? 0.3 : 1,
+                backgroundColor: kindStyle[data.kind as PrunedKind]?.bg ?? graphTokens.surface,
+                borderWidth: data.selected || data.hovered ? '1.5px' : '1px',
+                borderColor:
+                  data.selected || data.hovered
+                    ? kindStyle[data.kind as PrunedKind]?.accent
+                    : kindStyle[data.kind as PrunedKind]?.border,
+                opacity: data.dimmed ? Math.min(0.32, graphTokens.edgeDimOpacity + 0.08) : 1,
                 boxShadow: data.selected
-                  ? `0 0 0 2px ${kindStyle[data.kind as PrunedKind]?.accent}44, 0 8px 20px rgba(9,9,11,0.16)`
-                  : '0 1px 3px rgba(9,9,11,0.08)',
+                  ? `0 0 0 2px ${kindStyle[data.kind as PrunedKind]?.accent}55, 0 8px 20px rgba(9,9,11,0.18)`
+                  : data.hovered
+                    ? `0 0 0 1.5px ${kindStyle[data.kind as PrunedKind]?.accent}40, 0 4px 12px rgba(9,9,11,0.12)`
+                    : '0 1px 3px rgba(9,9,11,0.08)',
               }"
             >
               <!-- 左侧语义强调条 -->
@@ -497,7 +558,7 @@ function toggleLayout() {
               <Handle
                 type="target"
                 :position="layoutDir === 'LR' ? Position.Left : Position.Top"
-                class="!h-2 !w-2 !border !border-white !bg-neutral-400"
+                class="!h-2.5 !w-2.5 !border-[1.5px]"
               />
 
               <div class="flex items-center justify-between gap-1.5">
@@ -535,7 +596,7 @@ function toggleLayout() {
               <Handle
                 type="source"
                 :position="layoutDir === 'LR' ? Position.Right : Position.Bottom"
-                class="!h-2 !w-2 !border !border-white !bg-neutral-500"
+                class="!h-2.5 !w-2.5 !border-[1.5px]"
               />
             </div>
           </template>
@@ -615,17 +676,17 @@ function toggleLayout() {
 <style scoped>
 .exploration-flow :deep(.vue-flow__controls) {
   overflow: hidden;
-  border: 1px solid #e4e4e7;
+  border: 1px solid var(--gp-border);
   border-radius: 0.5rem;
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(9, 9, 11, 0.08);
+  background: var(--gp-surface);
+  box-shadow: var(--gp-card-shadow);
 }
 
 .exploration-flow :deep(.vue-flow__controls-button) {
-  border-bottom: 1px solid #e4e4e7;
-  background: #ffffff;
-  color: #27272a;
-  fill: #27272a;
+  border-bottom: 1px solid var(--gp-border);
+  background: var(--gp-surface);
+  color: var(--gp-ink-secondary);
+  fill: var(--gp-ink-secondary);
 }
 
 .exploration-flow :deep(.vue-flow__controls-button:last-child) {
@@ -633,14 +694,14 @@ function toggleLayout() {
 }
 
 .exploration-flow :deep(.vue-flow__controls-button:hover) {
-  background: #f4f4f5;
-  color: #09090b;
-  fill: #09090b;
+  background: var(--gp-surface-hover);
+  color: var(--gp-ink);
+  fill: var(--gp-ink);
 }
 
 .exploration-flow :deep(.vue-flow__minimap) {
-  border: 1px solid #e4e4e7;
+  border: 1px solid var(--gp-border);
   border-radius: 0.5rem;
-  background: #ffffff;
+  background: var(--gp-surface);
 }
 </style>
