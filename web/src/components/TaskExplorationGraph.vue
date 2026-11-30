@@ -108,6 +108,14 @@ function isGoalProven(node: ExplorationNode): boolean {
   return s === 'proven' || s === 'completed' || s === 'done'
 }
 
+function isIntentRunning(node: ExplorationNode | null): boolean {
+  if (!node) return false
+  const k = normalizeNodeKind(node)
+  if (k !== 'intent') return false
+  const s = String(node.status || node.data?.status || '').toLowerCase().trim()
+  return s === 'running' || s === 'in_progress'
+}
+
 // 1. 严格裁剪：仅保留 起点(root)、意图(intent)、人工提示(hint)、关键事实(fact)、短板(finding) 与 已证明目标(proven goal)
 const prunedGraph = computed(() => {
   const ROOT_ID = '__task_root__'
@@ -252,6 +260,13 @@ const layouted = computed(() => {
 
   dagre.layout(g)
 
+  const runningNodeIds = new Set<string>()
+  for (const item of prunedGraph.value.nodes) {
+    if (isIntentRunning(item.raw)) {
+      runningNodeIds.add(item.id)
+    }
+  }
+
   const hl = highlightedIds.value
   const nodes: Node[] = prunedGraph.value.nodes.map((item) => {
     const pos = g.node(item.id)
@@ -267,6 +282,7 @@ const layouted = computed(() => {
         kind: item.kind,
         label: item.label,
         status: item.raw?.status || '',
+        running: runningNodeIds.has(item.id),
         raw: item.raw,
         dimmed,
         selected: selectedNodeId.value === item.id,
@@ -278,19 +294,22 @@ const layouted = computed(() => {
     const active = hl === null || (hl.has(e.source) && hl.has(e.target))
     const isProve = e.relation === 'proves'
     const isYield = e.relation === 'yields'
+    const isRunningEdge = runningNodeIds.has(e.target)
     const stroke = !active
       ? '#1E293B'
-      : isProve
-        ? '#A855F7'
-        : isYield
-          ? '#10B981'
-          : '#38BDF8'
+      : isRunningEdge
+        ? '#06B6D4'
+        : isProve
+          ? '#A855F7'
+          : isYield
+            ? '#10B981'
+            : '#38BDF8'
     return {
       id: e.id,
       source: e.source,
       target: e.target,
       type: 'default',
-      animated: isProve && active,
+      animated: isRunningEdge && active,
       markerEnd: {
         type: MarkerType.ArrowClosed,
         width: 16,
@@ -299,8 +318,8 @@ const layouted = computed(() => {
       },
       style: {
         stroke,
-        strokeWidth: active ? (isProve ? 2.2 : 1.6) : 1,
-        opacity: active ? 0.85 : 0.18,
+        strokeWidth: active ? (isRunningEdge || isProve ? 2.2 : 1.5) : 1,
+        opacity: active ? 0.88 : 0.18,
       },
     }
   })
@@ -459,7 +478,14 @@ function toggleLayout() {
                   <span>{{ KIND_STYLE[data.kind as PrunedKind]?.label }}</span>
                 </span>
                 <span
-                  v-if="data.status"
+                  v-if="data.running"
+                  class="inline-flex items-center gap-1 rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono-code text-[9px] text-cyan-200"
+                >
+                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
+                  运行中
+                </span>
+                <span
+                  v-else-if="data.status"
                   class="rounded bg-[#020617]/70 px-1.5 py-0.5 font-mono-code text-[9px] text-slate-400"
                 >
                   {{ data.status }}

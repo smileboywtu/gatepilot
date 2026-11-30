@@ -46,9 +46,10 @@ type persistedTask struct {
 type persistedState struct {
 	Version          int                   `json:"version"`
 	SavedAt          time.Time             `json:"saved_at"`
-	LLMProfiles      []persistedLLMProfile `json:"llm_profiles,omitempty"`
-	LLMRouting       agent.LLMRouting      `json:"llm_routing"`
-	Settings         persistedSettings     `json:"settings"`
+	LLMProfiles      []persistedLLMProfile  `json:"llm_profiles,omitempty"`
+	LLMRouting       agent.LLMRouting       `json:"llm_routing"`
+	LLMUsage         agent.LLMUsageSnapshot `json:"llm_usage"`
+	Settings         persistedSettings      `json:"settings"`
 	InterceptConfig  InterceptConfig       `json:"intercept_config"`
 	Agents           []agent.AgentSpec     `json:"agents,omitempty"`
 	Skills           []agent.SkillSpec     `json:"skills,omitempty"`
@@ -215,6 +216,7 @@ func (m *Manager) marshalPersistedState() ([]byte, error) {
 		SavedAt:          time.Now().UTC(),
 		LLMProfiles:      pProfiles,
 		LLMRouting:       m.llmPool.GetRouting(),
+		LLMUsage:         m.llmPool.GetUsage(),
 		Settings:         pSettings,
 		InterceptConfig:  m.GetInterceptConfig(),
 		Agents:           m.agents.ListAgents(),
@@ -294,6 +296,9 @@ func (m *Manager) loadPersistedState() {
 	if len(st.LLMRouting.DefaultChain) > 0 || st.LLMRouting.ActiveProfileID != "" ||
 		st.LLMRouting.PlannerProfileID != "" || st.LLMRouting.WorkerProfileID != "" || st.LLMRouting.RetesterProfileID != "" {
 		m.llmPool.SetRouting(st.LLMRouting)
+	}
+	if st.LLMUsage.Total.Requests > 0 || st.LLMUsage.Total.TotalTokens > 0 || len(st.LLMUsage.ByModel) > 0 {
+		m.llmPool.RestoreUsage(st.LLMUsage)
 	}
 
 	// Restore Agents.

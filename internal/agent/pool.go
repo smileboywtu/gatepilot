@@ -1146,6 +1146,47 @@ func (p *LLMPool) GetUsage() LLMUsageSnapshot {
 	}
 }
 
+// RestoreUsage hydrates persisted token usage counters on startup so restarts never reset stats to zero.
+func (p *LLMPool) RestoreUsage(snap LLMUsageSnapshot) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.totalUsage = snap.Total
+	p.modelUsage = make(map[string]*usageCounter, len(snap.ByModel))
+	p.modelOrder = make([]string, 0, len(snap.ByModel))
+	for _, m := range snap.ByModel {
+		key := m.ProfileID + "|" + m.Model
+		p.modelUsage[key] = &usageCounter{
+			profileID:        m.ProfileID,
+			profileName:      m.ProfileName,
+			provider:         m.Provider,
+			model:            m.Model,
+			requests:         m.Requests,
+			failedRequests:   m.FailedRequests,
+			promptTokens:     m.PromptTokens,
+			completionTokens: m.CompletionTokens,
+			totalTokens:      m.TotalTokens,
+			totalLatencyMs:   m.AvgLatencyMs * m.Requests,
+		}
+		p.modelOrder = append(p.modelOrder, key)
+	}
+
+	p.roleUsage = make(map[string]*usageCounter, len(snap.ByRole))
+	p.roleOrder = make([]string, 0, len(snap.ByRole))
+	for _, r := range snap.ByRole {
+		p.roleUsage[r.Role] = &usageCounter{
+			role:             r.Role,
+			requests:         r.Requests,
+			failedRequests:   r.FailedRequests,
+			promptTokens:     r.PromptTokens,
+			completionTokens: r.CompletionTokens,
+			totalTokens:      r.TotalTokens,
+			totalLatencyMs:   r.AvgLatencyMs * r.Requests,
+		}
+		p.roleOrder = append(p.roleOrder, r.Role)
+	}
+}
+
 func newPoolID(prefix string) string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)

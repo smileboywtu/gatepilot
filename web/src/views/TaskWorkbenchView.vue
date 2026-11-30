@@ -165,6 +165,9 @@ const executionPageSize = ref(25)
 const selectedExecution = ref<ActivityEvent | null>(null)
 const copiedField = ref<'args' | 'result' | 'think' | null>(null)
 const broadcastLevelFilter = ref<'all' | BroadcastLevel>('all')
+const broadcastPage = ref(1)
+const broadcastPageSize = ref(25)
+const selectedBroadcast = ref<BroadcastItem | null>(null)
 
 const retestingId = ref<string | null>(null)
 
@@ -315,6 +318,32 @@ const llmFailoverCount = computed(
 const filteredBroadcasts = computed(() => {
   if (broadcastLevelFilter.value === 'all') return curatedBroadcasts.value
   return curatedBroadcasts.value.filter((b) => b.level === broadcastLevelFilter.value)
+})
+
+const broadcastTotalPages = computed(() =>
+  Math.max(1, Math.ceil(filteredBroadcasts.value.length / broadcastPageSize.value)),
+)
+
+const paginatedBroadcasts = computed(() => {
+  const page = Math.min(broadcastPage.value, broadcastTotalPages.value)
+  const start = (page - 1) * broadcastPageSize.value
+  return filteredBroadcasts.value.slice(start, start + broadcastPageSize.value)
+})
+
+const selectedBroadcastIndex = computed(() => {
+  if (!selectedBroadcast.value) return -1
+  return filteredBroadcasts.value.findIndex((b) => b.id === selectedBroadcast.value?.id)
+})
+
+function stepBroadcastDetail(delta: -1 | 1) {
+  const idx = selectedBroadcastIndex.value
+  if (idx < 0) return
+  const next = filteredBroadcasts.value[idx + delta]
+  if (next) selectedBroadcast.value = next
+}
+
+watch([broadcastLevelFilter, broadcastPageSize], () => {
+  broadcastPage.value = 1
 })
 
 const toolExecutionList = computed(() =>
@@ -1541,48 +1570,88 @@ onBeforeUnmount(() => {
           </div>
 
           <div
-            v-if="!filteredBroadcasts.length"
+            v-if="!paginatedBroadcasts.length"
             class="flex flex-col items-center justify-center py-14 text-center"
           >
             <Radio class="mb-3 h-9 w-9 text-slate-600" />
             <div class="text-sm font-medium text-slate-300">等待实时战况播报</div>
             <p class="mt-1 max-w-md text-xs text-slate-500">
-              任务启动后，资产发现、关键短板确认、LLM 自动降级及超时优雅收尾事件将实时推送至播报板。
+              任务启动后，目标、意图、人工提示、关键事实与短板确认事件将按统一紧凑行展示，点击行在右侧抽屉查看完整内容。
             </p>
           </div>
 
-          <div v-else class="relative space-y-3 pl-4 before:absolute before:top-2 before:bottom-2 before:left-1.5 before:w-px before:bg-[#1E293B]">
+          <div v-else class="space-y-2">
             <div
-              v-for="item in filteredBroadcasts"
+              v-for="item in paginatedBroadcasts"
               :key="item.id"
-              class="relative rounded-xl border p-3.5 transition-colors"
+              class="min-w-0 cursor-pointer overflow-hidden rounded-xl border px-3.5 py-2.5 transition-colors hover:border-cyan-500/45"
               :class="[
-                BROADCAST_LEVEL_META[item.level]?.border ?? 'border-[#1E293B]',
-                BROADCAST_LEVEL_META[item.level]?.bg ?? 'bg-[#020617]/75',
+                selectedBroadcast?.id === item.id
+                  ? 'border-cyan-500/60 bg-cyan-500/12'
+                  : BROADCAST_LEVEL_META[item.level]?.border ?? 'border-[#1E293B]',
+                selectedBroadcast?.id !== item.id && (BROADCAST_LEVEL_META[item.level]?.bg ?? 'bg-[#020617]/75'),
               ]"
+              @click="selectedBroadcast = item"
             >
-              <span
-                class="absolute top-4 -left-[15px] h-2.5 w-2.5 rounded-full ring-4 ring-[#0F172A]"
-                :class="BROADCAST_LEVEL_META[item.level]?.dot ?? 'bg-cyan-400'"
-              />
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="text-[10px]">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <span
+                    class="h-2 w-2 shrink-0 rounded-full"
+                    :class="BROADCAST_LEVEL_META[item.level]?.dot ?? 'bg-cyan-400'"
+                  />
+                  <Badge :variant="BROADCAST_LEVEL_META[item.level]?.badge ?? 'cyan'" class="shrink-0 text-[10px]">
                     {{ BROADCAST_LEVEL_META[item.level]?.label ?? item.level }}
                   </Badge>
-                  <Badge variant="slate" class="text-[10px]">
+                  <Badge variant="slate" class="shrink-0 text-[10px]">
                     {{ BROADCAST_CATEGORY_META[item.category] ?? item.category }}
                   </Badge>
-                  <Badge v-if="item.worker" variant="outline" class="font-mono-code text-[10px]">
+                  <Badge v-if="item.worker" variant="outline" class="shrink-0 font-mono-code text-[10px]">
                     {{ item.worker }}
                   </Badge>
                 </div>
-                <span class="font-mono-code text-[11px] text-slate-400">{{ formatTime(item.created_at) }}</span>
+                <span class="shrink-0 font-mono-code text-[11px] text-slate-400">{{ formatTime(item.created_at) }}</span>
               </div>
-              <div class="mt-2 text-xs font-semibold text-slate-100">{{ item.title }}</div>
-              <p v-if="item.detail" class="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-300">
-                {{ item.detail }}
-              </p>
+              <div class="mt-1.5 truncate text-xs font-semibold text-slate-100" :title="item.title">
+                {{ item.title }}
+              </div>
+              <div
+                v-if="item.detail"
+                class="mt-0.5 truncate text-[11px] text-slate-400"
+                :title="item.detail"
+              >
+                {{ item.detail.replace(/\s+/g, ' ') }}
+              </div>
+            </div>
+
+            <!-- 播报分页栏 -->
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E293B] pt-2.5 text-xs text-slate-400">
+              <span>
+                共 <strong class="font-mono-code text-slate-200">{{ filteredBroadcasts.length }}</strong> 条播报，
+                第 <strong class="font-mono-code text-slate-200">{{ Math.min(broadcastPage, broadcastTotalPages) }}</strong> /
+                <strong class="font-mono-code text-slate-200">{{ broadcastTotalPages }}</strong> 页
+              </span>
+              <div class="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  :disabled="broadcastPage <= 1"
+                  @click="broadcastPage = Math.max(1, broadcastPage - 1)"
+                >
+                  <ChevronLeft class="h-3.5 w-3.5" />
+                  <span>上一页</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  :disabled="broadcastPage >= broadcastTotalPages"
+                  @click="broadcastPage = Math.min(broadcastTotalPages, broadcastPage + 1)"
+                >
+                  <span>下一页</span>
+                  <ChevronRight class="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </div>
           </div>
         </Card>
@@ -2367,6 +2436,76 @@ onBeforeUnmount(() => {
       :task-name="task?.name"
       @close="sideQuestionOpen = false"
     />
+
+    <!-- 战况播报右侧详情抽屉 -->
+    <div
+      v-if="selectedBroadcast"
+      class="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[1px]"
+      @click.self="selectedBroadcast = null"
+    >
+      <div class="flex h-full w-full max-w-xl flex-col border-l border-[#1E293B] bg-[#020617] shadow-2xl">
+        <div class="flex items-start justify-between gap-3 border-b border-[#1E293B] bg-[#0F172A]/90 px-5 py-3.5">
+          <div class="min-w-0 space-y-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Badge :variant="BROADCAST_LEVEL_META[selectedBroadcast.level]?.badge ?? 'cyan'">
+                {{ BROADCAST_LEVEL_META[selectedBroadcast.level]?.label ?? selectedBroadcast.level }}
+              </Badge>
+              <Badge variant="slate" class="text-[10px]">
+                {{ BROADCAST_CATEGORY_META[selectedBroadcast.category] ?? selectedBroadcast.category }}
+              </Badge>
+              <Badge v-if="selectedBroadcast.worker" variant="outline" class="font-mono-code text-[10px]">
+                {{ selectedBroadcast.worker }}
+              </Badge>
+            </div>
+            <div class="font-mono-code text-[11px] text-slate-400">
+              时间：{{ formatTime(selectedBroadcast.created_at) }}
+              <span v-if="selectedBroadcastIndex >= 0" class="ml-2 text-slate-500">
+                (第 {{ selectedBroadcastIndex + 1 }} / {{ filteredBroadcasts.length }} 条)
+              </span>
+            </div>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2"
+              title="上一条"
+              :disabled="selectedBroadcastIndex <= 0"
+              @click="stepBroadcastDetail(-1)"
+            >
+              <ChevronLeft class="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2"
+              title="下一条"
+              :disabled="selectedBroadcastIndex < 0 || selectedBroadcastIndex >= filteredBroadcasts.length - 1"
+              @click="stepBroadcastDetail(1)"
+            >
+              <ChevronRight class="h-3.5 w-3.5" />
+            </Button>
+            <Button variant="ghost" size="sm" class="h-7 w-7 p-0" title="关闭" @click="selectedBroadcast = null">
+              <X class="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        <div class="flex-1 space-y-4 overflow-y-auto p-5">
+          <h3 class="text-sm font-semibold leading-snug text-slate-100">
+            {{ selectedBroadcast.title }}
+          </h3>
+          <div
+            v-if="selectedBroadcast.detail"
+            class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4"
+          >
+            <MarkdownContent :content="selectedBroadcast.detail" />
+          </div>
+          <div v-else class="text-xs text-slate-500">暂无更多详情内容。</div>
+        </div>
+      </div>
+    </div>
 
     <!-- 执行过程右侧详情抽屉（工具入参/返回结果 或 Planner 思考完整正文） -->
     <div
