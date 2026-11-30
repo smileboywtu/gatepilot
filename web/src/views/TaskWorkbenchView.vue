@@ -170,6 +170,40 @@ const retestingId = ref<string | null>(null)
 const selectedTraffic = ref<TrafficRecord | null>(null)
 const drawerOpen = ref(false)
 const sideQuestionOpen = ref(false)
+const trafficSearch = ref('')
+const trafficMethodFilter = ref('all')
+const trafficPage = ref(1)
+const trafficPageSize = ref(25)
+
+const filteredTaskTraffic = computed(() => {
+  const q = trafficSearch.value.trim().toLowerCase()
+  return trafficRecords.value.filter((rec) => {
+    if (trafficMethodFilter.value !== 'all' && rec.method.toUpperCase() !== trafficMethodFilter.value) {
+      return false
+    }
+    if (!q) return true
+    return (
+      rec.url.toLowerCase().includes(q) ||
+      String(rec.status_code).includes(q) ||
+      (rec.request_body || '').toLowerCase().includes(q) ||
+      (rec.response_body || '').toLowerCase().includes(q)
+    )
+  })
+})
+
+const trafficTotalPages = computed(() =>
+  Math.max(1, Math.ceil(filteredTaskTraffic.value.length / trafficPageSize.value)),
+)
+
+const paginatedTaskTraffic = computed(() => {
+  const page = Math.min(trafficPage.value, trafficTotalPages.value)
+  const start = (page - 1) * trafficPageSize.value
+  return filteredTaskTraffic.value.slice(start, start + trafficPageSize.value)
+})
+
+watch([trafficSearch, trafficMethodFilter, trafficPageSize], () => {
+  trafficPage.value = 1
+})
 const exportMenuOpen = ref(false)
 const exportMenuRef = ref<HTMLElement | null>(null)
 
@@ -1651,7 +1685,7 @@ onBeforeUnmount(() => {
         :primary-objective-fallback="task?.primary_objective"
         :goals="goals"
         :constraints="constraints"
-        :todos="todos"
+        :intents="intents"
         :llm-profiles="llmProfiles"
         :llm-usage="llmUsage"
         @refresh="refreshGoalsAndConstraints"
@@ -2176,37 +2210,79 @@ onBeforeUnmount(() => {
       </Card>
     </div>
 
-    <!-- 页签 6：流量录制 -->
-    <div v-if="activeTab === 'traffic'">
-      <Card v-if="!trafficRecords.length" class="py-14 text-center">
-        <div class="text-sm font-medium text-slate-300">当前任务暂无录制流量</div>
+    <!-- 页签 6：流量录制（带搜索、方法筛选与分页，防止大流量卡顿） -->
+    <Card v-if="activeTab === 'traffic'" class="space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1E293B] pb-3">
+        <div class="flex items-center gap-2">
+          <Radio class="h-4 w-4 text-cyan-400" />
+          <h2 class="text-sm font-semibold text-slate-100">任务流量录制</h2>
+          <Badge variant="slate" class="font-mono-code text-[10px]">
+            {{ filteredTaskTraffic.length }} / {{ trafficRecords.length }}
+          </Badge>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div class="relative">
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              v-model="trafficSearch"
+              type="text"
+              placeholder="搜索 URL、状态码或正文..."
+              class="h-7 w-48 rounded-lg border border-[#1E293B] bg-[#020617] pl-8 pr-2.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-cyan-500/60 focus:outline-none"
+            />
+          </div>
+          <select
+            v-model="trafficMethodFilter"
+            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 text-xs text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+          >
+            <option value="all">全部方法</option>
+            <option value="GET">GET</option>
+            <option value="POST">POST</option>
+            <option value="PUT">PUT</option>
+            <option value="DELETE">DELETE</option>
+          </select>
+          <select
+            v-model.number="trafficPageSize"
+            class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 font-mono-code text-xs text-slate-300 focus:border-cyan-500/60 focus:outline-none"
+          >
+            <option :value="25">25 条/页</option>
+            <option :value="50">50 条/页</option>
+            <option :value="100">100 条/页</option>
+          </select>
+        </div>
+      </div>
+
+      <div v-if="!paginatedTaskTraffic.length" class="py-12 text-center">
+        <div class="text-sm font-medium text-slate-300">
+          {{ trafficRecords.length ? '未匹配到符合条件的流量记录' : '当前任务暂无录制流量' }}
+        </div>
         <p class="mt-1 text-xs text-slate-500">所有经由 Worker 发出的探测请求都会自动携带染色头并脱敏记录。</p>
-      </Card>
+      </div>
 
       <Table v-else>
         <thead class="bg-[#0F172A] text-xs text-slate-400">
           <tr class="border-b border-[#1E293B]">
-            <th class="px-4 py-3 font-medium">时间</th>
-            <th class="px-4 py-3 font-medium">方法</th>
-            <th class="px-4 py-3 font-medium">目标 URL</th>
-            <th class="px-4 py-3 font-medium">状态码</th>
-            <th class="px-4 py-3 font-medium">耗时</th>
-            <th class="px-4 py-3 font-medium">染色标识</th>
+            <th class="px-3.5 py-2.5 font-medium">时间</th>
+            <th class="px-3.5 py-2.5 font-medium">方法</th>
+            <th class="px-3.5 py-2.5 font-medium">目标 URL</th>
+            <th class="px-3.5 py-2.5 font-medium">状态码</th>
+            <th class="px-3.5 py-2.5 font-medium">耗时</th>
+            <th class="px-3.5 py-2.5 font-medium">染色标识</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-[#1E293B] bg-[#020617]/70 text-xs">
           <tr
-            v-for="rec in trafficRecords"
+            v-for="rec in paginatedTaskTraffic"
             :key="rec.id"
             class="cursor-pointer transition-colors hover:bg-[#0F172A]/80"
             @click="openTrafficRecord(rec)"
           >
-            <td class="px-4 py-3 font-mono-code text-[11px] text-slate-400">{{ formatTime(rec.created_at) }}</td>
-            <td class="px-4 py-3">
+            <td class="px-3.5 py-2.5 font-mono-code text-[11px] text-slate-400">{{ formatTime(rec.created_at) }}</td>
+            <td class="px-3.5 py-2.5">
               <Badge variant="cyan" class="font-mono-code">{{ rec.method }}</Badge>
             </td>
-            <td class="max-w-md truncate px-4 py-3 font-mono-code text-slate-200">{{ rec.url }}</td>
-            <td class="px-4 py-3">
+            <td class="max-w-md truncate px-3.5 py-2.5 font-mono-code text-slate-200">{{ rec.url }}</td>
+            <td class="px-3.5 py-2.5">
               <Badge
                 :variant="rec.status_code >= 200 && rec.status_code < 300 ? 'emerald' : rec.status_code === 429 || rec.status_code === 403 ? 'amber' : 'coral'"
                 class="font-mono-code"
@@ -2214,8 +2290,8 @@ onBeforeUnmount(() => {
                 {{ rec.status_code }}
               </Badge>
             </td>
-            <td class="px-4 py-3 font-mono-code text-slate-400">{{ rec.latency_ms }} ms</td>
-            <td class="px-4 py-3">
+            <td class="px-3.5 py-2.5 font-mono-code text-slate-400">{{ rec.latency_ms }} ms</td>
+            <td class="px-3.5 py-2.5">
               <Badge variant="emerald" class="text-[10px]">
                 <Tag class="h-3 w-3" />
                 <span>{{ rec.dye_header || 'X-GatePilot-Dye' }}</span>
@@ -2224,7 +2300,42 @@ onBeforeUnmount(() => {
           </tr>
         </tbody>
       </Table>
-    </div>
+
+      <!-- 流量分页栏 -->
+      <div
+        v-if="filteredTaskTraffic.length > 0"
+        class="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E293B] pt-2.5 text-xs text-slate-400"
+      >
+        <span>
+          共 <strong class="font-mono-code text-slate-200">{{ filteredTaskTraffic.length }}</strong> 条流量，
+          第 <strong class="font-mono-code text-slate-200">{{ Math.min(trafficPage, trafficTotalPages) }}</strong> /
+          <strong class="font-mono-code text-slate-200">{{ trafficTotalPages }}</strong> 页
+          （点击任意行查看脱敏报文与 cURL 回放）
+        </span>
+        <div class="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            class="h-7 px-2 text-xs"
+            :disabled="trafficPage <= 1"
+            @click="trafficPage = Math.max(1, trafficPage - 1)"
+          >
+            <ChevronLeft class="h-3.5 w-3.5" />
+            <span>上一页</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            class="h-7 px-2 text-xs"
+            :disabled="trafficPage >= trafficTotalPages"
+            @click="trafficPage = Math.min(trafficTotalPages, trafficPage + 1)"
+          >
+            <span>下一页</span>
+            <ChevronRight class="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </div>
+    </Card>
 
     <!-- 页签 2：Agent 指挥台（ARTEX 风格：主控可交互 + Planner 轮次轨迹 + 各 Worker 独立轨迹） -->
     <div v-if="activeTab === 'mainagent'">
@@ -2234,6 +2345,7 @@ onBeforeUnmount(() => {
         :chat-messages="chatMessages"
         :activities="activities"
         :intents="intents"
+        :todos="todos"
         @updated="handleMainAgentUpdated"
         @open-side-question="sideQuestionOpen = true"
         @inspect-execution="openExecutionDetail"

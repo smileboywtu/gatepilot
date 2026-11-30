@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { Radio, RefreshCw, Search, Shield, Tag } from 'lucide-vue-next'
+import { computed, onMounted, ref, watch } from 'vue'
+import { ChevronLeft, ChevronRight, Radio, RefreshCw, Search, Shield, Tag } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -18,6 +18,8 @@ const methodFilter = ref('all')
 const statusFilter = ref('all')
 const selectedRecord = ref<TrafficRecord | null>(null)
 const drawerOpen = ref(false)
+const currentPage = ref(1)
+const pageSize = ref(25)
 
 async function loadTraffic() {
   loading.value = true
@@ -43,6 +45,18 @@ const filteredRecords = computed(() => {
       (rec.response_body || '').toLowerCase().includes(kw)
     )
   })
+})
+
+const totalPages = computed(() => Math.max(1, Math.ceil(filteredRecords.value.length / pageSize.value)))
+
+const paginatedRecords = computed(() => {
+  const page = Math.min(currentPage.value, totalPages.value)
+  const start = (page - 1) * pageSize.value
+  return filteredRecords.value.slice(start, start + pageSize.value)
+})
+
+watch([keyword, methodFilter, statusFilter, pageSize], () => {
+  currentPage.value = 1
 })
 
 function openReplay(rec: TrafficRecord) {
@@ -136,7 +150,7 @@ onMounted(() => {
       </thead>
       <tbody class="divide-y divide-[#1E293B] bg-[#020617]/70 text-xs">
         <tr
-          v-for="rec in filteredRecords"
+          v-for="rec in paginatedRecords"
           :key="rec.id"
           class="transition-colors hover:bg-[#0F172A]/80 cursor-pointer"
           @click="openReplay(rec)"
@@ -170,6 +184,50 @@ onMounted(() => {
         </tr>
       </tbody>
     </Table>
+
+    <!-- 全局流量分页栏 -->
+    <div
+      v-if="filteredRecords.length > 0"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E293B] bg-[#0F172A]/75 px-4 py-2.5 text-xs text-slate-400"
+    >
+      <div class="flex items-center gap-3">
+        <span>
+          共 <strong class="font-mono-code text-slate-200">{{ filteredRecords.length }}</strong> 条流量，
+          第 <strong class="font-mono-code text-slate-200">{{ Math.min(currentPage, totalPages) }}</strong> /
+          <strong class="font-mono-code text-slate-200">{{ totalPages }}</strong> 页
+        </span>
+        <select
+          v-model.number="pageSize"
+          class="h-7 rounded-lg border border-[#1E293B] bg-[#020617] px-2 font-mono-code text-xs text-slate-300 focus:border-cyan-500/60 focus:outline-none"
+        >
+          <option :value="25">25 条/页</option>
+          <option :value="50">50 条/页</option>
+          <option :value="100">100 条/页</option>
+        </select>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-7 px-2 text-xs"
+          :disabled="currentPage <= 1"
+          @click="currentPage = Math.max(1, currentPage - 1)"
+        >
+          <ChevronLeft class="h-3.5 w-3.5" />
+          <span>上一页</span>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-7 px-2 text-xs"
+          :disabled="currentPage >= totalPages"
+          @click="currentPage = Math.min(totalPages, currentPage + 1)"
+        >
+          <span>下一页</span>
+          <ChevronRight class="h-3.5 w-3.5" />
+        </Button>
+      </div>
+    </div>
 
     <TrafficReplayDrawer
       :open="drawerOpen"

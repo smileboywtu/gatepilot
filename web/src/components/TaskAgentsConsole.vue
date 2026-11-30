@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Bot, Brain, CheckCircle2, Cpu, MessageSquare, Wrench, XCircle } from 'lucide-vue-next'
+import { Bot, Brain, CheckCircle2, Cpu, ListChecks, MessageSquare, Wrench, XCircle } from 'lucide-vue-next'
 import Badge from '@/components/ui/Badge.vue'
+import Button from '@/components/ui/Button.vue'
 import TaskMainAgentChat from '@/components/TaskMainAgentChat.vue'
+import { TODO_STATUS_META } from '@/api/fallbackData'
 import { formatTime } from '@/lib/utils'
-import type { ActivityEvent, ChatMessage, Intent, Task } from '@/api/types'
+import type { ActivityEvent, ChatMessage, Intent, Task, TodoItem } from '@/api/types'
 
 const props = defineProps<{
   taskId: string
@@ -12,7 +14,12 @@ const props = defineProps<{
   chatMessages: ChatMessage[]
   activities: ActivityEvent[]
   intents: Intent[]
+  todos?: TodoItem[]
 }>()
+
+const showPlannerTodos = ref(false)
+const plannerTodoList = computed(() => props.todos || [])
+const plannerTodoDone = computed(() => plannerTodoList.value.filter((t) => t.status === 'done').length)
 
 const emit = defineEmits<{
   updated: []
@@ -252,7 +259,57 @@ function compactText(raw: unknown, maxLen = 140): string {
               </p>
             </div>
           </div>
-          <Badge variant="purple" class="font-mono-code text-[10px]">共 {{ plannerRounds.length }} 轮</Badge>
+          <div class="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-7 px-2.5 text-[11px]"
+              @click="showPlannerTodos = !showPlannerTodos"
+            >
+              <ListChecks class="h-3.5 w-3.5 text-emerald-400" />
+              <span>{{ showPlannerTodos ? '收起规划待办' : '查看规划待办' }}</span>
+              <Badge variant="slate" class="font-mono-code text-[10px]">
+                {{ plannerTodoDone }}/{{ plannerTodoList.length }}
+              </Badge>
+            </Button>
+            <Badge variant="purple" class="font-mono-code text-[10px]">共 {{ plannerRounds.length }} 轮</Badge>
+          </div>
+        </div>
+
+        <!-- Planner 内部规划待办（按需展开查询，不干扰总览目标进度） -->
+        <div
+          v-if="showPlannerTodos"
+          class="rounded-xl border border-emerald-500/25 bg-[#020617]/85 p-3 space-y-2"
+        >
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="font-semibold text-emerald-300">Planner 内部规划待办（TodoList）</span>
+            <span class="font-mono-code text-slate-400">
+              已完成 {{ plannerTodoDone }} / {{ plannerTodoList.length }}
+            </span>
+          </div>
+          <div v-if="!plannerTodoList.length" class="py-3 text-center text-[11px] text-slate-500">
+            Planner 暂未创建内部待办项。
+          </div>
+          <div v-else class="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+            <div
+              v-for="todo in plannerTodoList"
+              :key="todo.id"
+              class="flex items-start justify-between gap-2 rounded-lg border border-[#1E293B] bg-[#0F172A]/60 px-2.5 py-1.5 text-xs"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <Badge :variant="TODO_STATUS_META[todo.status]?.badge ?? 'slate'" class="text-[10px]">
+                    {{ TODO_STATUS_META[todo.status]?.label ?? todo.status }}
+                  </Badge>
+                  <span class="font-medium text-slate-200">{{ todo.title }}</span>
+                  <Badge v-if="todo.worker" variant="outline" class="font-mono-code text-[10px]">
+                    {{ todo.worker }}
+                  </Badge>
+                </div>
+                <p v-if="todo.note" class="mt-0.5 text-[11px] text-slate-400">{{ todo.note }}</p>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div v-if="!plannerRounds.length" class="py-12 text-center text-xs text-slate-500">

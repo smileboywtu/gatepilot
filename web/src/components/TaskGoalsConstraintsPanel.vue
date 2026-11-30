@@ -7,7 +7,6 @@ import {
   Check,
   CheckCircle2,
   Edit3,
-  ListChecks,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -26,15 +25,15 @@ import {
   deleteTaskGoal,
   updateTaskGoal,
 } from '@/api/client'
-import { DEFAULT_PRIMARY_OBJECTIVE, TODO_STATUS_META } from '@/api/fallbackData'
+import { DEFAULT_PRIMARY_OBJECTIVE } from '@/api/fallbackData'
 import type {
   ConstraintItem,
   ConstraintType,
   GoalItem,
+  Intent,
   LLMProfile,
   LLMUsageResponse,
   Task,
-  TodoItem,
 } from '@/api/types'
 
 const props = defineProps<{
@@ -43,7 +42,7 @@ const props = defineProps<{
   primaryObjectiveFallback?: string
   goals: GoalItem[]
   constraints: ConstraintItem[]
-  todos?: TodoItem[]
+  intents?: Intent[]
   llmProfiles?: LLMProfile[]
   llmUsage?: LLMUsageResponse | null
 }>()
@@ -112,11 +111,18 @@ const roleBindings = computed(() => {
   return items
 })
 
-const todoList = computed(() => props.todos || [])
-const todoDoneCount = computed(() => todoList.value.filter((t) => t.status === 'done').length)
-const todoPercent = computed(() =>
-  todoList.value.length ? Math.round((todoDoneCount.value / todoList.value.length) * 100) : 0,
-)
+const intentStatsByGoal = computed(() => {
+  const stats = new Map<string, { total: number; running: number }>()
+  for (const intent of props.intents || []) {
+    const gid = (intent.goal_id || '').trim()
+    if (!gid) continue
+    const cur = stats.get(gid) || { total: 0, running: 0 }
+    cur.total++
+    if (intent.status === 'running') cur.running++
+    stats.set(gid, cur)
+  }
+  return stats
+})
 
 function isPrimaryGoal(g: GoalItem): boolean {
   return Boolean(g.is_primary || g.metadata?.is_primary === true)
@@ -591,6 +597,20 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                   <Badge v-if="goal.source" variant="outline" class="text-[10px]">
                     {{ goal.source }}
                   </Badge>
+                  <Badge
+                    v-if="intentStatsByGoal.get(goal.id)?.running"
+                    variant="cyan"
+                    class="font-mono-code text-[10px]"
+                  >
+                    攻关中 {{ intentStatsByGoal.get(goal.id)?.running }}
+                  </Badge>
+                  <Badge
+                    v-else-if="intentStatsByGoal.get(goal.id)?.total"
+                    variant="slate"
+                    class="font-mono-code text-[10px]"
+                  >
+                    已派发 {{ intentStatsByGoal.get(goal.id)?.total }} 意图
+                  </Badge>
                 </div>
                 <p
                   class="text-xs leading-relaxed"
@@ -621,45 +641,6 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                 >
                   <Trash2 class="h-3.5 w-3.5" />
                 </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 合并自原「规划清单」：Planner 维护的实时执行步骤与状态 -->
-        <div v-if="todoList.length" class="space-y-2.5 border-t border-[#1E293B] pt-4">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <ListChecks class="h-4 w-4 text-emerald-400" />
-              <span class="text-xs font-semibold text-slate-200">执行规划进度</span>
-            </div>
-            <span class="font-mono-code text-[11px] text-slate-400">
-              已完成 {{ todoDoneCount }} / {{ todoList.length }}（{{ todoPercent }}%）
-            </span>
-          </div>
-          <div class="h-1.5 overflow-hidden rounded-full bg-[#1E293B]">
-            <div
-              class="h-full rounded-full bg-gradient-to-r from-[#06B6D4] to-[#10B981] transition-all"
-              :style="{ width: `${todoPercent}%` }"
-            />
-          </div>
-          <div class="space-y-1.5">
-            <div
-              v-for="todo in todoList"
-              :key="todo.id"
-              class="flex items-start justify-between gap-2 rounded-lg border border-[#1E293B] bg-[#020617]/65 px-2.5 py-2 text-xs"
-            >
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <Badge :variant="TODO_STATUS_META[todo.status]?.badge ?? 'slate'" class="text-[10px]">
-                    {{ TODO_STATUS_META[todo.status]?.label ?? todo.status }}
-                  </Badge>
-                  <span class="font-medium text-slate-200">{{ todo.title }}</span>
-                  <Badge v-if="todo.worker" variant="outline" class="font-mono-code text-[10px]">
-                    {{ todo.worker }}
-                  </Badge>
-                </div>
-                <p v-if="todo.note" class="mt-1 text-[11px] text-slate-400">{{ todo.note }}</p>
               </div>
             </div>
           </div>
