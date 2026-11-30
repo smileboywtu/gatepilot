@@ -17,6 +17,7 @@ import {
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import Select from '@/components/ui/Select.vue'
 import Input from '@/components/ui/Input.vue'
 import {
   createTaskConstraint,
@@ -611,13 +612,15 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                 class="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
               />
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <select
+                <Select
                   v-model="editGoalStatus"
-                  class="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
-                >
-                  <option value="pending">进行中</option>
-                  <option value="proven">已证明</option>
-                </select>
+                  size="sm"
+                  class="w-28"
+                  :options="[
+                    { value: 'pending', label: '进行中' },
+                    { value: 'proven', label: '已证明' },
+                  ]"
+                />
                 <div class="flex items-center gap-1.5">
                   <Button variant="ghost" size="sm" @click="editingGoalId = null">取消</Button>
                   <Button

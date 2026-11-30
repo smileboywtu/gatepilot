@@ -22,6 +22,7 @@ import {
 } from 'lucide-vue-next'
 import Dialog from '@/components/ui/Dialog.vue'
 import Button from '@/components/ui/Button.vue'
+import Select from '@/components/ui/Select.vue'
 import Input from '@/components/ui/Input.vue'
 import Badge from '@/components/ui/Badge.vue'
 import { createTask, getInterceptConfig, getSystemSettings, getTemplates, listLLMProfiles } from '@/api/client'
@@ -594,15 +595,16 @@ async function handleSubmit() {
             </Badge>
           </div>
           <div v-if="availableForChain.length" class="flex items-center gap-1.5">
-            <select
+            <Select
               v-model="addChainProfileId"
-              class="rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
-            >
-              <option value="">添加备选模型...</option>
-              <option v-for="p in availableForChain" :key="p.id" :value="p.id">
-                {{ p.name }} ({{ p.model }})
-              </option>
-            </select>
+              size="sm"
+              class="h-7 w-44 text-[11px]"
+              placeholder="添加备选模型..."
+              :options="[
+                { value: '', label: '添加备选模型...' },
+                ...availableForChain.map((p) => ({ value: p.id, label: `${p.name} (${p.model})` })),
+              ]"
+            />
             <Button variant="outline" size="sm" class="h-7 px-2 text-[11px]" :disabled="!addChainProfileId" @click="addToTaskChain">
               <Plus class="h-3 w-3" />
               <span>加入链</span>
@@ -712,39 +714,36 @@ async function handleSubmit() {
           <div class="grid grid-cols-1 gap-2 border-t border-neutral-200 pt-2.5 sm:grid-cols-3">
             <div>
               <label class="mb-1 block text-[11px] font-medium text-neutral-700">Planner 主控模型</label>
-              <select
+              <Select
                 v-model="plannerProfileId"
-                class="w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
-              >
-                <option value="">跟随本任务 LLM 链</option>
-                <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                  {{ p.name }} ({{ p.model }})
-                </option>
-              </select>
+                size="sm"
+                :options="[
+                  { value: '', label: '跟随本任务 LLM 链' },
+                  ...enabledProfiles.map((p) => ({ value: p.id, label: `${p.name} (${p.model})` })),
+                ]"
+              />
             </div>
             <div>
               <label class="mb-1 block text-[11px] font-medium text-neutral-700">Worker 执行模型</label>
-              <select
+              <Select
                 v-model="workerProfileId"
-                class="w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
-              >
-                <option value="">跟随本任务 LLM 链</option>
-                <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                  {{ p.name }} ({{ p.model }})
-                </option>
-              </select>
+                size="sm"
+                :options="[
+                  { value: '', label: '跟随本任务 LLM 链' },
+                  ...enabledProfiles.map((p) => ({ value: p.id, label: `${p.name} (${p.model})` })),
+                ]"
+              />
             </div>
             <div>
               <label class="mb-1 block text-[11px] font-medium text-neutral-700">Retester 复测模型</label>
-              <select
+              <Select
                 v-model="retesterProfileId"
-                class="w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-950 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
-              >
-                <option value="">跟随本任务 LLM 链</option>
-                <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                  {{ p.name }} ({{ p.model }})
-                </option>
-              </select>
+                size="sm"
+                :options="[
+                  { value: '', label: '跟随本任务 LLM 链' },
+                  ...enabledProfiles.map((p) => ({ value: p.id, label: `${p.name} (${p.model})` })),
+                ]"
+              />
             </div>
           </div>
         </template>

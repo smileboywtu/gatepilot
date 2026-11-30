@@ -25,6 +25,7 @@ import {
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import Select from '@/components/ui/Select.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import FilterBar from '@/components/ui/FilterBar.vue'
 import Input from '@/components/ui/Input.vue'
@@ -1489,18 +1490,17 @@ defineExpose({ refresh: loadAll })
 
         <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <!-- 托管审查专用模型 -->
-          <div class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
-            <label class="block text-xs font-semibold text-slate-900">托管审查专用模型</label>
-            <select
+          <div class="space-y-2 rounded-xl border border-neutral-200 bg-neutral-50/60 p-3.5">
+            <label class="block text-xs font-semibold text-neutral-900">托管审查专用模型</label>
+            <Select
               v-model="interceptConfig.custody_profile_id"
-              class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15"
-            >
-              <option value="">跟随当前激活模型（{{ activeProfileLabel }}）</option>
-              <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                {{ p.name }}（{{ p.model }}）
-              </option>
-            </select>
-            <p class="text-xs text-slate-500">
+              size="sm"
+              :options="[
+                { value: '', label: `跟随当前激活模型（${activeProfileLabel}）` },
+                ...enabledProfiles.map((p) => ({ value: p.id, label: `${p.name}（${p.model}）` })),
+              ]"
+            />
+            <p class="text-xs text-neutral-500">
               建议选择推理稳定、响应较快的模型作为安全托管审查官；若专用模型故障，将按故障转移链自动降级。
             </p>
           </div>

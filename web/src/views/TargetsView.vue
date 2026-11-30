@@ -29,6 +29,7 @@ import FilterBar from '@/components/ui/FilterBar.vue'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import Select from '@/components/ui/Select.vue'
 import Tabs, { type TabItem } from '@/components/ui/Tabs.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { getTargetWorkspace, listTargets, patchFinding } from '@/api/client'
@@ -659,29 +660,33 @@ onBeforeUnmount(() => {
                   class="h-8 w-48 rounded-lg border border-neutral-300 bg-white pl-8 pr-2.5 text-xs text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none"
                 />
               </div>
-              <select
+              <Select
                 v-model="findingStatusFilter"
-                class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
-              >
-                <option value="all">全部状态</option>
-                <option value="open">未修复 (open)</option>
-                <option value="regressed">已回归 (regressed)</option>
-                <option value="fixed">已修复 (fixed)</option>
-                <option value="duplicate">重复 (duplicate)</option>
-                <option value="false_positive">误报 (false_positive)</option>
-                <option value="ignored">已忽略 (ignored)</option>
-              </select>
-              <select
+                size="sm"
+                class="w-36"
+                :options="[
+                  { value: 'all', label: '全部状态' },
+                  { value: 'open', label: '未修复 (open)' },
+                  { value: 'regressed', label: '已回归 (regressed)' },
+                  { value: 'fixed', label: '已修复 (fixed)' },
+                  { value: 'duplicate', label: '重复 (duplicate)' },
+                  { value: 'false_positive', label: '误报 (false_positive)' },
+                  { value: 'ignored', label: '已忽略 (ignored)' },
+                ]"
+              />
+              <Select
                 v-model="findingSeverityFilter"
-                class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
-              >
-                <option value="all">全部级别</option>
-                <option value="critical">危急</option>
-                <option value="high">高危</option>
-                <option value="medium">中危</option>
-                <option value="low">低危</option>
-                <option value="info">提示</option>
-              </select>
+                size="sm"
+                class="w-28"
+                :options="[
+                  { value: 'all', label: '全部级别' },
+                  { value: 'critical', label: '危急' },
+                  { value: 'high', label: '高危' },
+                  { value: 'medium', label: '中危' },
+                  { value: 'low', label: '低危' },
+                  { value: 'info', label: '提示' },
+                ]"
+              />
             </div>
           </div>
 

@@ -14,6 +14,7 @@ import {
 } from 'lucide-vue-next'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import Select from '@/components/ui/Select.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import Input from '@/components/ui/Input.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -572,15 +573,15 @@ onMounted(() => {
             </div>
             <div v-if="enabledProfiles.length > 0">
               <label class="mb-1.5 block text-xs font-medium text-neutral-700">默认模型（可选）</label>
-              <select
+              <Select
                 v-model="editLlmProfileId"
-                class="h-8.5 w-full rounded-lg border border-neutral-300 bg-white px-3 text-xs text-neutral-950 transition-colors focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
-              >
-                <option value="">跟随默认模型链</option>
-                <option v-for="p in enabledProfiles" :key="p.id" :value="p.id">
-                  {{ p.name }} ({{ p.model }})
-                </option>
-              </select>
+                size="sm"
+                class="h-8.5"
+                :options="[
+                  { value: '', label: '跟随默认模型链' },
+                  ...enabledProfiles.map((p) => ({ value: p.id, label: `${p.name} (${p.model})` })),
+                ]"
+              />
             </div>
           </div>
         </div>

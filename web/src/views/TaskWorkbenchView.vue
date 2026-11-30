@@ -42,6 +42,7 @@ import {
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import Select from '@/components/ui/Select.vue'
 import Tabs, { type TabItem } from '@/components/ui/Tabs.vue'
 import Table from '@/components/ui/Table.vue'
 import StatCard from '@/components/ui/StatCard.vue'
@@ -1818,18 +1819,20 @@ onBeforeUnmount(() => {
         </button>
 
         <!-- 高危拦截模式快速切换下拉 -->
-        <select
+        <Select
           v-if="task"
-          :value="interceptMode"
+          :model-value="interceptMode"
           :disabled="updatingIntercept"
+          size="sm"
           title="快速切换高危动作拦截模式"
-          class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs font-medium text-neutral-900 focus:border-neutral-900 focus:outline-none cursor-pointer"
-          @change="handleChangeInterceptMode(($event.target as HTMLSelectElement).value as InterceptMode)"
-        >
-          <option value="off">拦截：关闭</option>
-          <option value="manual">拦截：人工</option>
-          <option value="custody">拦截：托管</option>
-        </select>
+          class="w-[108px]"
+          :options="[
+            { value: 'off', label: '拦截：关闭' },
+            { value: 'manual', label: '拦截：人工' },
+            { value: 'custody', label: '拦截：托管' },
+          ]"
+          @update:model-value="(v) => handleChangeInterceptMode(v as InterceptMode)"
+        />
 
         <div
           v-if="task"
@@ -2525,37 +2528,46 @@ onBeforeUnmount(() => {
             />
           </div>
 
-          <select
+          <Select
             v-model="workerFilter"
-            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
-          >
-            <option value="all">全部角色</option>
-            <option v-for="w in availableWorkers" :key="w" :value="w">{{ w }}</option>
-          </select>
-          <select
+            size="sm"
+            class="w-32"
+            :options="[
+              { value: 'all', label: '全部角色' },
+              ...availableWorkers.map((w) => ({ value: w, label: w })),
+            ]"
+          />
+          <Select
             v-model="toolFilter"
-            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
-          >
-            <option value="all">全部工具</option>
-            <option v-for="t in availableTools" :key="t" :value="t">{{ t }}</option>
-          </select>
-          <select
+            size="sm"
+            class="w-36"
+            :options="[
+              { value: 'all', label: '全部工具' },
+              ...availableTools.map((t) => ({ value: t, label: t })),
+            ]"
+          />
+          <Select
             v-model="toolStatusFilter"
-            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
-          >
-            <option value="all">全部状态</option>
-            <option value="ok">成功</option>
-            <option value="error">失败</option>
-          </select>
+            size="sm"
+            class="w-28"
+            :options="[
+              { value: 'all', label: '全部状态' },
+              { value: 'ok', label: '成功' },
+              { value: 'error', label: '失败' },
+            ]"
+          />
 
-          <select
-            v-model.number="executionPageSize"
-            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 font-mono-code text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
-          >
-            <option :value="25">25 条/页</option>
-            <option :value="50">50 条/页</option>
-            <option :value="100">100 条/页</option>
-          </select>
+          <Select
+            :model-value="executionPageSize"
+            size="sm"
+            class="w-28 font-mono-code"
+            :options="[
+              { value: 25, label: '25 条/页' },
+              { value: 50, label: '50 条/页' },
+              { value: 100, label: '100 条/页' },
+            ]"
+            @update:model-value="(v) => (executionPageSize = Number(v))"
+          />
         </div>
       </div>
 
@@ -3194,24 +3206,29 @@ onBeforeUnmount(() => {
               class="h-8 w-48 rounded-lg border border-neutral-300 bg-white pl-8 pr-2.5 text-xs text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none"
             />
           </div>
-          <select
+          <Select
             v-model="trafficMethodFilter"
-            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
-          >
-            <option value="all">全部方法</option>
-            <option value="GET">GET</option>
-            <option value="POST">POST</option>
-            <option value="PUT">PUT</option>
-            <option value="DELETE">DELETE</option>
-          </select>
-          <select
-            v-model.number="trafficPageSize"
-            class="h-8 rounded-lg border border-neutral-300 bg-white px-2 font-mono-code text-xs text-neutral-900 focus:border-neutral-900 focus:outline-none"
-          >
-            <option :value="25">25 条/页</option>
-            <option :value="50">50 条/页</option>
-            <option :value="100">100 条/页</option>
-          </select>
+            size="sm"
+            class="w-28"
+            :options="[
+              { value: 'all', label: '全部方法' },
+              { value: 'GET', label: 'GET' },
+              { value: 'POST', label: 'POST' },
+              { value: 'PUT', label: 'PUT' },
+              { value: 'DELETE', label: 'DELETE' },
+            ]"
+          />
+          <Select
+            :model-value="trafficPageSize"
+            size="sm"
+            class="w-28 font-mono-code"
+            :options="[
+              { value: 25, label: '25 条/页' },
+              { value: 50, label: '50 条/页' },
+              { value: 100, label: '100 条/页' },
+            ]"
+            @update:model-value="(v) => (trafficPageSize = Number(v))"
+          />
         </div>
       </div>
 
