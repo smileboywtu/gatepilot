@@ -11,6 +11,7 @@ type Config struct {
 	Env             string
 	Addr            string
 	DatabaseURL     string
+	DataDir         string
 	EnableTargetLab bool
 	DyeHMACSecret   string
 }
@@ -21,6 +22,7 @@ func Load() Config {
 		Env:             envOr("GATEPILOT_ENV", "dev"),
 		Addr:            envOr("GATEPILOT_ADDR", "127.0.0.1:8080"),
 		DatabaseURL:     strings.TrimSpace(os.Getenv("GATEPILOT_DATABASE_URL")),
+		DataDir:         strings.TrimSpace(os.Getenv("GATEPILOT_DATA_DIR")),
 		EnableTargetLab: envBool("GATEPILOT_ENABLE_TARGET_LAB", true),
 		DyeHMACSecret:   strings.TrimSpace(os.Getenv("GATEPILOT_DYE_HMAC_SECRET")),
 	}

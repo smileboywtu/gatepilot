@@ -1,0 +1,8 @@
+.git
+bin
+data
+logs
+web/node_modules
+web/dist
+web/.vite
+*.log

@@ -43,7 +43,16 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, string(sqlBytes))
+	if _, err := s.pool.Exec(ctx, string(sqlBytes)); err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS gatepilot_kv_state (
+			key TEXT PRIMARY KEY,
+			value BYTEA NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`)
 	return err
 }
 
@@ -207,6 +216,26 @@ func (s *PostgresStore) ListTraffic(ctx context.Context, runID string, limit int
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+func (s *PostgresStore) SaveState(ctx context.Context, key string, data []byte) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO gatepilot_kv_state (key, value, updated_at)
+		VALUES ($1, $2, NOW())
+		ON CONFLICT (key) DO UPDATE SET
+			value = EXCLUDED.value,
+			updated_at = NOW()
+	`, key, data)
+	return err
+}
+
+func (s *PostgresStore) LoadState(ctx context.Context, key string) ([]byte, error) {
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `SELECT value FROM gatepilot_kv_state WHERE key = $1`, key).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return raw, err
 }
 
 func (s *PostgresStore) Pool() *pgxpool.Pool {

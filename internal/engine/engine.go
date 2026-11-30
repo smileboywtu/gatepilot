@@ -65,6 +65,7 @@ type ManagerConfig struct {
 	MaxPlannerRounds int
 	PlannerDebounce  time.Duration
 	PlannerInterval  time.Duration
+	DataDir          string
 }
 
 // Manager coordinates autonomous exploration tasks, dual-graph persistence, LLM pool, catalogs, MCP servers, and SSE event streams.
@@ -99,6 +100,13 @@ type Manager struct {
 	pendingApprovals map[string]*pendingApproval
 	approvalRecords  map[string]ApprovalRecord
 	approvalOrder    []string
+
+	dataDir          string
+	persistMu        sync.Mutex
+	lastSavedBytes   []byte
+	persistStop      chan struct{}
+	persistDone      chan struct{}
+	persistCloseOnce sync.Once
 }
 
 // NewManager creates a new autonomous exploration engine Manager.
@@ -136,7 +144,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		interval = defaultPlannerInterval
 	}
 	pool.SetNoProxy(settings.NoProxy)
-	return &Manager{
+	m := &Manager{
 		llmPool:          pool,
 		llmOverride:      cfg.LLMClient,
 		mcpManager:       mcpMgr,
@@ -154,6 +162,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		maxPlannerRounds: cfg.MaxPlannerRounds,
 		plannerDebounce:  debounce,
 		plannerInterval:  interval,
+		dataDir:          strings.TrimSpace(cfg.DataDir),
 		tasks:            make(map[string]*TaskRunner),
 		broadcasts:       make([]BroadcastItem, 0),
 		subscribers:      make(map[string]map[chan ActivityEvent]struct{}),
@@ -161,6 +170,9 @@ func NewManager(cfg ManagerConfig) *Manager {
 		approvalRecords:  make(map[string]ApprovalRecord),
 		approvalOrder:    make([]string, 0),
 	}
+	m.loadPersistedState()
+	m.startAutoPersist()
+	return m
 }
 
 // LLMPool returns the manager's multi-profile LLM pool.

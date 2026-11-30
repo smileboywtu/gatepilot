@@ -55,6 +55,9 @@ type Store interface {
 	SaveTraffic(ctx context.Context, rec TrafficRecord) error
 	ListTraffic(ctx context.Context, runID string, limit int) ([]TrafficRecord, error)
 
+	SaveState(ctx context.Context, key string, data []byte) error
+	LoadState(ctx context.Context, key string) ([]byte, error)
+
 	Close()
 }
 
@@ -64,11 +67,13 @@ type MemStore struct {
 	projects map[string]Project
 	projOrd  []string
 	traffic  []TrafficRecord
+	kvState  map[string][]byte
 }
 
 func NewMemStore() *MemStore {
 	return &MemStore{
 		projects: make(map[string]Project),
+		kvState:  make(map[string][]byte),
 	}
 }
 
@@ -132,6 +137,30 @@ func (m *MemStore) ListTraffic(_ context.Context, runID string, limit int) ([]Tr
 		out = append(out, rec)
 	}
 	return out, nil
+}
+
+func (m *MemStore) SaveState(_ context.Context, key string, data []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.kvState == nil {
+		m.kvState = make(map[string][]byte)
+	}
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	m.kvState[key] = cp
+	return nil
+}
+
+func (m *MemStore) LoadState(_ context.Context, key string) ([]byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	raw, ok := m.kvState[key]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := make([]byte, len(raw))
+	copy(cp, raw)
+	return cp, nil
 }
 
 func (m *MemStore) Close() {}

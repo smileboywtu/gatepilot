@@ -1,0 +1,404 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/db"
+	"github.com/smileboywtu/gatepilot/internal/graph"
+	"github.com/smileboywtu/gatepilot/internal/mcp"
+)
+
+const persistedStateKey = "engine_state_v1"
+
+type persistedLLMProfile struct {
+	agent.LLMProfile
+	RawAPIKey string `json:"api_key,omitempty"`
+}
+
+type persistedSettings struct {
+	SystemSettings
+	WebSearchAPIKey string `json:"web_search_api_key,omitempty"`
+}
+
+type persistedTask struct {
+	Task        Task              `json:"task"`
+	Todos       []TodoItem        `json:"todos,omitempty"`
+	Findings    []Finding         `json:"findings,omitempty"`
+	Nodes       []ExplorationNode `json:"nodes,omitempty"`
+	Edges       []ExplorationEdge `json:"edges,omitempty"`
+	Anchors     []Anchor          `json:"anchors,omitempty"`
+	Broadcasts  []BroadcastItem   `json:"broadcasts,omitempty"`
+	ChatHistory []ChatMessage     `json:"chat_history,omitempty"`
+	Approvals   []ApprovalRecord  `json:"approvals,omitempty"`
+	Activities  []ActivityEvent   `json:"activities,omitempty"`
+}
+
+type persistedState struct {
+	Version          int                   `json:"version"`
+	SavedAt          time.Time             `json:"saved_at"`
+	LLMProfiles      []persistedLLMProfile `json:"llm_profiles,omitempty"`
+	LLMRouting       agent.LLMRouting      `json:"llm_routing"`
+	Settings         persistedSettings     `json:"settings"`
+	InterceptConfig  InterceptConfig       `json:"intercept_config"`
+	Agents           []agent.AgentSpec     `json:"agents,omitempty"`
+	Skills           []agent.SkillSpec     `json:"skills,omitempty"`
+	MCPServers       []mcp.ServerConfig    `json:"mcp_servers,omitempty"`
+	Tasks            []persistedTask       `json:"tasks,omitempty"`
+	GlobalBroadcasts []BroadcastItem       `json:"global_broadcasts,omitempty"`
+	AssetNodes       []graph.AssetNode     `json:"asset_nodes,omitempty"`
+	AssetEdges       []graph.AssetEdge     `json:"asset_edges,omitempty"`
+}
+
+// SavePersistedState captures a consistent snapshot of all Manager state and writes it
+// to PostgreSQL (when configured) and/or <DataDir>/state.json (atomic write, 0600).
+func (m *Manager) SavePersistedState() error {
+	if !m.persistenceEnabled() {
+		return nil
+	}
+	raw, err := m.marshalPersistedState()
+	if err != nil {
+		return err
+	}
+
+	m.persistMu.Lock()
+	defer m.persistMu.Unlock()
+
+	if bytes.Equal(raw, m.lastSavedBytes) {
+		return nil
+	}
+
+	var firstErr error
+	if m.store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := m.store.SaveState(ctx, persistedStateKey, raw); err != nil {
+			firstErr = err
+		}
+		cancel()
+	}
+
+	if m.dataDir != "" {
+		if err := writeFileAtomic(filepath.Join(m.dataDir, "state.json"), raw, 0o600); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	if firstErr == nil {
+		m.lastSavedBytes = raw
+	}
+	return firstErr
+}
+
+func (m *Manager) persistenceEnabled() bool {
+	if m.dataDir != "" {
+		return true
+	}
+	if _, ok := m.store.(*db.PostgresStore); ok {
+		return true
+	}
+	return false
+}
+
+func (m *Manager) startAutoPersist() {
+	if !m.persistenceEnabled() {
+		return
+	}
+	m.persistStop = make(chan struct{})
+	m.persistDone = make(chan struct{})
+	go func() {
+		defer close(m.persistDone)
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-m.persistStop:
+				return
+			case <-ticker.C:
+				if err := m.SavePersistedState(); err != nil {
+					log.Printf("persistence: auto-save failed: %v", err)
+				}
+			}
+		}
+	}()
+}
+
+// Close stops background persistence and performs a final synchronous flush of all state.
+func (m *Manager) Close() {
+	if m.persistStop != nil {
+		m.persistCloseOnce.Do(func() {
+			close(m.persistStop)
+		})
+		if m.persistDone != nil {
+			<-m.persistDone
+		}
+	}
+	if err := m.SavePersistedState(); err != nil {
+		log.Printf("persistence: final save failed: %v", err)
+	}
+}
+
+func (m *Manager) marshalPersistedState() ([]byte, error) {
+	profiles := m.llmPool.ListProfiles()
+	pProfiles := make([]persistedLLMProfile, 0, len(profiles))
+	for _, p := range profiles {
+		pProfiles = append(pProfiles, persistedLLMProfile{
+			LLMProfile: p,
+			RawAPIKey:  p.APIKey,
+		})
+	}
+
+	settings := m.GetSettings()
+	pSettings := persistedSettings{
+		SystemSettings:  settings,
+		WebSearchAPIKey: settings.WebSearch.APIKey,
+	}
+
+	m.mu.RLock()
+	order := slices.Clone(m.taskOrder)
+	runners := make([]*TaskRunner, 0, len(order))
+	for _, id := range order {
+		if r, ok := m.tasks[id]; ok {
+			runners = append(runners, r)
+		}
+	}
+	globalBC := slices.Clone(m.broadcasts)
+	m.mu.RUnlock()
+
+	pTasks := make([]persistedTask, 0, len(runners))
+	for _, r := range runners {
+		tCopy := r.snapshotTask()
+		r.mu.RLock()
+		pt := persistedTask{
+			Task:       tCopy,
+			Findings:   slices.Clone(r.findings),
+			Nodes:      slices.Clone(r.nodes),
+			Edges:      slices.Clone(r.edges),
+			Anchors:    slices.Clone(r.anchors),
+			Broadcasts: slices.Clone(r.broadcasts),
+			Activities: slices.Clone(r.activities),
+		}
+		r.mu.RUnlock()
+
+		r.chatMu.RLock()
+		pt.ChatHistory = slices.Clone(r.chatHistory)
+		r.chatMu.RUnlock()
+
+		r.approvalMu.RLock()
+		pt.Approvals = slices.Clone(r.approvals)
+		r.approvalMu.RUnlock()
+
+		pTasks = append(pTasks, pt)
+	}
+
+	var assetNodes []graph.AssetNode
+	var assetEdges []graph.AssetEdge
+	if m.graphStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if ag, err := m.graphStore.GetAssetGraph(ctx, ""); err == nil {
+			assetNodes = ag.Nodes
+			assetEdges = ag.Edges
+		}
+		cancel()
+	}
+
+	state := persistedState{
+		Version:          1,
+		SavedAt:          time.Now().UTC(),
+		LLMProfiles:      pProfiles,
+		LLMRouting:       m.llmPool.GetRouting(),
+		Settings:         pSettings,
+		InterceptConfig:  m.GetInterceptConfig(),
+		Agents:           m.agents.ListAgents(),
+		Skills:           m.skills.ListSkills(),
+		MCPServers:       m.mcpManager.ListServers(),
+		Tasks:            pTasks,
+		GlobalBroadcasts: globalBC,
+		AssetNodes:       assetNodes,
+		AssetEdges:       assetEdges,
+	}
+
+	return json.Marshal(state)
+}
+
+func (m *Manager) loadPersistedState() {
+	if !m.persistenceEnabled() {
+		return
+	}
+
+	var raw []byte
+	var source string
+
+	// 1. Prefer PostgreSQL state when connected.
+	if _, ok := m.store.(*db.PostgresStore); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		data, err := m.store.LoadState(ctx, persistedStateKey)
+		cancel()
+		if err == nil && len(data) > 0 {
+			raw = data
+			source = "postgresql"
+		} else if err != nil && !errors.Is(err, db.ErrNotFound) {
+			log.Printf("persistence: load from postgres failed: %v", err)
+		}
+	}
+
+	// 2. Fallback to <DataDir>/state.json.
+	if len(raw) == 0 && m.dataDir != "" {
+		path := filepath.Join(m.dataDir, "state.json")
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			raw = data
+			source = path
+		}
+	}
+
+	if len(raw) == 0 {
+		return
+	}
+
+	var st persistedState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		log.Printf("persistence: unmarshal state from %s failed: %v", source, err)
+		return
+	}
+
+	// Restore settings first (so NoProxy is applied to LLMPool).
+	if st.Settings.DefaultWorkerConcurrency > 0 || st.Settings.WrapupGraceSeconds > 0 || st.Settings.RequestProxyURL != "" || st.Settings.WebSearch.Provider != "" {
+		s := st.Settings.SystemSettings
+		if st.Settings.WebSearchAPIKey != "" {
+			s.WebSearch.APIKey = st.Settings.WebSearchAPIKey
+		}
+		m.SetSettings(s)
+	}
+
+	// Restore intercept config.
+	if len(st.InterceptConfig.BuiltinRules) > 0 || len(st.InterceptConfig.CustomRules) > 0 || st.InterceptConfig.DefaultMode != "" {
+		m.SetInterceptConfig(st.InterceptConfig)
+	}
+
+	// Restore LLM profiles & routing.
+	for _, pp := range st.LLMProfiles {
+		prof := pp.LLMProfile
+		if pp.RawAPIKey != "" {
+			prof.APIKey = pp.RawAPIKey
+		}
+		_, _ = m.llmPool.UpsertProfile(prof)
+	}
+	if len(st.LLMRouting.DefaultChain) > 0 || st.LLMRouting.ActiveProfileID != "" ||
+		st.LLMRouting.PlannerProfileID != "" || st.LLMRouting.WorkerProfileID != "" || st.LLMRouting.RetesterProfileID != "" {
+		m.llmPool.SetRouting(st.LLMRouting)
+	}
+
+	// Restore Agents.
+	for _, ag := range st.Agents {
+		toolsCopy := slices.Clone(ag.EnabledTools)
+		patch := agent.AgentUpdatePatch{
+			Name:         &ag.Name,
+			Description:  &ag.Description,
+			SystemPrompt: &ag.SystemPrompt,
+			LLMProfileID: &ag.LLMProfileID,
+			MaxTurns:     &ag.MaxTurns,
+			EnabledTools: &toolsCopy,
+		}
+		m.agents.UpdateAgent(ag.ID, patch)
+	}
+
+	// Restore Skills.
+	for _, sk := range st.Skills {
+		if _, ok := m.skills.GetSkill(sk.ID); ok {
+			_, _ = m.skills.UpdateSkill(sk.ID, sk)
+		} else {
+			_, _ = m.skills.CreateSkill(sk)
+		}
+	}
+
+	// Restore MCP servers.
+	for _, srv := range st.MCPServers {
+		_, _ = m.mcpManager.UpsertServer(srv)
+	}
+
+	// Restore Asset Graph nodes/edges if graphStore is currently empty (e.g., MemGraphStore + DataDir).
+	if m.graphStore != nil && (len(st.AssetNodes) > 0 || len(st.AssetEdges) > 0) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		existing, _ := m.graphStore.GetAssetGraph(ctx, "")
+		if len(existing.Nodes) == 0 {
+			for _, n := range st.AssetNodes {
+				_ = m.graphStore.UpsertAssetNode(ctx, n)
+			}
+			for _, e := range st.AssetEdges {
+				_ = m.graphStore.UpsertAssetEdge(ctx, e)
+			}
+		}
+		cancel()
+	}
+
+	// Restore Tasks (any task that was running/wrapping_up before restart becomes paused).
+	m.mu.Lock()
+	m.broadcasts = slices.Clone(st.GlobalBroadcasts)
+	for _, pt := range st.Tasks {
+		t := pt.Task
+		if strings.TrimSpace(t.ID) == "" {
+			continue
+		}
+		if t.Status == TaskStatusRunning || t.Status == TaskStatusWrappingUp {
+			t.Status = TaskStatusPaused
+			if t.Error == "" {
+				t.Error = "服务重启后已自动暂停，可点击继续或重新启动"
+			}
+		}
+		runner := &TaskRunner{
+			manager:              m,
+			task:                 t,
+			frontier:             m.frontierStore,
+			findings:             slices.Clone(pt.Findings),
+			nodes:                slices.Clone(pt.Nodes),
+			edges:                slices.Clone(pt.Edges),
+			anchors:              slices.Clone(pt.Anchors),
+			broadcasts:           slices.Clone(pt.Broadcasts),
+			activities:           slices.Clone(pt.Activities),
+			chatHistory:          slices.Clone(pt.ChatHistory),
+			approvals:            slices.Clone(pt.Approvals),
+			approvedSimilarRules: make(map[string]bool),
+			goalProven:           make(map[string]bool),
+			activeWorks:          make(map[string]*activeWorkHandle),
+			plannerDebounce:      m.plannerDebounce,
+			plannerInterval:      m.plannerInterval,
+			triggerIn:            make(chan TriggerEvent, 256),
+			plannerTriggers:      make(chan []TriggerEvent, 16),
+			frontierWake:         make(chan struct{}, 32),
+		}
+		for _, g := range t.Goals {
+			if strings.EqualFold(g.Status, "proven") {
+				runner.goalProven[g.ID] = true
+			}
+		}
+		m.tasks[t.ID] = runner
+		m.taskOrder = append(m.taskOrder, t.ID)
+	}
+	m.mu.Unlock()
+
+	m.persistMu.Lock()
+	m.lastSavedBytes = raw
+	m.persistMu.Unlock()
+
+	log.Printf("persistence: restored state from %s (%d llm profiles, %d tasks)", source, len(st.LLMProfiles), len(st.Tasks))
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

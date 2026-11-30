@@ -58,6 +58,7 @@ func NewWithGraphStore(cfg config.Config, store db.Store, gs graph.GraphStore) *
 		LLMConfig:  agent.LoadLLMConfigFromEnv(),
 		Store:      store,
 		GraphStore: gs,
+		DataDir:    cfg.DataDir,
 	})
 	return NewWithManager(cfg, store, gs, mgr)
 }
@@ -75,6 +76,7 @@ func NewWithManager(cfg config.Config, store db.Store, gs graph.GraphStore, mgr 
 			LLMConfig:  agent.LoadLLMConfigFromEnv(),
 			Store:      store,
 			GraphStore: gs,
+			DataDir:    cfg.DataDir,
 		})
 	}
 	s := &Server{
@@ -111,6 +113,13 @@ func (s *Server) GraphStore() graph.GraphStore {
 
 func (s *Server) MailProvider() *mail.CloudflareProvider {
 	return s.mailProvider
+}
+
+// Close flushes persisted engine state cleanly on shutdown.
+func (s *Server) Close() {
+	if s.engine != nil {
+		s.engine.Close()
+	}
 }
 
 func (s *Server) withCORS(next http.Handler) http.Handler {

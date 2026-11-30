@@ -51,6 +51,10 @@ func runServe() {
 	defer store.Close()
 
 	app := server.New(cfg, store)
+	defer app.Close()
+	if cfg.DataDir != "" {
+		log.Printf("persistence: data directory enabled at %s", cfg.DataDir)
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           app.Handler(),
