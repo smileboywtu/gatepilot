@@ -40,12 +40,14 @@ func NewPostgresStore(ctx context.Context, dsn string) (*PostgresStore, error) {
 }
 
 func (s *PostgresStore) migrate(ctx context.Context) error {
-	sqlBytes, err := migrationsFS.ReadFile("migrations/001_init.sql")
-	if err != nil {
-		return err
-	}
-	if _, err := s.pool.Exec(ctx, string(sqlBytes)); err != nil {
-		return err
+	for _, file := range []string{"migrations/001_init.sql", "migrations/002_target_centric.sql"} {
+		sqlBytes, err := migrationsFS.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if _, err := s.pool.Exec(ctx, string(sqlBytes)); err != nil {
+			return fmt.Errorf("apply %s: %w", file, err)
+		}
 	}
 	if _, err := s.pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS gatepilot_kv_state (
@@ -57,7 +59,7 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 		return err
 	}
 	// Ensure the default "global" project row exists so asset_nodes/asset_edges FK constraints always succeed.
-	_, err = s.pool.Exec(ctx, `
+	_, err := s.pool.Exec(ctx, `
 		INSERT INTO projects (id, name, description, authorized, allowed_hosts, allowed_paths)
 		VALUES ('global', '全局资产库', 'GatePilot 默认全局项目', TRUE, '[]'::jsonb, '[]'::jsonb)
 		ON CONFLICT (id) DO NOTHING

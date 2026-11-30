@@ -69,22 +69,61 @@ type Store interface {
 	SaveState(ctx context.Context, key string, data []byte) error
 	LoadState(ctx context.Context, key string) ([]byte, error)
 
+	// Target-centric & centralized finding persistence (Plan B)
+	UpsertTarget(ctx context.Context, t TargetRecord) (TargetRecord, bool, error)
+	GetTargetByMainDomain(ctx context.Context, mainDomain string) (TargetRecord, error)
+	GetTargetByID(ctx context.Context, id string) (TargetRecord, error)
+	ListTargets(ctx context.Context) ([]TargetRecord, error)
+
+	UpsertTaskTarget(ctx context.Context, tt TaskTargetRecord) (bool, error)
+	ListTaskTargetsByTarget(ctx context.Context, targetID string) ([]TaskTargetRecord, error)
+	ListTaskTargetsByTask(ctx context.Context, taskID string) ([]TaskTargetRecord, error)
+
+	UpsertAssessmentRun(ctx context.Context, run AssessmentRunRecord) (bool, error)
+
+	UpsertTaskAsset(ctx context.Context, ta TaskAssetRecord) (bool, error)
+	ListTaskTestedAssets(ctx context.Context, taskID string) (map[string]bool, error)
+
+	UpsertCentralFinding(ctx context.Context, f CentralFinding) (CentralFinding, bool, error)
+	GetCentralFindingByID(ctx context.Context, id string) (CentralFinding, error)
+	ListCentralFindings(ctx context.Context, q FindingQuery) ([]CentralFinding, error)
+	UpdateCentralFindingStatus(ctx context.Context, findingID, taskID, toStatus, reason, changedBy string) error
+	RecordFindingStatusHistory(ctx context.Context, rec FindingStatusHistoryRecord) (bool, error)
+	ListFindingStatusHistory(ctx context.Context, findingID string) ([]FindingStatusHistoryRecord, error)
+
 	Close()
 }
 
 // MemStore is a thread-safe in-memory Store for unit tests and zero-DB local runs.
 type MemStore struct {
-	mu       sync.RWMutex
-	projects map[string]Project
-	projOrd  []string
-	traffic  []TrafficRecord
-	kvState  map[string][]byte
+	mu               sync.RWMutex
+	projects         map[string]Project
+	projOrd          []string
+	traffic          []TrafficRecord
+	kvState          map[string][]byte
+	targets          map[string]TargetRecord
+	targetByDomain   map[string]string
+	taskTargets      map[string]TaskTargetRecord
+	runs             map[string]AssessmentRunRecord
+	taskAssets       map[string]TaskAssetRecord
+	findings         map[string]CentralFinding
+	findingByFP      map[string]string
+	findingHist      map[string]FindingStatusHistoryRecord
+	findingHistOrder []string
 }
 
 func NewMemStore() *MemStore {
 	return &MemStore{
-		projects: make(map[string]Project),
-		kvState:  make(map[string][]byte),
+		projects:       make(map[string]Project),
+		kvState:        make(map[string][]byte),
+		targets:        make(map[string]TargetRecord),
+		targetByDomain: make(map[string]string),
+		taskTargets:    make(map[string]TaskTargetRecord),
+		runs:           make(map[string]AssessmentRunRecord),
+		taskAssets:     make(map[string]TaskAssetRecord),
+		findings:       make(map[string]CentralFinding),
+		findingByFP:    make(map[string]string),
+		findingHist:    make(map[string]FindingStatusHistoryRecord),
 	}
 }
 

@@ -293,6 +293,10 @@ type Finding struct {
 	ID           string     `json:"id"`
 	TaskID       string     `json:"task_id"`
 	ProjectID    string     `json:"project_id"`
+	TargetID     string     `json:"target_id,omitempty"`
+	MainDomain   string     `json:"main_domain,omitempty"`
+	Fingerprint  string     `json:"fingerprint,omitempty"`
+	VulnType     string     `json:"vuln_type,omitempty"`
 	IntentID     string     `json:"intent_id,omitempty"`
 	AssetID      string     `json:"asset_id,omitempty"`
 	Severity     string     `json:"severity"` // critical | high | medium | low | info
@@ -312,6 +316,8 @@ type Finding struct {
 type Task struct {
 	ID                string               `json:"id"`
 	ProjectID         string               `json:"project_id"`
+	TargetID          string               `json:"target_id,omitempty"`
+	MainDomain        string               `json:"main_domain,omitempty"`
 	Company           string               `json:"company,omitempty"`
 	TargetURL         string               `json:"target_url"`
 	PrimaryObjective  string               `json:"primary_objective,omitempty"`

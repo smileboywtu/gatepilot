@@ -103,12 +103,13 @@ type Manager struct {
 	approvalRecords  map[string]ApprovalRecord
 	approvalOrder    []string
 
-	dataDir          string
-	persistMu        sync.Mutex
-	lastSavedBytes   []byte
-	persistStop      chan struct{}
-	persistDone      chan struct{}
-	persistCloseOnce sync.Once
+	dataDir           string
+	persistMu         sync.Mutex
+	lastSavedBytes    []byte
+	persistStop       chan struct{}
+	persistDone       chan struct{}
+	persistCloseOnce  sync.Once
+	lastBackfillStats BackfillStats
 }
 
 // NewManager creates a new autonomous exploration engine Manager.
@@ -173,6 +174,12 @@ func NewManager(cfg ManagerConfig) *Manager {
 		approvalOrder:    make([]string, 0),
 	}
 	m.loadPersistedState()
+	if m.persistenceEnabled() || len(m.tasks) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_, _ = m.RunTargetCentricBackfill(ctx, BackfillOptions{DryRun: true})
+		_, _ = m.RunTargetCentricBackfill(ctx, BackfillOptions{DryRun: false})
+		cancel()
+	}
 	m.startAutoPersist()
 	return m
 }
@@ -531,9 +538,17 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		})
 	}
 
+	mainDomain, primaryHost := db.ExtractMainDomain(targetURL)
+	targetID := ""
+	if mainDomain != "" {
+		targetID = db.DeterministicTargetID(mainDomain)
+	}
+
 	task := Task{
 		ID:                 taskID,
 		ProjectID:          projectID,
+		TargetID:           targetID,
+		MainDomain:         mainDomain,
 		Company:            company,
 		TargetURL:          targetURL,
 		PrimaryObjective:   primaryObj,
@@ -596,6 +611,7 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		assetNodes:           make(map[string]graph.AssetNode),
 		assetOrder:           make([]string, 0),
 		assetEdges:           make([]graph.AssetEdge, 0),
+		taskTestedAssets:     make(map[string]bool),
 		findings:             make([]Finding, 0),
 		frontier:             m.frontierStore,
 		activeWorks:          make(map[string]*activeWorkHandle),
@@ -616,8 +632,50 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		compactor:            NewGraphCompactor(DefaultColdParams()),
 	}
 
+	// Persist Target, TaskTarget, and AssessmentRun records synchronously so findings FK never breaks.
+	if m.store != nil {
+		pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if mainDomain != "" {
+			hosts := collectHostsForMainDomain(mainDomain, primaryHost, allowedHosts)
+			if _, _, err := m.store.UpsertTarget(pCtx, db.TargetRecord{
+				ID:          targetID,
+				MainDomain:  mainDomain,
+				Company:     company,
+				Hosts:       hosts,
+				FirstSeenAt: now,
+				LastSeenAt:  now,
+				LastTaskID:  taskID,
+				LastScore:   100,
+				CreatedAt:   now,
+			}); err != nil {
+				log.Printf("store: UpsertTarget(%s) failed: %v", mainDomain, err)
+			}
+			if _, err := m.store.UpsertTaskTarget(pCtx, db.TaskTargetRecord{
+				TaskID:     taskID,
+				TargetID:   targetID,
+				MainDomain: mainDomain,
+				Host:       primaryHost,
+				TargetURL:  targetURL,
+				CoveredAt:  now,
+			}); err != nil {
+				log.Printf("store: UpsertTaskTarget(%s) failed: %v", taskID, err)
+			}
+		}
+		if _, err := m.store.UpsertAssessmentRun(pCtx, db.AssessmentRunRecord{
+			ID:           taskID,
+			ProjectID:    projectID,
+			Status:       string(TaskStatusPending),
+			Score:        100,
+			RequestsUsed: 0,
+			StartedAt:    now,
+		}); err != nil {
+			log.Printf("store: UpsertAssessmentRun(%s) failed: %v", taskID, err)
+		}
+		pCancel()
+	}
+
 	// Seed 3-tier Asset Graph hierarchy (company -> domain -> url) for the target URL.
-	seedNodes, seedEdges, _ := graph.BuildThreeTierAssets(graph.HierarchyInput{
+	seedNodes, seedEdges, seedURLID := graph.BuildThreeTierAssets(graph.HierarchyInput{
 		ProjectID: projectID,
 		Company:   company,
 		RawURL:    targetURL,
@@ -629,6 +687,14 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 		Now:       now,
 	})
 	runner.upsertAssetBatch(context.Background(), seedNodes, seedEdges)
+	if m.store != nil && seedURLID != "" {
+		_, _ = m.store.UpsertTaskAsset(context.Background(), db.TaskAssetRecord{
+			TaskID:   taskID,
+			AssetID:  seedURLID,
+			TargetID: targetID,
+			Tested:   false,
+		})
+	}
 
 	m.mu.Lock()
 	m.tasks[taskID] = runner
@@ -1334,10 +1400,11 @@ type TaskRunner struct {
 	nodes      []ExplorationNode
 	edges      []ExplorationEdge
 	anchors    []Anchor
-	assetNodes map[string]graph.AssetNode
-	assetOrder []string
-	assetEdges []graph.AssetEdge
-	findings   []Finding
+	assetNodes       map[string]graph.AssetNode
+	assetOrder       []string
+	assetEdges       []graph.AssetEdge
+	taskTestedAssets map[string]bool
+	findings         []Finding
 	frontier   FrontierStore
 	goalProven    map[string]bool
 	traces        []agent.TraceEntry
@@ -2466,17 +2533,50 @@ func (r *TaskRunner) RecordAsset(ctx context.Context, input agent.AssetInput) (s
 		RawURL:    rawURL,
 		Method:    method,
 		Name:      input.Name,
-		Tested:    true,
+		Tested:    false, // Per-task coverage is tracked in task_assets, never globally on asset_nodes.
 		TaskID:    taskID,
 		Metadata:  input.Metadata,
 		Now:       now,
 	})
 
-	r.mu.RLock()
+	r.mu.Lock()
 	_, existed := r.assetNodes[urlNodeID]
-	r.mu.RUnlock()
+	if r.taskTestedAssets == nil {
+		r.taskTestedAssets = make(map[string]bool)
+	}
+	r.taskTestedAssets[urlNodeID] = true
+	targetID := r.task.TargetID
+	mainDomain := r.task.MainDomain
+	r.mu.Unlock()
 
 	r.upsertAssetBatch(ctx, nodes, edges)
+
+	if r.manager.store != nil {
+		testedAt := now
+		if _, err := r.manager.store.UpsertTaskAsset(ctx, db.TaskAssetRecord{
+			TaskID:   taskID,
+			AssetID:  urlNodeID,
+			TargetID: targetID,
+			Tested:   true,
+			TestedAt: &testedAt,
+		}); err != nil {
+			log.Printf("store: UpsertTaskAsset(%s/%s) failed: %v", taskID, urlNodeID, err)
+		}
+		// Record any newly observed subdomain/host under this target's main_domain.
+		if md, h := db.ExtractMainDomain(rawURL); md != "" && h != "" && (mainDomain == "" || md == mainDomain) {
+			tid := targetID
+			if tid == "" {
+				tid = db.DeterministicTargetID(md)
+			}
+			_, _, _ = r.manager.store.UpsertTarget(ctx, db.TargetRecord{
+				ID:         tid,
+				MainDomain: md,
+				Company:    company,
+				Hosts:      []string{h},
+				LastSeenAt: now,
+			})
+		}
+	}
 
 	r.manager.publish(ActivityEvent{
 		ID:        newID("evt"),
@@ -2848,10 +2948,21 @@ func (r *TaskRunner) RecordFinding(ctx context.Context, input agent.FindingInput
 	}
 
 	r.mu.Lock()
+	taskSnapForFinding := r.task
+	targetID := r.task.TargetID
+	mainDomain := r.task.MainDomain
+	if mainDomain == "" {
+		mainDomain, _ = db.ExtractMainDomain(r.task.TargetURL)
+		if mainDomain != "" {
+			targetID = db.DeterministicTargetID(mainDomain)
+		}
+	}
 	finding := Finding{
 		ID:           findingID,
 		TaskID:       r.task.ID,
 		ProjectID:    r.task.ProjectID,
+		TargetID:     targetID,
+		MainDomain:   mainDomain,
 		IntentID:     input.IntentID,
 		AssetID:      input.AssetID,
 		Severity:     sev,
@@ -2867,6 +2978,9 @@ func (r *TaskRunner) RecordFinding(ctx context.Context, input agent.FindingInput
 	if finding.EvidenceIDs == nil {
 		finding.EvidenceIDs = make([]string, 0)
 	}
+	centralFinding := buildCentralFindingFromTask(taskSnapForFinding, targetID, mainDomain, finding)
+	finding.Fingerprint = centralFinding.Fingerprint
+	finding.VulnType = centralFinding.VulnType
 	r.findings = append(r.findings, finding)
 	r.task.Score = computeDefenseScore(r.findings)
 
@@ -2905,19 +3019,38 @@ func (r *TaskRunner) RecordFinding(ctx context.Context, input agent.FindingInput
 	taskID := r.task.ID
 	r.mu.Unlock()
 
-	_ = r.manager.graphStore.SaveFinding(ctx, graph.Finding{
-		ID:           finding.ID,
-		ProjectID:    finding.ProjectID,
-		RunID:        finding.TaskID,
-		EntryPoint:   finding.EntryPoint,
-		AuthMethod:   finding.AuthMethod,
-		Severity:     finding.Severity,
-		Title:        finding.Title,
-		Remediation:  finding.Remediation,
-		EvidenceIDs:  finding.EvidenceIDs,
-		RetestStatus: finding.RetestStatus,
-		CreatedAt:    finding.CreatedAt,
-	})
+	if r.manager.store != nil {
+		if storedCF, created, err := r.manager.store.UpsertCentralFinding(ctx, centralFinding); err != nil {
+			log.Printf("store: UpsertCentralFinding(%s) failed: %v", finding.ID, err)
+		} else if created {
+			_, _ = r.manager.store.RecordFindingStatusHistory(ctx, db.FindingStatusHistoryRecord{
+				ID:         db.DeterministicHistoryID(storedCF.ID, taskID, "init", storedCF.Status),
+				FindingID:  storedCF.ID,
+				TaskID:     taskID,
+				FromStatus: "",
+				ToStatus:   storedCF.Status,
+				Reason:     "任务探索首次发现",
+				ChangedBy:  "worker",
+				CreatedAt:  now,
+			})
+		}
+	}
+	// Mirror to in-memory GraphStore for tests/legacy readers (PostgresStore already persisted into findings table above).
+	if _, isPG := r.manager.store.(*db.PostgresStore); !isPG && r.manager.graphStore != nil {
+		_ = r.manager.graphStore.SaveFinding(ctx, graph.Finding{
+			ID:           finding.ID,
+			ProjectID:    finding.ProjectID,
+			RunID:        finding.TaskID,
+			EntryPoint:   finding.EntryPoint,
+			AuthMethod:   finding.AuthMethod,
+			Severity:     finding.Severity,
+			Title:        finding.Title,
+			Remediation:  finding.Remediation,
+			EvidenceIDs:  finding.EvidenceIDs,
+			RetestStatus: finding.RetestStatus,
+			CreatedAt:    finding.CreatedAt,
+		})
+	}
 
 	r.manager.publish(ActivityEvent{
 		ID:        newID("evt"),
@@ -4467,7 +4600,14 @@ func (r *TaskRunner) retestFinding(ctx context.Context, findingID string) (Retes
 	}
 	r.mu.Unlock()
 
-	_ = r.manager.graphStore.UpdateFindingRetestStatus(ctx, findingID, newStatus)
+	if r.manager.store != nil {
+		if err := r.manager.store.UpdateCentralFindingStatus(ctx, findingID, taskSnap.ID, newStatus, summary, "retester"); err != nil && !errors.Is(err, db.ErrNotFound) {
+			log.Printf("store: UpdateCentralFindingStatus(%s) failed: %v", findingID, err)
+		}
+	}
+	if _, isPG := r.manager.store.(*db.PostgresStore); !isPG && r.manager.graphStore != nil {
+		_ = r.manager.graphStore.UpdateFindingRetestStatus(ctx, findingID, newStatus)
+	}
 	r.manager.publish(ActivityEvent{
 		ID:        newID("evt"),
 		TaskID:    taskSnap.ID,
@@ -4517,7 +4657,43 @@ func (r *TaskRunner) finishTask(status TaskStatus, terminalReason, errMsg, messa
 	plannerCancel := r.plannerCancel
 	workerCancel := r.workerCancel
 	taskID := r.task.ID
+	taskSnapFinish := r.task
 	r.mu.Unlock()
+
+	if r.manager.store != nil {
+		fCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		startedAt := taskSnapFinish.CreatedAt
+		if taskSnapFinish.StartedAt != nil && !taskSnapFinish.StartedAt.IsZero() {
+			startedAt = *taskSnapFinish.StartedAt
+		}
+		_, _ = r.manager.store.UpsertAssessmentRun(fCtx, db.AssessmentRunRecord{
+			ID:           taskID,
+			ProjectID:    nonEmptyStr(taskSnapFinish.ProjectID, defaultGlobalProjectID),
+			Status:       string(status),
+			Score:        taskSnapFinish.Score,
+			RequestsUsed: taskSnapFinish.RequestsUsed,
+			StartedAt:    startedAt,
+			FinishedAt:   &now,
+		})
+		if md := taskSnapFinish.MainDomain; md != "" {
+			tid := taskSnapFinish.TargetID
+			if tid == "" {
+				tid = db.DeterministicTargetID(md)
+			}
+			_, host := db.ExtractMainDomain(taskSnapFinish.TargetURL)
+			_, _, _ = r.manager.store.UpsertTarget(fCtx, db.TargetRecord{
+				ID:          tid,
+				MainDomain:  md,
+				Company:     taskSnapFinish.Company,
+				Hosts:       collectHostsForMainDomain(md, host, taskSnapFinish.AllowedHosts),
+				LastSeenAt:  now,
+				LastTaskID:  taskID,
+				LastScore:   taskSnapFinish.Score,
+				LastSummary: taskSnapFinish.WrapupSummary,
+			})
+		}
+		fCancel()
+	}
 
 	if deadlineCancel != nil {
 		deadlineCancel()

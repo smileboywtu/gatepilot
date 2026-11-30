@@ -380,6 +380,7 @@ func (m *Manager) loadPersistedState() {
 			approvals:            slices.Clone(pt.Approvals),
 			approvedSimilarRules: make(map[string]bool),
 			assetNodes:           make(map[string]graph.AssetNode),
+			taskTestedAssets:     make(map[string]bool),
 			goalProven:           make(map[string]bool),
 			activeWorks:          make(map[string]*activeWorkHandle),
 			plannerDebounce:      m.plannerDebounce,
