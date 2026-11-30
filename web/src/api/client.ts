@@ -31,6 +31,8 @@ import type {
   MCPServer,
   MCPServerInput,
   MCPTestResult,
+  PatchFindingPayload,
+  PatchFindingResponse,
   ProxyTestResult,
   SearchTestResult,
   SkillItem,
@@ -916,4 +918,14 @@ export async function getTaskHistoryContext(taskId: string): Promise<TaskHistory
   return requestJson<TaskHistoryContextResponse>(
     `/api/v1/tasks/${encodeURIComponent(taskId)}/history-context`,
   )
+}
+
+export async function patchFinding(
+  findingId: string,
+  payload: PatchFindingPayload,
+): Promise<PatchFindingResponse> {
+  return requestJson<PatchFindingResponse>(`/api/v1/findings/${encodeURIComponent(findingId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
 }

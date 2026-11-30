@@ -63,10 +63,12 @@ import {
   getTaskGoals,
   getTaskGraph,
   getTaskHistoryContext,
+  listCentralFindings,
   listLLMProfiles,
   listTaskApprovals,
   listTaskChat,
   listTrafficPage,
+  patchFinding,
   pauseTask,
   resumeTask,
   retestFinding,
@@ -151,6 +153,9 @@ const assetGraphEdges = ref<AssetEdge[]>([])
 const assetGraphLoading = ref(false)
 const selectedTaskAssetId = ref<string | null>(null)
 const findings = ref<Finding[]>([])
+const priorTargetFingerprints = ref<Set<string>>(new Set())
+const triageMenuFindingId = ref<string | null>(null)
+const triagingFindingId = ref<string | null>(null)
 const taskHistoryContext = ref<TaskHistoryContextResponse | null>(null)
 const historyContextExpanded = ref(false)
 const trafficRecords = ref<TrafficRecord[]>([])
@@ -574,6 +579,47 @@ const findingSeverityCounts = computed(() => {
   }
   return counts
 })
+
+function findingNormalizedStatus(f: Finding): string {
+  return (f.status || f.retest_status || 'open').toLowerCase()
+}
+
+function isFindingInactive(f: Finding): boolean {
+  const st = findingNormalizedStatus(f)
+  return st === 'duplicate' || st === 'false_positive' || st === 'ignored'
+}
+
+const localDuplicateFindingIds = computed(() => {
+  const seen = new Set<string>()
+  const dupIds = new Set<string>()
+  for (const f of findings.value) {
+    const fp = (f.fingerprint || '').trim()
+    if (!fp) continue
+    if (seen.has(fp)) {
+      dupIds.add(f.id)
+    } else {
+      seen.add(fp)
+    }
+  }
+  return dupIds
+})
+
+function isSuspectedDuplicateFinding(f: Finding): boolean {
+  const st = findingNormalizedStatus(f)
+  if (st === 'duplicate') return true
+  const fp = (f.fingerprint || '').trim()
+  if (fp && priorTargetFingerprints.value.has(fp)) return true
+  return localDuplicateFindingIds.value.has(f.id)
+}
+
+const suspectedDuplicateCount = computed(
+  () => findings.value.filter((f) => isSuspectedDuplicateFinding(f)).length,
+)
+
+function findingStatusMeta(f: Finding) {
+  const st = findingNormalizedStatus(f) as keyof typeof RETEST_STATUS_META
+  return RETEST_STATUS_META[st] || { label: st || '未修复', badge: 'slate' as const }
+}
 
 function toggleFindingSeverity(sev: 'critical' | 'high' | 'medium' | 'low') {
   findingSeverityFilter.value = findingSeverityFilter.value === sev ? 'all' : sev
@@ -1179,6 +1225,23 @@ async function loadAll() {
     llmProfiles.value = poolRes.profiles || []
     llmUsage.value = usageRes
     taskHistoryContext.value = historyCtx
+    const targetDomain = historyCtx?.context?.main_domain || detail.task?.main_domain || ''
+    if (targetDomain) {
+      const centralRes = await listCentralFindings({ target: targetDomain, limit: 500 }).catch(() => ({
+        findings: [],
+        total: 0,
+      }))
+      const fpSet = new Set<string>()
+      for (const cf of centralRes.findings) {
+        if (!cf.fingerprint) continue
+        if (cf.source_task_id !== props.taskId && cf.run_id !== props.taskId) {
+          fpSet.add(cf.fingerprint)
+        }
+      }
+      priorTargetFingerprints.value = fpSet
+    } else {
+      priorTargetFingerprints.value = new Set()
+    }
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '加载任务详情失败'
   } finally {
@@ -1294,7 +1357,7 @@ async function refreshGraphAndFindings() {
     ) {
       graphData.value = graph
     }
-    if (findingList.length !== findings.value.length || findingList[0]?.id !== findings.value[0]?.id) {
+    if (JSON.stringify(findingList) !== JSON.stringify(findings.value)) {
       findings.value = findingList
     }
     if (
@@ -1443,9 +1506,64 @@ async function handleDownloadReport(format: ReportFormat = selectedReportFormat.
 }
 
 function handleDocumentClick(e: MouseEvent) {
-  if (!exportMenuOpen.value) return
-  if (exportMenuRef.value && !exportMenuRef.value.contains(e.target as Node)) {
+  if (exportMenuOpen.value && exportMenuRef.value && !exportMenuRef.value.contains(e.target as Node)) {
     exportMenuOpen.value = false
+  }
+  if (triageMenuFindingId.value) {
+    const target = e.target as HTMLElement | null
+    if (!target?.closest('[data-triage-menu]')) {
+      triageMenuFindingId.value = null
+    }
+  }
+}
+
+async function handleTriageFinding(
+  finding: Finding,
+  status: 'duplicate' | 'false_positive' | 'fixed' | 'open',
+) {
+  triageMenuFindingId.value = null
+  triagingFindingId.value = finding.id
+  errorMsg.value = ''
+  feedbackMsg.value = ''
+  const labelMap: Record<typeof status, string> = {
+    duplicate: '重复',
+    false_positive: '误报',
+    fixed: '已修复',
+    open: '未修复 (open)',
+  }
+  try {
+    const res = await patchFinding(finding.id, {
+      status,
+      reason: `任务工作台人工处置：${labelMap[status]}`,
+      task_id: props.taskId,
+    })
+    findings.value = findings.value.map((item) =>
+      item.id === finding.id
+        ? {
+            ...item,
+            status: res.finding.status,
+            retest_status: res.finding.status as Finding['retest_status'],
+            severity: res.finding.severity,
+            retest_note: res.finding.retest_note,
+            retested_at: res.finding.retested_at ?? item.retested_at,
+          }
+        : item,
+    )
+    const [detailRes, historyCtx] = await Promise.all([
+      getTask(props.taskId).catch(() => null),
+      getTaskHistoryContext(props.taskId).catch(() => taskHistoryContext.value),
+    ])
+    if (detailRes?.task) {
+      task.value = detailRes.task
+    }
+    if (historyCtx) {
+      taskHistoryContext.value = historyCtx
+    }
+    feedbackMsg.value = `已将「${finding.title}」标记为${labelMap[status]}`
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '处置漏洞状态失败'
+  } finally {
+    triagingFindingId.value = null
   }
 }
 
@@ -1855,7 +1973,7 @@ onBeforeUnmount(() => {
                     <span class="truncate font-medium text-neutral-900">{{ hf.title }}</span>
                   </div>
                   <div class="mt-0.5 truncate font-mono-code text-[11px] text-neutral-500">
-                    {{ hf.entry_point || `${hf.host}${hf.path}` }} · 验证 {{ hf.verify_count }} 次
+                    {{ hf.entry_point || `${hf.host}${hf.path}` }} · 在 {{ hf.verify_count }} 个任务出现
                   </div>
                 </div>
                 <button
@@ -2577,11 +2695,18 @@ onBeforeUnmount(() => {
       <Card :padded="false" class="overflow-hidden">
         <!-- 表格顶部工具栏 -->
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-white px-4 py-3">
-          <div class="flex items-center gap-2.5">
+          <div class="flex flex-wrap items-center gap-2.5">
             <ShieldAlert class="h-4 w-4 text-red-600" />
             <h2 class="text-sm font-semibold text-neutral-950">已确认防线短板</h2>
             <Badge variant="slate" class="font-mono-code text-[11px]">
-              {{ filteredFindings.length }} / {{ findings.length }}
+              本轮 {{ findings.length }} 条，疑似重复 {{ suspectedDuplicateCount }} 条
+            </Badge>
+            <Badge
+              v-if="filteredFindings.length !== findings.length"
+              variant="outline"
+              class="font-mono-code text-[11px]"
+            >
+              筛选 {{ filteredFindings.length }} / {{ findings.length }}
             </Badge>
             <button
               v-if="findingSeverityFilter !== 'all'"
@@ -2638,19 +2763,22 @@ onBeforeUnmount(() => {
               <thead class="border-b border-neutral-200 bg-neutral-100/80 text-left text-xs font-semibold text-neutral-700">
                 <tr>
                   <th class="w-24 px-4 py-2.5 font-semibold">风险等级</th>
-                  <th class="w-[34%] px-3 py-2.5 font-semibold">漏洞标题 / 受影响入口</th>
-                  <th class="w-[30%] px-3 py-2.5 font-semibold">业务风险影响</th>
-                  <th class="w-20 px-3 py-2.5 text-center font-semibold">证据</th>
-                  <th class="w-24 px-3 py-2.5 font-semibold">复测状态</th>
-                  <th class="w-32 px-4 py-2.5 text-right font-semibold">操作</th>
+                  <th class="w-[32%] px-3 py-2.5 font-semibold">漏洞标题 / 受影响入口</th>
+                  <th class="w-[26%] px-3 py-2.5 font-semibold">业务风险影响</th>
+                  <th class="w-16 px-3 py-2.5 text-center font-semibold">证据</th>
+                  <th class="w-28 px-3 py-2.5 font-semibold">处置 / 复测状态</th>
+                  <th class="w-44 px-4 py-2.5 text-right font-semibold">操作</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-neutral-200 bg-white text-xs">
                 <tr
-                  v-for="finding in paginatedFindings"
+                  v-for="(finding, rowIdx) in paginatedFindings"
                   :key="finding.id"
                   class="h-14 cursor-pointer transition-colors hover:bg-neutral-50"
-                  :class="selectedFinding?.id === finding.id && 'bg-neutral-100'"
+                  :class="[
+                    selectedFinding?.id === finding.id && 'bg-neutral-100',
+                    isFindingInactive(finding) && 'bg-neutral-50/70 opacity-55',
+                  ]"
                   @click="openFindingDetail(finding)"
                 >
                   <td class="px-4 py-2.5 align-middle">
@@ -2660,7 +2788,11 @@ onBeforeUnmount(() => {
                     </Badge>
                   </td>
                   <td class="px-3 py-2.5 align-middle">
-                    <div class="truncate font-medium text-neutral-950" :title="finding.title">
+                    <div
+                      class="truncate font-medium"
+                      :class="isFindingInactive(finding) ? 'text-neutral-500 line-through' : 'text-neutral-950'"
+                      :title="finding.title"
+                    >
                       {{ finding.title }}
                     </div>
                     <div
@@ -2689,14 +2821,21 @@ onBeforeUnmount(() => {
                     <span v-else class="text-neutral-400">0</span>
                   </td>
                   <td class="px-3 py-2.5 align-middle">
-                    <Badge
-                      v-if="finding.retest_status && finding.retest_status !== 'none'"
-                      :variant="RETEST_STATUS_META[finding.retest_status]?.badge ?? 'slate'"
-                      class="whitespace-nowrap text-[11px]"
-                    >
-                      {{ RETEST_STATUS_META[finding.retest_status]?.label ?? finding.retest_status }}
-                    </Badge>
-                    <span v-else class="text-xs text-neutral-500">待复测</span>
+                    <div class="flex flex-wrap items-center gap-1">
+                      <Badge
+                        :variant="findingStatusMeta(finding).badge"
+                        class="whitespace-nowrap text-[11px]"
+                      >
+                        {{ findingStatusMeta(finding).label }}
+                      </Badge>
+                      <Badge
+                        v-if="isSuspectedDuplicateFinding(finding) && !isFindingInactive(finding)"
+                        variant="amber"
+                        class="whitespace-nowrap text-[10px]"
+                      >
+                        疑似重复
+                      </Badge>
+                    </div>
                   </td>
                   <td class="px-4 py-2.5 text-right align-middle" @click.stop>
                     <div class="flex items-center justify-end gap-1.5">
@@ -2718,6 +2857,61 @@ onBeforeUnmount(() => {
                         <RotateCcw class="h-3 w-3" :class="retestingId === finding.id && 'animate-spin'" />
                         <span>复测</span>
                       </Button>
+                      <div class="relative" data-triage-menu>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          class="h-7 px-2 text-xs"
+                          :disabled="triagingFindingId === finding.id"
+                          @click="triageMenuFindingId = triageMenuFindingId === finding.id ? null : finding.id"
+                        >
+                          <span>{{ triagingFindingId === finding.id ? '处置中' : '处置' }}</span>
+                          <ChevronDown class="h-3 w-3" />
+                        </Button>
+                        <div
+                          v-if="triageMenuFindingId === finding.id"
+                          class="absolute right-0 z-30 w-36 rounded-lg border border-neutral-200 bg-white py-1 text-left shadow-lg"
+                          :class="
+                            paginatedFindings.length > 2 && rowIdx >= paginatedFindings.length - 2
+                              ? 'bottom-full mb-1'
+                              : 'top-full mt-1'
+                          "
+                        >
+                          <button
+                            type="button"
+                            class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+                            @click="handleTriageFinding(finding, 'duplicate')"
+                          >
+                            <span>标为重复</span>
+                            <span class="font-mono-code text-[10px] text-neutral-400">duplicate</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+                            @click="handleTriageFinding(finding, 'false_positive')"
+                          >
+                            <span>标为误报</span>
+                            <span class="font-mono-code text-[10px] text-neutral-400">FP</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                            @click="handleTriageFinding(finding, 'fixed')"
+                          >
+                            <span>标为已修复</span>
+                            <span class="font-mono-code text-[10px] text-emerald-500">fixed</span>
+                          </button>
+                          <div class="my-1 border-t border-neutral-100" />
+                          <button
+                            type="button"
+                            class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+                            @click="handleTriageFinding(finding, 'open')"
+                          >
+                            <span>恢复未修复</span>
+                            <span class="font-mono-code text-[10px] text-neutral-400">open</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </td>
                 </tr>

@@ -231,13 +231,24 @@ export interface BroadcastItem {
 }
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info'
-export type RetestStatus = 'none' | 'pending' | 'running' | 'fixed' | 'open' | 'regressed'
+export type RetestStatus =
+  | 'none'
+  | 'pending'
+  | 'running'
+  | 'fixed'
+  | 'open'
+  | 'regressed'
+  | 'duplicate'
+  | 'false_positive'
+  | 'ignored'
 
 export interface Finding {
   id: string
   task_id: string
   title: string
   severity: Severity
+  status?: RetestStatus | string
+  fingerprint?: string
   entry_point: string
   auth_method: string
   template_id?: string
@@ -760,6 +771,9 @@ export interface TargetSummary {
   open_findings_count: number
   fixed_findings_count: number
   regressed_findings_count: number
+  duplicate_findings_count?: number
+  false_positive_findings_count?: number
+  ignored_findings_count?: number
   total_findings_count: number
   tasks_count: number
   last_task_id?: string
@@ -784,6 +798,7 @@ export interface FindingStatusHistoryRecord {
   to_status: string
   reason?: string
   changed_by: string
+  operator?: string
   created_at: string
 }
 
@@ -798,7 +813,7 @@ export interface CentralFinding {
   param_name?: string
   vuln_type: string
   fingerprint: string
-  status: 'open' | 'fixed' | 'regressed' | string
+  status: 'open' | 'fixed' | 'regressed' | 'duplicate' | 'false_positive' | 'ignored' | string
   retest_status: string
   severity: Severity
   title: string
@@ -860,6 +875,10 @@ export interface TargetHistoryContext {
   open_finding_count: number
   fixed_finding_count: number
   regressed_finding_count: number
+  duplicate_finding_count?: number
+  false_positive_finding_count?: number
+  ignored_finding_count?: number
+  folded_open_finding_count?: number
   total_finding_count: number
   top_open_findings: CentralFinding[]
   historical_task_count: number
@@ -878,4 +897,18 @@ export interface TaskHistoryContextResponse {
   disclaimer: string
   context: TargetHistoryContext
   planner_preview?: string
+}
+
+export interface PatchFindingPayload {
+  status?: 'open' | 'fixed' | 'regressed' | 'duplicate' | 'false_positive' | 'ignored'
+  severity?: Severity
+  reason?: string
+  operator?: string
+  task_id?: string
+}
+
+export interface PatchFindingResponse {
+  ok: boolean
+  finding: CentralFinding
+  history_entry: FindingStatusHistoryRecord
 }

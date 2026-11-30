@@ -1,15 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft,
   ArrowRight,
   Building2,
+  ChevronDown,
   Clock,
+  CopyCheck,
   Crosshair,
   ExternalLink,
+  Eye,
+  EyeOff,
   Globe,
   History,
+  Layers,
   Link2,
+  List,
   ListChecks,
   Play,
   RefreshCw,
@@ -25,7 +31,7 @@ import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import Tabs, { type TabItem } from '@/components/ui/Tabs.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
-import { getTargetWorkspace, listTargets } from '@/api/client'
+import { getTargetWorkspace, listTargets, patchFinding } from '@/api/client'
 import { SEVERITY_META, TASK_STATUS_META } from '@/api/fallbackData'
 import { formatTime } from '@/lib/utils'
 import type { CentralFinding, TargetSummary, TargetWorkspaceResponse } from '@/api/types'
@@ -43,6 +49,7 @@ const emit = defineEmits<{
 const loading = ref(false)
 const detailLoading = ref(false)
 const errorMsg = ref('')
+const feedbackMsg = ref('')
 const keyword = ref('')
 const targets = ref<TargetSummary[]>([])
 
@@ -50,10 +57,15 @@ const selectedKey = ref<string | null>(props.initialTargetKey || null)
 const workspace = ref<TargetWorkspaceResponse | null>(null)
 const workspaceTab = ref<'findings' | 'assets' | 'tasks'>('findings')
 
-const findingStatusFilter = ref<'all' | 'open' | 'regressed' | 'fixed'>('all')
+const findingViewMode = ref<'flat' | 'by_task'>('flat')
+const showAllTriaged = ref(false)
+const findingStatusFilter = ref<'all' | 'open' | 'regressed' | 'fixed' | 'duplicate' | 'false_positive' | 'ignored'>('all')
 const findingSeverityFilter = ref<string>('all')
 const findingKeyword = ref('')
 const expandedFindingId = ref<string | null>(null)
+const expandedGroupKeys = ref<Record<string, boolean>>({})
+const openTriageId = ref<string | null>(null)
+const triagingId = ref<string | null>(null)
 const assetKeyword = ref('')
 
 const filteredTargets = computed(() => {
@@ -79,10 +91,72 @@ const totalStats = computed(() => {
   return { targets: targets.value.length, assets, openFindings, tasks }
 })
 
+function normalizeStatus(status?: string): string {
+  return (status || 'open').trim().toLowerCase()
+}
+
+function isHiddenByDefault(status?: string): boolean {
+  const st = normalizeStatus(status)
+  return st === 'duplicate' || st === 'false_positive'
+}
+
+function isInactiveStatus(status?: string): boolean {
+  const st = normalizeStatus(status)
+  return st === 'duplicate' || st === 'false_positive' || st === 'ignored'
+}
+
+function severityRank(sev?: string): number {
+  switch ((sev || '').toLowerCase()) {
+    case 'critical':
+      return 5
+    case 'high':
+      return 4
+    case 'medium':
+      return 3
+    case 'low':
+      return 2
+    default:
+      return 1
+  }
+}
+
+const hiddenTriagedCount = computed(() => {
+  const list = workspace.value?.findings || []
+  return list.filter((f) => isHiddenByDefault(f.status)).length
+})
+
+// Count active (open/regressed) findings that share a fingerprint with another active finding (suspected duplicates awaiting triage).
+const pendingSuspectedDupCount = computed(() => {
+  const list = workspace.value?.findings || []
+  const byFP = new Map<string, number>()
+  for (const f of list) {
+    const st = normalizeStatus(f.status)
+    if (st !== 'open' && st !== 'regressed') continue
+    const fp = (f.fingerprint || '').trim()
+    if (!fp) continue
+    byFP.set(fp, (byFP.get(fp) || 0) + 1)
+  }
+  let extra = 0
+  for (const count of byFP.values()) {
+    if (count > 1) extra += count - 1
+  }
+  return extra
+})
+
+const workspaceOpenCount = computed(() => {
+  const t = workspace.value?.target
+  if (!t) return 0
+  return t.open_findings_count + t.regressed_findings_count
+})
+
+const workspaceFixedCount = computed(() => workspace.value?.target.fixed_findings_count ?? 0)
+const workspaceMarkedDupCount = computed(() => workspace.value?.target.duplicate_findings_count ?? 0)
+const workspaceMarkedFPCount = computed(() => workspace.value?.target.false_positive_findings_count ?? 0)
+
 const workspaceTabs = computed<TabItem[]>(() => [
   {
     id: 'findings',
-    label: '去重漏洞库',
+    label: '漏洞库',
     badge: workspace.value?.findings.length ?? 0,
   },
   {
@@ -114,38 +188,137 @@ const filteredAssets = computed(() => {
 const filteredFindings = computed(() => {
   const list = workspace.value?.findings || []
   const kw = findingKeyword.value.trim().toLowerCase()
+  const explicitHiddenFilter =
+    findingStatusFilter.value === 'duplicate' || findingStatusFilter.value === 'false_positive'
   return list.filter((f) => {
-    if (findingStatusFilter.value !== 'all' && f.status !== findingStatusFilter.value) {
+    const st = normalizeStatus(f.status)
+    if (!showAllTriaged.value && !explicitHiddenFilter && isHiddenByDefault(st)) {
+      return false
+    }
+    if (findingStatusFilter.value !== 'all' && st !== findingStatusFilter.value) {
       return false
     }
     if (findingSeverityFilter.value !== 'all' && f.severity !== findingSeverityFilter.value) {
       return false
     }
     if (kw) {
-      const hay = `${f.title} ${f.entry_point} ${f.host} ${f.path} ${f.fingerprint} ${f.vuln_type}`.toLowerCase()
+      const hay = `${f.title} ${f.entry_point} ${f.host} ${f.path} ${f.fingerprint} ${f.vuln_type} ${f.source_task_id}`.toLowerCase()
       if (!hay.includes(kw)) return false
     }
     return true
   })
 })
 
+interface FoldedFindingGroup {
+  key: string
+  primary: CentralFinding
+  siblings: CentralFinding[]
+  openSiblingsCount: number
+}
+
+const foldedFindingGroups = computed<FoldedFindingGroup[]>(() => {
+  const buckets = new Map<string, CentralFinding[]>()
+  for (const f of filteredFindings.value) {
+    const key = (f.fingerprint || '').trim() || f.id
+    const arr = buckets.get(key)
+    if (arr) {
+      arr.push(f)
+    } else {
+      buckets.set(key, [f])
+    }
+  }
+  const groups: FoldedFindingGroup[] = []
+  for (const [key, items] of buckets.entries()) {
+    const sorted = [...items].sort((a, b) => {
+      const aInactive = isInactiveStatus(a.status) ? 1 : 0
+      const bInactive = isInactiveStatus(b.status) ? 1 : 0
+      if (aInactive !== bInactive) return aInactive - bInactive
+      const sevDiff = severityRank(b.severity) - severityRank(a.severity)
+      if (sevDiff !== 0) return sevDiff
+      return new Date(b.last_seen_at || b.created_at).getTime() - new Date(a.last_seen_at || a.created_at).getTime()
+    })
+    const primary = sorted[0]
+    const siblings = sorted.slice(1)
+    const openSiblingsCount = siblings.filter((s) => !isInactiveStatus(s.status) && normalizeStatus(s.status) !== 'fixed').length
+    groups.push({
+      key,
+      primary,
+      siblings,
+      openSiblingsCount,
+    })
+  }
+  groups.sort((a, b) => {
+    const sevDiff = severityRank(b.primary.severity) - severityRank(a.primary.severity)
+    if (sevDiff !== 0) return sevDiff
+    return new Date(b.primary.last_seen_at || b.primary.created_at).getTime() - new Date(a.primary.last_seen_at || a.primary.created_at).getTime()
+  })
+  return groups
+})
+
+interface TaskFindingGroup {
+  taskId: string
+  targetUrl: string
+  createdAt: string
+  score?: number
+  status?: string
+  findings: CentralFinding[]
+}
+
+const findingsByTaskGroups = computed<TaskFindingGroup[]>(() => {
+  const taskMeta = new Map((workspace.value?.tasks || []).map((t) => [t.id, t]))
+  const buckets = new Map<string, CentralFinding[]>()
+  for (const f of filteredFindings.value) {
+    const tid = f.source_task_id || f.run_id || f.last_task_id || 'unknown'
+    const arr = buckets.get(tid)
+    if (arr) {
+      arr.push(f)
+    } else {
+      buckets.set(tid, [f])
+    }
+  }
+  const out: TaskFindingGroup[] = []
+  for (const [taskId, items] of buckets.entries()) {
+    const tm = taskMeta.get(taskId)
+    out.push({
+      taskId,
+      targetUrl: tm?.target_url || items[0]?.host || '未知入口',
+      createdAt: tm?.created_at || items[0]?.created_at || '',
+      score: tm?.score,
+      status: tm?.status,
+      findings: items,
+    })
+  }
+  out.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+  return out
+})
+
 function findingStatusLabel(status: string): string {
-  switch ((status || '').toLowerCase()) {
+  switch (normalizeStatus(status)) {
     case 'fixed':
       return '已修复'
     case 'regressed':
       return '已回归'
+    case 'duplicate':
+      return '重复'
+    case 'false_positive':
+      return '误报'
+    case 'ignored':
+      return '已忽略'
     default:
       return '未修复 (open)'
   }
 }
 
 function findingStatusVariant(status: string): 'emerald' | 'coral' | 'amber' | 'slate' {
-  switch ((status || '').toLowerCase()) {
+  switch (normalizeStatus(status)) {
     case 'fixed':
       return 'emerald'
     case 'regressed':
       return 'coral'
+    case 'duplicate':
+    case 'false_positive':
+    case 'ignored':
+      return 'slate'
     default:
       return 'amber'
   }
@@ -172,11 +345,13 @@ async function loadTargets() {
   }
 }
 
-async function openWorkspace(key: string) {
+async function openWorkspace(key: string, silent = false) {
   selectedKey.value = key
-  detailLoading.value = true
+  if (!silent) {
+    detailLoading.value = true
+    expandedFindingId.value = null
+  }
   errorMsg.value = ''
-  expandedFindingId.value = null
   try {
     workspace.value = await getTargetWorkspace(key)
   } catch (err) {
@@ -189,6 +364,7 @@ async function openWorkspace(key: string) {
 function backToList() {
   selectedKey.value = null
   workspace.value = null
+  feedbackMsg.value = ''
   emit('clearInitialTarget')
   void loadTargets()
 }
@@ -203,6 +379,73 @@ function toggleFindingDetail(f: CentralFinding) {
   expandedFindingId.value = expandedFindingId.value === f.id ? null : f.id
 }
 
+function toggleGroupExpand(groupKey: string) {
+  expandedGroupKeys.value = {
+    ...expandedGroupKeys.value,
+    [groupKey]: !expandedGroupKeys.value[groupKey],
+  }
+}
+
+async function handleTriage(
+  finding: CentralFinding,
+  status: 'open' | 'fixed' | 'duplicate' | 'false_positive' | 'ignored',
+  customReason?: string,
+) {
+  openTriageId.value = null
+  triagingId.value = finding.id
+  errorMsg.value = ''
+  feedbackMsg.value = ''
+  const label = findingStatusLabel(status)
+  try {
+    await patchFinding(finding.id, {
+      status,
+      reason: customReason || `目标工作区人工处置：${label}`,
+      task_id: finding.source_task_id || finding.run_id,
+    })
+    if (selectedKey.value) {
+      await openWorkspace(selectedKey.value, true)
+    }
+    feedbackMsg.value = `已将「${finding.title}」更新为「${label}」`
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '更新漏洞处置状态失败'
+  } finally {
+    triagingId.value = null
+  }
+}
+
+async function handleMarkAllSiblingsDuplicate(group: FoldedFindingGroup) {
+  const candidates = group.siblings.filter((s) => normalizeStatus(s.status) !== 'duplicate')
+  if (!candidates.length) return
+  errorMsg.value = ''
+  feedbackMsg.value = ''
+  triagingId.value = group.primary.id
+  try {
+    for (const sib of candidates) {
+      await patchFinding(sib.id, {
+        status: 'duplicate',
+        reason: `目标工作区批量标重复（归并至 ${group.primary.id}）`,
+        task_id: sib.source_task_id || sib.run_id,
+      })
+    }
+    if (selectedKey.value) {
+      await openWorkspace(selectedKey.value, true)
+    }
+    feedbackMsg.value = `已将 ${candidates.length} 条疑似同类漏洞批量标记为重复`
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '批量标记重复失败'
+  } finally {
+    triagingId.value = null
+  }
+}
+
+function handleDocumentClick(e: MouseEvent) {
+  if (!openTriageId.value) return
+  const target = e.target as HTMLElement | null
+  if (!target?.closest('[data-ws-triage-menu]')) {
+    openTriageId.value = null
+  }
+}
+
 watch(
   () => props.initialTargetKey,
   (val) => {
@@ -213,10 +456,15 @@ watch(
 )
 
 onMounted(async () => {
+  document.addEventListener('click', handleDocumentClick)
   await loadTargets()
   if (props.initialTargetKey) {
     await openWorkspace(props.initialTargetKey)
   }
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('click', handleDocumentClick)
 })
 </script>
 
@@ -241,7 +489,7 @@ onMounted(async () => {
               </Badge>
             </div>
             <p class="mt-0.5 text-xs text-neutral-500">
-              主域名归并工作区 · 同主域名下的全部子域主机、去重漏洞库与历次任务自动沉淀于此
+              主域名归并工作区 · 同主域名下的全部子域资产、跨任务漏洞记录与人工处置审计集中管理
             </p>
           </div>
         </div>
@@ -268,29 +516,35 @@ onMounted(async () => {
       >
         {{ errorMsg }}
       </div>
+      <div
+        v-if="feedbackMsg"
+        class="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800"
+      >
+        {{ feedbackMsg }}
+      </div>
 
       <template v-if="workspace">
-        <!-- 指标概览 -->
+        <!-- 指标概览：Open / 已修复 / 疑似重复随处置实时更新 -->
         <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard
-            label="聚合资产（URL 端点）"
-            :value="workspace.target.assets_count"
-            :hint="`${workspace.target.hosts.length} 个子域主机`"
-          />
-          <StatCard
             label="未修复漏洞（Open）"
-            :value="workspace.target.open_findings_count + workspace.target.regressed_findings_count"
-            :hint="`累计 ${workspace.target.total_findings_count} 条 · 已修复 ${workspace.target.fixed_findings_count} 条`"
+            :value="workspaceOpenCount"
+            :hint="`含回归 ${workspace.target.regressed_findings_count} 条 · 累计 ${workspace.target.total_findings_count} 条`"
           />
           <StatCard
-            label="历史评估任务"
-            :value="workspace.target.tasks_count"
-            :hint="workspace.target.last_seen_at ? `最近 ${formatTime(workspace.target.last_seen_at)}` : '—'"
+            label="已修复漏洞"
+            :value="workspaceFixedCount"
+            :hint="`最近防御评分 ${workspace.target.last_score} / 100`"
           />
           <StatCard
-            label="最近防御评分"
-            :value="`${workspace.target.last_score} / 100`"
-            :hint="workspace.target.first_seen_at ? `首见 ${formatTime(workspace.target.first_seen_at)}` : '—'"
+            label="疑似重复"
+            :value="pendingSuspectedDupCount"
+            :hint="`已标重复 ${workspaceMarkedDupCount} 条 · 已标误报 ${workspaceMarkedFPCount} 条`"
+          />
+          <StatCard
+            label="聚合资产 / 历史任务"
+            :value="`${workspace.target.assets_count} / ${workspace.target.tasks_count}`"
+            :hint="`${workspace.target.hosts.length} 个子域主机`"
           />
         </div>
 
@@ -331,23 +585,77 @@ onMounted(async () => {
           @update:model-value="(v) => (workspaceTab = v as 'findings' | 'assets' | 'tasks')"
         />
 
-        <!-- 页签 1：去重漏洞库 -->
-        <Card v-if="workspaceTab === 'findings'" :padded="false" class="overflow-hidden">
+        <!-- 页签 1：目标漏洞库（扁平读时折叠 / 按任务分组 + 隐藏重复/误报切换 + 一键标记） -->
+        <Card v-if="workspaceTab === 'findings'" :padded="false" class="overflow-visible">
           <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-neutral-200 px-4 py-3">
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <ShieldAlert class="h-4 w-4 text-neutral-700" />
-              <span class="text-sm font-semibold text-neutral-950">目标去重漏洞库</span>
+              <span class="text-sm font-semibold text-neutral-950">目标漏洞列表</span>
               <Badge variant="slate" class="font-mono-code text-[11px]">
-                {{ filteredFindings.length }} / {{ workspace.findings.length }}
+                展示 {{ filteredFindings.length }} / 共 {{ workspace.findings.length }} 条
               </Badge>
+
+              <!-- 按任务分组 / 扁平列表 切换 -->
+              <div class="ml-1 inline-flex rounded-lg border border-neutral-300 bg-neutral-100 p-0.5 text-xs">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer"
+                  :class="
+                    findingViewMode === 'flat'
+                      ? 'bg-white text-neutral-950 shadow-xs'
+                      : 'text-neutral-600 hover:text-neutral-950'
+                  "
+                  @click="findingViewMode = 'flat'"
+                >
+                  <List class="h-3 w-3" />
+                  <span>扁平列表</span>
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer"
+                  :class="
+                    findingViewMode === 'by_task'
+                      ? 'bg-white text-neutral-950 shadow-xs'
+                      : 'text-neutral-600 hover:text-neutral-950'
+                  "
+                  @click="findingViewMode = 'by_task'"
+                >
+                  <Layers class="h-3 w-3" />
+                  <span>按任务分组</span>
+                </button>
+              </div>
             </div>
+
             <div class="flex flex-wrap items-center gap-2 text-xs">
+              <!-- 默认隐藏 duplicate / false_positive，可一键切换显示全部 -->
+              <button
+                type="button"
+                class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer"
+                :class="
+                  showAllTriaged
+                    ? 'border-neutral-900 bg-neutral-900 text-white'
+                    : 'border-neutral-300 bg-white text-neutral-700 hover:border-neutral-900'
+                "
+                @click="showAllTriaged = !showAllTriaged"
+              >
+                <Eye v-if="showAllTriaged" class="h-3.5 w-3.5" />
+                <EyeOff v-else class="h-3.5 w-3.5" />
+                <span>{{ showAllTriaged ? '已显示全部' : '隐藏重复/误报' }}</span>
+                <span
+                  v-if="hiddenTriagedCount > 0"
+                  class="rounded px-1 font-mono-code text-[10px]"
+                  :class="showAllTriaged ? 'bg-white/20 text-white' : 'bg-neutral-100 text-neutral-600'"
+                >
+                  {{ hiddenTriagedCount }}
+                </span>
+              </button>
+
               <div class="relative">
                 <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
                 <input
                   v-model="findingKeyword"
                   type="text"
-                  placeholder="搜索标题、入口、指纹..."
+                  placeholder="搜索标题、入口、指纹、任务..."
                   class="h-8 w-48 rounded-lg border border-neutral-300 bg-white pl-8 pr-2.5 text-xs text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none"
                 />
               </div>
@@ -359,6 +667,9 @@ onMounted(async () => {
                 <option value="open">未修复 (open)</option>
                 <option value="regressed">已回归 (regressed)</option>
                 <option value="fixed">已修复 (fixed)</option>
+                <option value="duplicate">重复 (duplicate)</option>
+                <option value="false_positive">误报 (false_positive)</option>
+                <option value="ignored">已忽略 (ignored)</option>
               </select>
               <select
                 v-model="findingSeverityFilter"
@@ -377,84 +688,357 @@ onMounted(async () => {
           <div v-if="!filteredFindings.length" class="p-8">
             <EmptyState
               :icon="ShieldCheck"
-              title="暂无匹配的中心化漏洞"
-              description="当前筛选条件下未找到已沉淀的去重漏洞记录。"
+              title="暂无匹配的漏洞记录"
+              :description="
+                hiddenTriagedCount > 0 && !showAllTriaged
+                  ? `当前隐藏了 ${hiddenTriagedCount} 条重复/误报记录，可点击右上角切换显示全部。`
+                  : '当前筛选条件下未找到漏洞记录。'
+              "
             />
           </div>
 
-          <div v-else class="divide-y divide-neutral-200">
+          <!-- 视图 A：扁平列表（同指纹读时折叠「另有 N 条疑似同类」，可展开一键标重复） -->
+          <div v-else-if="findingViewMode === 'flat'" class="divide-y divide-neutral-200">
             <div
-              v-for="f in filteredFindings"
-              :key="f.id"
-              class="px-4 py-3 transition-colors hover:bg-neutral-50/80"
+              v-for="group in foldedFindingGroups"
+              :key="group.key"
+              class="px-4 py-3 transition-colors hover:bg-neutral-50/70"
+              :class="isInactiveStatus(group.primary.status) && 'bg-neutral-50/70 opacity-60'"
             >
+              <!-- 主条目 -->
               <div class="flex flex-wrap items-start justify-between gap-2">
                 <button
                   type="button"
                   class="flex min-w-0 flex-1 flex-col gap-1 text-left cursor-pointer"
-                  @click="toggleFindingDetail(f)"
+                  @click="toggleFindingDetail(group.primary)"
                 >
                   <div class="flex flex-wrap items-center gap-2">
-                    <Badge :variant="severityMeta(f.severity).badge">
-                      {{ severityMeta(f.severity).label }}
+                    <Badge :variant="severityMeta(group.primary.severity).badge">
+                      {{ severityMeta(group.primary.severity).label }}
                     </Badge>
-                    <Badge :variant="findingStatusVariant(f.status)">
-                      {{ findingStatusLabel(f.status) }}
+                    <Badge :variant="findingStatusVariant(group.primary.status)">
+                      {{ findingStatusLabel(group.primary.status) }}
                     </Badge>
-                    <span class="text-sm font-medium text-neutral-950">{{ f.title }}</span>
+                    <span
+                      class="text-sm font-medium"
+                      :class="isInactiveStatus(group.primary.status) ? 'text-neutral-500 line-through' : 'text-neutral-950'"
+                    >
+                      {{ group.primary.title }}
+                    </span>
                   </div>
                   <div class="flex flex-wrap items-center gap-3 text-xs text-neutral-500">
-                    <span class="font-mono-code">{{ f.entry_point || `${f.host}${f.path}` }}</span>
-                    <span>验证 {{ f.verify_count }} 次</span>
-                    <span class="font-mono-code text-[11px] text-neutral-400">指纹 {{ f.fingerprint }}</span>
-                    <span>最近发现 {{ formatTime(f.last_seen_at) }}</span>
+                    <span class="font-mono-code">{{ group.primary.entry_point || `${group.primary.host}${group.primary.path}` }}</span>
+                    <span class="font-mono-code text-[11px] text-neutral-400">任务 {{ group.primary.source_task_id || group.primary.run_id }}</span>
+                    <span class="font-mono-code text-[11px] text-neutral-400">指纹 {{ group.primary.fingerprint }}</span>
+                    <span>最近发现 {{ formatTime(group.primary.last_seen_at) }}</span>
                   </div>
                 </button>
                 <div class="flex shrink-0 items-center gap-1.5">
                   <Button
-                    v-if="f.last_task_id || f.source_task_id"
+                    v-if="group.primary.source_task_id || group.primary.last_task_id"
                     variant="outline"
                     size="sm"
-                    @click="emit('openTask', f.last_task_id || f.source_task_id)"
+                    @click="emit('openTask', group.primary.source_task_id || group.primary.last_task_id)"
                   >
                     <span>查看任务</span>
                     <ExternalLink class="h-3 w-3" />
                   </Button>
+                  <!-- 处置菜单 -->
+                  <div class="relative" data-ws-triage-menu>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :disabled="triagingId === group.primary.id"
+                      @click="openTriageId = openTriageId === group.primary.id ? null : group.primary.id"
+                    >
+                      <span>{{ triagingId === group.primary.id ? '处置中' : '处置' }}</span>
+                      <ChevronDown class="h-3 w-3" />
+                    </Button>
+                    <div
+                      v-if="openTriageId === group.primary.id"
+                      class="absolute right-0 top-full z-30 mt-1 w-36 rounded-lg border border-neutral-200 bg-white py-1 text-left shadow-lg"
+                    >
+                      <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+                        @click="handleTriage(group.primary, 'duplicate')"
+                      >
+                        <span>标为重复</span>
+                        <span class="font-mono-code text-[10px] text-neutral-400">duplicate</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+                        @click="handleTriage(group.primary, 'false_positive')"
+                      >
+                        <span>标为误报</span>
+                        <span class="font-mono-code text-[10px] text-neutral-400">FP</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                        @click="handleTriage(group.primary, 'fixed')"
+                      >
+                        <span>标为已修复</span>
+                        <span class="font-mono-code text-[10px] text-emerald-500">fixed</span>
+                      </button>
+                      <div class="my-1 border-t border-neutral-100" />
+                      <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+                        @click="handleTriage(group.primary, 'open')"
+                      >
+                        <span>恢复未修复</span>
+                        <span class="font-mono-code text-[10px] text-neutral-400">open</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
 
               <!-- 展开详情：摘要、修复建议、状态变更审计 -->
               <div
-                v-if="expandedFindingId === f.id"
+                v-if="expandedFindingId === group.primary.id"
                 class="mt-3 space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 text-xs"
               >
                 <div class="grid gap-1 text-neutral-700 sm:grid-cols-2">
-                  <div><span class="text-neutral-500">归属主机：</span><span class="font-mono-code">{{ f.host }}</span></div>
-                  <div><span class="text-neutral-500">漏洞分类：</span><span class="font-mono-code">{{ f.vuln_type }}</span></div>
-                  <div><span class="text-neutral-500">首次发现：</span>{{ formatTime(f.first_seen_at) }}（{{ f.source_task_id }}）</div>
-                  <div><span class="text-neutral-500">最近确认：</span>{{ formatTime(f.last_seen_at) }}（{{ f.last_task_id }}）</div>
+                  <div><span class="text-neutral-500">归属主机：</span><span class="font-mono-code">{{ group.primary.host }}</span></div>
+                  <div><span class="text-neutral-500">漏洞分类：</span><span class="font-mono-code">{{ group.primary.vuln_type }}</span></div>
+                  <div><span class="text-neutral-500">来源任务：</span><span class="font-mono-code">{{ group.primary.source_task_id }}</span>（{{ formatTime(group.primary.first_seen_at) }}）</div>
+                  <div><span class="text-neutral-500">记录 ID：</span><span class="font-mono-code">{{ group.primary.id }}</span></div>
                 </div>
-                <div v-if="f.summary" class="text-neutral-700">
+                <div v-if="group.primary.summary" class="text-neutral-700">
                   <div class="font-medium text-neutral-900">分析摘要</div>
-                  <p class="mt-0.5 whitespace-pre-wrap leading-relaxed">{{ f.summary }}</p>
+                  <p class="mt-0.5 whitespace-pre-wrap leading-relaxed">{{ group.primary.summary }}</p>
                 </div>
-                <div v-if="f.remediation" class="text-neutral-700">
+                <div v-if="group.primary.remediation" class="text-neutral-700">
                   <div class="font-medium text-neutral-900">修复建议</div>
-                  <p class="mt-0.5 whitespace-pre-wrap leading-relaxed">{{ f.remediation }}</p>
+                  <p class="mt-0.5 whitespace-pre-wrap leading-relaxed">{{ group.primary.remediation }}</p>
                 </div>
-                <div v-if="f.status_history?.length" class="border-t border-neutral-200 pt-2">
+                <div v-if="group.primary.status_history?.length" class="border-t border-neutral-200 pt-2">
                   <div class="mb-1 flex items-center gap-1.5 font-medium text-neutral-900">
                     <History class="h-3.5 w-3.5 text-neutral-500" />
                     <span>状态变更历史</span>
                   </div>
                   <ul class="space-y-1 text-neutral-600">
-                    <li v-for="h in f.status_history" :key="h.id" class="flex flex-wrap items-center gap-2">
+                    <li v-for="h in group.primary.status_history" :key="h.id" class="flex flex-wrap items-center gap-2">
                       <span class="font-mono-code text-[11px] text-neutral-400">{{ formatTime(h.created_at) }}</span>
                       <span>{{ h.from_status || '新建' }} → {{ h.to_status }}</span>
                       <span v-if="h.reason" class="text-neutral-500">（{{ h.reason }}）</span>
-                      <span class="text-neutral-400">by {{ h.changed_by }}</span>
+                      <span v-if="h.changed_by || h.operator" class="text-neutral-400">by {{ h.operator || h.changed_by }}</span>
                     </li>
                   </ul>
+                </div>
+              </div>
+
+              <!-- 折叠提示：另有 N 条疑似同类，可展开并一键标记 -->
+              <div
+                v-if="group.siblings.length > 0"
+                class="mt-2.5 rounded-lg border border-amber-200/80 bg-amber-50/50 px-3 py-2 text-xs"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 font-medium text-amber-900 hover:text-amber-950 cursor-pointer"
+                    @click="toggleGroupExpand(group.key)"
+                  >
+                    <ChevronDown
+                      class="h-3.5 w-3.5 transition-transform"
+                      :class="expandedGroupKeys[group.key] && 'rotate-180'"
+                    />
+                    <span>另有 {{ group.siblings.length }} 条疑似同类</span>
+                    <span class="font-normal text-amber-700">（相同指纹，来自不同任务）</span>
+                  </button>
+                  <Button
+                    v-if="group.openSiblingsCount > 0"
+                    variant="outline"
+                    size="sm"
+                    class="h-6 border-amber-300 bg-white px-2 text-[11px] text-amber-900 hover:bg-amber-100"
+                    :disabled="triagingId === group.primary.id"
+                    @click="handleMarkAllSiblingsDuplicate(group)"
+                  >
+                    <CopyCheck class="h-3 w-3" />
+                    <span>一键标重复（{{ group.openSiblingsCount }}）</span>
+                  </Button>
+                </div>
+
+                <div v-if="expandedGroupKeys[group.key]" class="mt-2 divide-y divide-amber-200/60 border-t border-amber-200/70 pt-2">
+                  <div
+                    v-for="sib in group.siblings"
+                    :key="sib.id"
+                    class="flex flex-wrap items-center justify-between gap-2 py-1.5"
+                    :class="isInactiveStatus(sib.status) && 'opacity-60'"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <Badge :variant="severityMeta(sib.severity).badge" class="text-[10px]">
+                          {{ severityMeta(sib.severity).label }}
+                        </Badge>
+                        <Badge :variant="findingStatusVariant(sib.status)" class="text-[10px]">
+                          {{ findingStatusLabel(sib.status) }}
+                        </Badge>
+                        <span
+                          class="truncate font-medium"
+                          :class="isInactiveStatus(sib.status) ? 'text-neutral-500 line-through' : 'text-neutral-900'"
+                        >
+                          {{ sib.title }}
+                        </span>
+                      </div>
+                      <div class="mt-0.5 flex flex-wrap items-center gap-3 text-[11px] text-neutral-500">
+                        <span class="font-mono-code">任务 {{ sib.source_task_id || sib.run_id }}</span>
+                        <span>{{ formatTime(sib.last_seen_at || sib.created_at) }}</span>
+                        <span class="font-mono-code text-neutral-400">{{ sib.id }}</span>
+                      </div>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        v-if="normalizeStatus(sib.status) !== 'duplicate'"
+                        variant="outline"
+                        size="sm"
+                        class="h-7 px-2 text-[11px]"
+                        :disabled="triagingId === sib.id"
+                        @click="handleTriage(sib, 'duplicate', `一键标重复（归并至 ${group.primary.id}）`)"
+                      >
+                        <CopyCheck class="h-3 w-3" />
+                        <span>标重复</span>
+                      </Button>
+                      <Button
+                        v-else
+                        variant="outline"
+                        size="sm"
+                        class="h-7 px-2 text-[11px]"
+                        :disabled="triagingId === sib.id"
+                        @click="handleTriage(sib, 'open', '恢复未修复')"
+                      >
+                        <span>恢复 open</span>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        class="h-7 px-2 text-[11px]"
+                        :disabled="triagingId === sib.id"
+                        @click="handleTriage(sib, 'false_positive')"
+                      >
+                        <span>标误报</span>
+                      </Button>
+                      <button
+                        v-if="sib.source_task_id"
+                        type="button"
+                        class="text-[11px] text-neutral-600 hover:text-neutral-950 cursor-pointer"
+                        @click="emit('openTask', sib.source_task_id)"
+                      >
+                        任务 ↗
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 视图 B：按任务分组 -->
+          <div v-else class="divide-y divide-neutral-200">
+            <div v-for="tg in findingsByTaskGroups" :key="tg.taskId" class="bg-white">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 bg-neutral-50/80 px-4 py-2 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                  <Badge v-if="tg.status" :variant="taskStatusMeta(tg.status).badge" class="text-[10px]">
+                    {{ taskStatusMeta(tg.status).label }}
+                  </Badge>
+                  <span class="font-mono-code font-semibold text-neutral-900">{{ tg.taskId }}</span>
+                  <span class="font-mono-code text-neutral-500">{{ tg.targetUrl }}</span>
+                  <Badge variant="slate" class="font-mono-code text-[10px]">{{ tg.findings.length }} 条</Badge>
+                  <span v-if="tg.createdAt" class="text-neutral-400">{{ formatTime(tg.createdAt) }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 font-medium text-neutral-700 hover:text-neutral-950 cursor-pointer"
+                  @click="emit('openTask', tg.taskId)"
+                >
+                  <span>打开任务</span>
+                  <ExternalLink class="h-3 w-3" />
+                </button>
+              </div>
+              <div class="divide-y divide-neutral-100">
+                <div
+                  v-for="f in tg.findings"
+                  :key="f.id"
+                  class="flex flex-wrap items-start justify-between gap-2 px-4 py-2.5 transition-colors hover:bg-neutral-50/70"
+                  :class="isInactiveStatus(f.status) && 'bg-neutral-50/60 opacity-60'"
+                >
+                  <button
+                    type="button"
+                    class="flex min-w-0 flex-1 flex-col gap-1 text-left cursor-pointer"
+                    @click="toggleFindingDetail(f)"
+                  >
+                    <div class="flex flex-wrap items-center gap-2">
+                      <Badge :variant="severityMeta(f.severity).badge">
+                        {{ severityMeta(f.severity).label }}
+                      </Badge>
+                      <Badge :variant="findingStatusVariant(f.status)">
+                        {{ findingStatusLabel(f.status) }}
+                      </Badge>
+                      <span
+                        class="text-sm font-medium"
+                        :class="isInactiveStatus(f.status) ? 'text-neutral-500 line-through' : 'text-neutral-950'"
+                      >
+                        {{ f.title }}
+                      </span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3 text-xs text-neutral-500">
+                      <span class="font-mono-code">{{ f.entry_point || `${f.host}${f.path}` }}</span>
+                      <span class="font-mono-code text-[11px] text-neutral-400">指纹 {{ f.fingerprint }}</span>
+                      <span>{{ formatTime(f.last_seen_at || f.created_at) }}</span>
+                    </div>
+                  </button>
+                  <div class="relative shrink-0" data-ws-triage-menu>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :disabled="triagingId === f.id"
+                      @click="openTriageId = openTriageId === f.id ? null : f.id"
+                    >
+                      <span>{{ triagingId === f.id ? '处置中' : '处置' }}</span>
+                      <ChevronDown class="h-3 w-3" />
+                    </Button>
+                    <div
+                      v-if="openTriageId === f.id"
+                      class="absolute right-0 top-full z-30 mt-1 w-36 rounded-lg border border-neutral-200 bg-white py-1 text-left shadow-lg"
+                    >
+                      <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+                        @click="handleTriage(f, 'duplicate')"
+                      >
+                        <span>标为重复</span>
+                        <span class="font-mono-code text-[10px] text-neutral-400">duplicate</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+                        @click="handleTriage(f, 'false_positive')"
+                      >
+                        <span>标为误报</span>
+                        <span class="font-mono-code text-[10px] text-neutral-400">FP</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                        @click="handleTriage(f, 'fixed')"
+                      >
+                        <span>标为已修复</span>
+                        <span class="font-mono-code text-[10px] text-emerald-500">fixed</span>
+                      </button>
+                      <div class="my-1 border-t border-neutral-100" />
+                      <button
+                        type="button"
+                        class="flex w-full items-center justify-between px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+                        @click="handleTriage(f, 'open')"
+                      >
+                        <span>恢复未修复</span>
+                        <span class="font-mono-code text-[10px] text-neutral-400">open</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -556,7 +1140,7 @@ onMounted(async () => {
     <template v-else>
       <PageHeader
         title="目标工作区"
-        description="按主域名归并管理同站点及其子域资产、去重漏洞库与历史评估任务，支持二次评估自动继承历史基线"
+        description="按主域名归并管理同站点及其子域资产、跨任务漏洞库与历史评估任务，支持二次评估自动继承历史基线"
       >
         <template #actions>
           <Button variant="outline" size="sm" :disabled="loading" @click="loadTargets">
@@ -568,8 +1152,8 @@ onMounted(async () => {
 
       <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="受管目标（主域名）" :value="totalStats.targets" hint="同主域名子域自动归并" />
-        <StatCard label="沉淀 URL 资产" :value="totalStats.assets" hint="跨任务按目标隔离复用" />
-        <StatCard label="未修复漏洞（Open）" :value="totalStats.openFindings" hint="按指纹去重汇总" />
+        <StatCard label="沉淀 URL 资产" :value="totalStats.assets" hint="跨任务按目标无损合并" />
+        <StatCard label="未修复漏洞（Open）" :value="totalStats.openFindings" hint="排除重复与误报实时统计" />
         <StatCard label="累计评估任务" :value="totalStats.tasks" hint="全部可追溯历史任务" />
       </div>
 
@@ -596,7 +1180,7 @@ onMounted(async () => {
         <EmptyState
           :icon="Crosshair"
           title="暂无目标工作区数据"
-          description="创建并运行评估任务后，系统将自动按主域名沉淀资产、去重漏洞与历史结论。"
+          description="创建并运行评估任务后，系统将自动按主域名沉淀资产、漏洞记录与历史结论。"
         />
       </Card>
 

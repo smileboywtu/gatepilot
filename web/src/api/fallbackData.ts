@@ -240,6 +240,9 @@ export const RETEST_STATUS_META: Record<
   fixed: { label: '已修复', badge: 'emerald' },
   open: { label: '仍存在', badge: 'coral' },
   regressed: { label: '已回归', badge: 'amber' },
+  duplicate: { label: '重复', badge: 'slate' },
+  false_positive: { label: '误报', badge: 'slate' },
+  ignored: { label: '已忽略', badge: 'slate' },
 }
 
 export const TODO_STATUS_META: Record<
