@@ -654,6 +654,103 @@ func TestAgentTracePersistenceAndIsolation(t *testing.T) {
 	}
 }
 
+func TestTaskTerminalSettlementAllPaths(t *testing.T) {
+	ctx := context.Background()
+
+	runCase := func(name string, trigger func(r *TaskRunner), wantStatus TaskStatus) {
+		t.Run(name, func(t *testing.T) {
+			store := db.NewMemStore()
+			mgr := NewManager(ManagerConfig{Store: store})
+			task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+				TargetURL: "https://settle.acme.test",
+			})
+			if err != nil {
+				t.Fatalf("CreateTask failed: %v", err)
+			}
+			runner, _ := mgr.getRunner(task.ID)
+
+			// Seed active running state: zombie running intent node, mixed todos, and a pending approval.
+			runner.mu.Lock()
+			runner.task.Status = TaskStatusRunning
+			runner.nodes = append(runner.nodes,
+				ExplorationNode{ID: "int_run", TaskID: task.ID, NodeType: NodeTypeIntent, Label: "探测注册", Status: "running"},
+				ExplorationNode{ID: "int_done", TaskID: task.ID, NodeType: NodeTypeIntent, Label: "已完成探测", Status: "done"},
+			)
+			runner.task.TodoList = []TodoItem{
+				{ID: "td_1", Title: "已完成待办", Status: "done"},
+				{ID: "td_2", Title: "进行中待办", Status: "in_progress"},
+				{ID: "td_3", Title: "待执行待办", Status: "pending"},
+			}
+			runner.mu.Unlock()
+
+			ch := runner.registerPendingApproval(ApprovalRecord{
+				ID:        "apr_settle_1",
+				TaskID:    task.ID,
+				ToolName:  "http_probe",
+				Status:    "pending",
+				RiskReason: "high risk test",
+				CreatedAt: time.Now().UTC(),
+			})
+
+			trigger(runner)
+
+			// 1) Approval channel must be unblocked with reject decision.
+			select {
+			case dec := <-ch:
+				if dec.Decision != "reject" {
+					t.Fatalf("expected reject decision on terminal settlement, got %+v", dec)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("pending approval channel was not unblocked on terminal settlement")
+			}
+
+			// 2) Verify nodes, todos, approvals, and task status.
+			runner.mu.RLock()
+			gotStatus := runner.task.Status
+			nodeStatuses := map[string]string{}
+			for _, n := range runner.nodes {
+				nodeStatuses[n.ID] = n.Status
+			}
+			todoStatuses := map[string]string{}
+			for _, td := range runner.task.TodoList {
+				todoStatuses[td.ID] = td.Status
+			}
+			pendingAprLeft := 0
+			for _, a := range runner.approvals {
+				if a.Status == "pending" {
+					pendingAprLeft++
+				}
+			}
+			runner.mu.RUnlock()
+
+			if gotStatus != wantStatus {
+				t.Fatalf("expected task status %q, got %q", wantStatus, gotStatus)
+			}
+			if nodeStatuses["int_run"] != "cancelled" || nodeStatuses["int_done"] != "done" {
+				t.Fatalf("unexpected intent node settlement: %+v", nodeStatuses)
+			}
+			if todoStatuses["td_1"] != "done" || todoStatuses["td_2"] != "skipped" || todoStatuses["td_3"] != "skipped" {
+				t.Fatalf("unexpected todo settlement: %+v", todoStatuses)
+			}
+			if pendingAprLeft != 0 {
+				t.Fatalf("expected 0 pending approvals left, got %d", pendingAprLeft)
+			}
+		})
+	}
+
+	runCase("finishTask", func(r *TaskRunner) {
+		r.finishTask(TaskStatusCompleted, TerminalReasonGoalProven, "", "done")
+	}, TaskStatusCompleted)
+
+	runCase("triggerGracefulWrapup", func(r *TaskRunner) {
+		r.triggerGracefulWrapup(TerminalReasonTimeoutWrapup, "超时收尾", "graceful")
+	}, TaskStatusCompleted)
+
+	runCase("stop", func(r *TaskRunner) {
+		_ = r.stop()
+	}, TaskStatusStopped)
+}
+
 func TestDomainToolsTrafficQueryAndBindFinding(t *testing.T) {
 	ctx := context.Background()
 	store := db.NewMemStore()

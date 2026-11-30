@@ -1095,6 +1095,69 @@ func (r *TaskRunner) cancelPendingApproval(approvalID, note string) {
 	r.manager.approvalMu.Unlock()
 }
 
+// cancelAllPendingApprovals closes every pending approval belonging to this task
+// when the task terminates (completed / stopped / failed / wrapup), unblocking
+// any waiting worker goroutines and ensuring no stale countdown lingers in UI.
+func (r *TaskRunner) cancelAllPendingApprovals(note string) int {
+	if r == nil || r.manager == nil {
+		return 0
+	}
+	r.mu.RLock()
+	taskID := r.task.ID
+	r.mu.RUnlock()
+	if taskID == "" {
+		return 0
+	}
+	if strings.TrimSpace(note) == "" {
+		note = "任务已结束，系统自动关闭挂起审批"
+	}
+
+	now := time.Now().UTC()
+	settled := make([]ApprovalRecord, 0)
+	chans := make([]chan approvalDecision, 0)
+
+	r.manager.approvalMu.Lock()
+	for id, pa := range r.manager.pendingApprovals {
+		if pa.record.TaskID != taskID {
+			continue
+		}
+		delete(r.manager.pendingApprovals, id)
+		rec := pa.record
+		rec.Status = "rejected"
+		rec.DecisionBy = "engine"
+		rec.DecisionNote = note
+		rec.DecidedAt = &now
+		r.manager.approvalRecords[id] = rec
+		settled = append(settled, rec)
+		if pa.ch != nil {
+			chans = append(chans, pa.ch)
+		}
+	}
+	// Also settle any persisted pending records for this task that aren't in pendingApprovals.
+	for id, rec := range r.manager.approvalRecords {
+		if rec.TaskID == taskID && rec.Status == "pending" {
+			rec.Status = "rejected"
+			rec.DecisionBy = "engine"
+			rec.DecisionNote = note
+			rec.DecidedAt = &now
+			r.manager.approvalRecords[id] = rec
+			settled = append(settled, rec)
+		}
+	}
+	r.manager.approvalMu.Unlock()
+
+	for _, ch := range chans {
+		select {
+		case ch <- approvalDecision{Decision: "reject", Note: note}:
+		default:
+		}
+	}
+	for _, rec := range settled {
+		r.upsertApprovalRecord(rec)
+	}
+	return len(settled)
+}
+
 func (r *TaskRunner) recordFinalApproval(rec ApprovalRecord) {
 	r.upsertApprovalRecord(rec)
 	r.manager.approvalMu.Lock()

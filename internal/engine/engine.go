@@ -1834,11 +1834,16 @@ func (r *TaskRunner) triggerGracefulWrapup(reason, title, detail string) {
 		r.task.TerminalReason = reason
 		r.task.WrapupSummary = summary
 		r.task.FinishedAt = &finNow
+		r.settleTerminalStateLocked(finNow)
 		if r.guard != nil {
 			r.task.RequestsUsed = r.guard.Used()
 		}
 		r.task.Score = computeDefenseScore(r.findings)
+		taskSnapWrapup := r.task
 		r.mu.Unlock()
+
+		r.cancelAllPendingApprovals("任务已优雅收尾结束，系统自动关闭挂起审批")
+		r.persistTerminalRun(taskSnapWrapup, finNow)
 
 		r.emitBroadcast("success", "wrapup", "任务优雅收尾完成", summary, "engine")
 		r.manager.publish(ActivityEvent{
@@ -2208,15 +2213,25 @@ func (r *TaskRunner) stop() error {
 		r.resumeCh = nil
 		r.paused = false
 	}
+	now := time.Now().UTC()
+	var taskSnapStop Task
+	didStop := false
 	if r.task.Status == TaskStatusRunning || r.task.Status == TaskStatusPaused || r.task.Status == TaskStatusWrappingUp {
 		r.task.Status = TaskStatusStopped
 		r.task.TerminalReason = TerminalReasonManualStop
-		now := time.Now().UTC()
 		r.task.FinishedAt = &now
+		if r.guard != nil {
+			r.task.RequestsUsed = r.guard.Used()
+		}
+		r.task.Score = computeDefenseScore(r.findings)
+		r.settleTerminalStateLocked(now)
+		taskSnapStop = r.task
+		didStop = true
 	}
 	taskID := r.task.ID
 	r.mu.Unlock()
 
+	r.cancelAllPendingApprovals("任务已手动停止，系统自动关闭挂起审批")
 	if deadlineCancel != nil {
 		deadlineCancel()
 	}
@@ -2227,6 +2242,14 @@ func (r *TaskRunner) stop() error {
 		workerCancel()
 	}
 	r.wg.Wait()
+
+	if didStop {
+		r.mu.Lock()
+		r.settleTerminalStateLocked(now)
+		taskSnapStop = r.task
+		r.mu.Unlock()
+		r.persistTerminalRun(taskSnapStop, now)
+	}
 
 	r.emitBroadcast("warn", "lifecycle", "任务已手动停止", "人工触发停止操作，全部 Worker 已安全退出", "engine")
 	r.manager.publish(ActivityEvent{
@@ -4927,13 +4950,7 @@ func (r *TaskRunner) finishTask(status TaskStatus, terminalReason, errMsg, messa
 		r.task.WrapupSummary = summary
 	}
 	r.task.FinishedAt = &now
-	// Settle any leftover in-flight intent nodes so finished tasks never retain zombie "running" edges.
-	for i := range r.nodes {
-		if r.nodes[i].NodeType == NodeTypeIntent &&
-			(r.nodes[i].Status == "running" || r.nodes[i].Status == "in_progress" || r.nodes[i].Status == "queued") {
-			r.nodes[i].Status = "cancelled"
-		}
-	}
+	r.settleTerminalStateLocked(now)
 	if r.guard != nil {
 		r.task.RequestsUsed = r.guard.Used()
 	}
@@ -4945,40 +4962,8 @@ func (r *TaskRunner) finishTask(status TaskStatus, terminalReason, errMsg, messa
 	taskSnapFinish := r.task
 	r.mu.Unlock()
 
-	if r.manager.store != nil {
-		fCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		startedAt := taskSnapFinish.CreatedAt
-		if taskSnapFinish.StartedAt != nil && !taskSnapFinish.StartedAt.IsZero() {
-			startedAt = *taskSnapFinish.StartedAt
-		}
-		_, _ = r.manager.store.UpsertAssessmentRun(fCtx, db.AssessmentRunRecord{
-			ID:           taskID,
-			ProjectID:    nonEmptyStr(taskSnapFinish.ProjectID, defaultGlobalProjectID),
-			Status:       string(status),
-			Score:        taskSnapFinish.Score,
-			RequestsUsed: taskSnapFinish.RequestsUsed,
-			StartedAt:    startedAt,
-			FinishedAt:   &now,
-		})
-		if md := taskSnapFinish.MainDomain; md != "" {
-			tid := taskSnapFinish.TargetID
-			if tid == "" {
-				tid = db.DeterministicTargetID(md)
-			}
-			_, host := db.ExtractMainDomain(taskSnapFinish.TargetURL)
-			_, _, _ = r.manager.store.UpsertTarget(fCtx, db.TargetRecord{
-				ID:          tid,
-				MainDomain:  md,
-				Company:     taskSnapFinish.Company,
-				Hosts:       collectHostsForMainDomain(md, host, taskSnapFinish.AllowedHosts),
-				LastSeenAt:  now,
-				LastTaskID:  taskID,
-				LastScore:   taskSnapFinish.Score,
-				LastSummary: taskSnapFinish.WrapupSummary,
-			})
-		}
-		fCancel()
-	}
+	r.cancelAllPendingApprovals("任务已结束，系统自动关闭挂起审批")
+	r.persistTerminalRun(taskSnapFinish, now)
 
 	if deadlineCancel != nil {
 		deadlineCancel()
@@ -5009,6 +4994,97 @@ func (r *TaskRunner) finishTask(status TaskStatus, terminalReason, errMsg, messa
 		Data:      map[string]any{"status": status, "error": errMsg, "terminal_reason": terminalReason},
 		Timestamp: now,
 	})
+}
+
+// settleTerminalStateLocked cleans up all in-memory transient task artifacts
+// whenever a task reaches any terminal status (completed / stopped / failed).
+// Must be called with r.mu held.
+func (r *TaskRunner) settleTerminalStateLocked(now time.Time) {
+	// 1. Settle any leftover in-flight intent nodes so finished tasks never retain zombie "running" edges.
+	for i := range r.nodes {
+		if r.nodes[i].NodeType == NodeTypeIntent &&
+			(r.nodes[i].Status == "running" || r.nodes[i].Status == "in_progress" || r.nodes[i].Status == "queued") {
+			r.nodes[i].Status = "cancelled"
+		}
+	}
+
+	// 2. Settle unfinished Planner todos (pending / in_progress -> skipped) so no stale active items remain.
+	for i := range r.task.TodoList {
+		st := strings.ToLower(strings.TrimSpace(r.task.TodoList[i].Status))
+		if st == "pending" || st == "in_progress" || st == "" {
+			r.task.TodoList[i].Status = "skipped"
+			if strings.TrimSpace(r.task.TodoList[i].Notes) == "" {
+				r.task.TodoList[i].Notes = "任务已结束，未执行项自动收口"
+			} else if !strings.Contains(r.task.TodoList[i].Notes, "自动收口") {
+				r.task.TodoList[i].Notes += "（任务已结束，自动收口）"
+			}
+			r.task.TodoList[i].UpdatedAt = now
+		}
+	}
+
+	// 3. Clear active worker handles and counters.
+	for k := range r.activeWorks {
+		delete(r.activeWorks, k)
+	}
+	r.activeWorkers = 0
+
+	// 4. Settle any leftover pending approval records mirrored on the runner.
+	for i := range r.approvals {
+		if r.approvals[i].Status == "pending" {
+			r.approvals[i].Status = "rejected"
+			r.approvals[i].DecisionBy = "engine"
+			r.approvals[i].DecisionNote = "任务已结束，系统自动关闭挂起审批"
+			t := now
+			r.approvals[i].DecidedAt = &t
+		}
+	}
+}
+
+// persistTerminalRun writes the final assessment run & target summary to the store
+// and triggers a persisted state snapshot so terminal state survives restarts.
+func (r *TaskRunner) persistTerminalRun(taskSnap Task, now time.Time) {
+	if r == nil || r.manager == nil {
+		return
+	}
+	if r.manager.store != nil {
+		fCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		startedAt := taskSnap.CreatedAt
+		if taskSnap.StartedAt != nil && !taskSnap.StartedAt.IsZero() {
+			startedAt = *taskSnap.StartedAt
+		}
+		_, _ = r.manager.store.UpsertAssessmentRun(fCtx, db.AssessmentRunRecord{
+			ID:           taskSnap.ID,
+			ProjectID:    nonEmptyStr(taskSnap.ProjectID, defaultGlobalProjectID),
+			Status:       string(taskSnap.Status),
+			Score:        taskSnap.Score,
+			RequestsUsed: taskSnap.RequestsUsed,
+			StartedAt:    startedAt,
+			FinishedAt:   &now,
+		})
+		if md := taskSnap.MainDomain; md != "" {
+			tid := taskSnap.TargetID
+			if tid == "" {
+				tid = db.DeterministicTargetID(md)
+			}
+			_, host := db.ExtractMainDomain(taskSnap.TargetURL)
+			_, _, _ = r.manager.store.UpsertTarget(fCtx, db.TargetRecord{
+				ID:          tid,
+				MainDomain:  md,
+				Company:     taskSnap.Company,
+				Hosts:       collectHostsForMainDomain(md, host, taskSnap.AllowedHosts),
+				LastSeenAt:  now,
+				LastTaskID:  taskSnap.ID,
+				LastScore:   taskSnap.Score,
+				LastSummary: taskSnap.WrapupSummary,
+			})
+		}
+		fCancel()
+	}
+	if r.manager.persistenceEnabled() {
+		go func() {
+			_ = r.manager.SavePersistedState()
+		}()
+	}
 }
 
 func (r *TaskRunner) syncRequestsUsed() {
