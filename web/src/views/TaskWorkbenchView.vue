@@ -2716,6 +2716,7 @@ onBeforeUnmount(() => {
         :nodes="graphData.nodes"
         :edges="graphData.edges"
         :anchors="graphData.anchors"
+        :task-status="task?.status"
         @open-traffic="openTrafficById"
       />
 

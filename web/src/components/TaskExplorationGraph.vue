@@ -32,7 +32,13 @@ const props = defineProps<{
   edges: ExplorationEdge[]
   anchors: GraphAnchor[]
   rootLabel?: string
+  taskStatus?: string
 }>()
+
+const isTaskActive = computed(() => {
+  const s = (props.taskStatus || '').toLowerCase().trim()
+  return !s || s === 'running' || s === 'wrapping_up'
+})
 
 const emit = defineEmits<{
   openTraffic: [trafficId: string]
@@ -115,7 +121,7 @@ function isGoalProven(node: ExplorationNode): boolean {
 }
 
 function isIntentRunning(node: ExplorationNode | null): boolean {
-  if (!node) return false
+  if (!node || !isTaskActive.value) return false
   const k = normalizeNodeKind(node)
   if (k !== 'intent') return false
   const s = String(node.status || node.data?.status || '').toLowerCase().trim()
@@ -313,7 +319,11 @@ const layouted = computed(() => {
       data: {
         kind: item.kind,
         label: item.label,
-        status: item.raw?.status || '',
+        status:
+          !isTaskActive.value &&
+          (item.raw?.status === 'running' || item.raw?.status === 'in_progress')
+            ? 'cancelled'
+            : item.raw?.status || '',
         running: runningNodeIds.has(item.id),
         raw: item.raw,
         dimmed,

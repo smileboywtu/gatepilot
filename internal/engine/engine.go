@@ -4927,6 +4927,13 @@ func (r *TaskRunner) finishTask(status TaskStatus, terminalReason, errMsg, messa
 		r.task.WrapupSummary = summary
 	}
 	r.task.FinishedAt = &now
+	// Settle any leftover in-flight intent nodes so finished tasks never retain zombie "running" edges.
+	for i := range r.nodes {
+		if r.nodes[i].NodeType == NodeTypeIntent &&
+			(r.nodes[i].Status == "running" || r.nodes[i].Status == "in_progress" || r.nodes[i].Status == "queued") {
+			r.nodes[i].Status = "cancelled"
+		}
+	}
 	if r.guard != nil {
 		r.task.RequestsUsed = r.guard.Used()
 	}
