@@ -4,6 +4,7 @@ import { Bot, Command, MessageCircleQuestion, Send, Sparkles, User, Zap } from '
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import { sendMainAgentChat } from '@/api/client'
 import { formatTime } from '@/lib/utils'
 import type { ChatMessage } from '@/api/types'
@@ -160,7 +161,8 @@ async function handleSend() {
             <span class="font-mono-code text-[10px] text-slate-500">{{ formatTime(msg.created_at) }}</span>
           </div>
 
-          <div class="whitespace-pre-wrap">{{ msg.content }}</div>
+          <div v-if="msg.role === 'user'" class="whitespace-pre-wrap">{{ msg.content }}</div>
+          <MarkdownContent v-else :content="msg.content" />
 
           <!-- 已执行动作标签（actions_taken） -->
           <div

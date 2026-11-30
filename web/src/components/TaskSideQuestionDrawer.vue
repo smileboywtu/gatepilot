@@ -13,6 +13,7 @@ import {
 import Drawer from '@/components/ui/Drawer.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import { askTaskQuestion, getTaskQA } from '@/api/client'
 import { formatTime } from '@/lib/utils'
 import type { TaskQAItem } from '@/api/types'
@@ -220,7 +221,7 @@ watch(
                     {{ formatTime(item.created_at) }}
                   </span>
                 </div>
-                <div class="whitespace-pre-wrap leading-relaxed text-slate-200">{{ item.answer }}</div>
+                <MarkdownContent :content="item.answer" />
               </div>
             </div>
           </div>

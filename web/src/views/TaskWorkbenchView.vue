@@ -50,6 +50,7 @@ import TaskSideQuestionDrawer from '@/components/TaskSideQuestionDrawer.vue'
 import TaskGoalsConstraintsPanel from '@/components/TaskGoalsConstraintsPanel.vue'
 import TaskApprovalsPanel from '@/components/TaskApprovalsPanel.vue'
 import TaskAgentsConsole from '@/components/TaskAgentsConsole.vue'
+import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import {
   getAssetGraph,
   getLLMUsage,
@@ -2504,8 +2505,8 @@ onBeforeUnmount(() => {
                   <span>{{ copiedField === 'think' ? '已复制' : '复制' }}</span>
                 </Button>
               </div>
-              <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4 text-xs leading-relaxed text-slate-200 whitespace-pre-wrap">
-                {{ selectedExecution.summary || selectedExecution.detail || selectedExecution.title }}
+              <div class="rounded-xl border border-[#1E293B] bg-[#0F172A]/85 p-4">
+                <MarkdownContent :content="selectedExecution.summary || selectedExecution.detail || selectedExecution.title" />
               </div>
             </div>
           </template>
