@@ -40,6 +40,7 @@ import {
   updateLLMProfile,
 } from '@/api/client'
 import { REASONING_EFFORT_META } from '@/api/fallbackData'
+import { formatTokens, formatTokensWithExact } from '@/lib/format'
 import type {
   LLMModelOption,
   LLMProfile,
@@ -73,12 +74,6 @@ const usage = ref<LLMUsageResponse>({
   by_model: [],
   by_role: [],
 })
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
-}
 
 const testingId = ref<string | null>(null)
 const activatingId = ref<string | null>(null)
@@ -540,16 +535,19 @@ onMounted(() => {
         <StatCard
           label="总 Token 消耗"
           :value="formatTokens(usage.total.total_tokens)"
+          :value-title="formatTokensWithExact(usage.total.total_tokens)"
           hint="累计 Prompt + Completion"
         />
         <StatCard
           label="输入 Prompt Tokens"
           :value="formatTokens(usage.total.prompt_tokens)"
+          :value-title="formatTokensWithExact(usage.total.prompt_tokens)"
           tone="emerald"
         />
         <StatCard
           label="输出 Completion Tokens"
           :value="formatTokens(usage.total.completion_tokens)"
+          :value-title="formatTokensWithExact(usage.total.completion_tokens)"
           tone="amber"
         />
       </div>
@@ -581,9 +579,24 @@ onMounted(() => {
               {{ row.requests }}
               <span v-if="row.failed_requests > 0" class="text-red-600"> / {{ row.failed_requests }}</span>
             </td>
-            <td class="px-3.5 py-2.5 text-right font-mono-code text-emerald-700">{{ row.prompt_tokens.toLocaleString() }}</td>
-            <td class="px-3.5 py-2.5 text-right font-mono-code text-amber-700">{{ row.completion_tokens.toLocaleString() }}</td>
-            <td class="px-3.5 py-2.5 text-right font-mono-code font-semibold text-neutral-950">{{ row.total_tokens.toLocaleString() }}</td>
+            <td
+              class="px-3.5 py-2.5 text-right font-mono-code text-emerald-700 tabular-nums"
+              :title="formatTokensWithExact(row.prompt_tokens)"
+            >
+              {{ formatTokens(row.prompt_tokens) }}
+            </td>
+            <td
+              class="px-3.5 py-2.5 text-right font-mono-code text-amber-700 tabular-nums"
+              :title="formatTokensWithExact(row.completion_tokens)"
+            >
+              {{ formatTokens(row.completion_tokens) }}
+            </td>
+            <td
+              class="px-3.5 py-2.5 text-right font-mono-code font-semibold text-neutral-950 tabular-nums"
+              :title="formatTokensWithExact(row.total_tokens)"
+            >
+              {{ formatTokens(row.total_tokens) }}
+            </td>
             <td class="px-3.5 py-2.5 text-right font-mono-code text-neutral-500">{{ Math.round(row.avg_latency_ms || 0) }} ms</td>
           </tr>
         </tbody>
@@ -722,13 +735,21 @@ onMounted(() => {
               </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-neutral-500">Max Tokens</span>
-                <span class="font-mono-code text-neutral-800">
-                  {{ profile.max_tokens > 0 ? profile.max_tokens.toLocaleString() : '不限制（默认）' }}
+                <span
+                  class="font-mono-code text-neutral-800 tabular-nums"
+                  :title="profile.max_tokens > 0 ? formatTokensWithExact(profile.max_tokens) : '不限制（默认）'"
+                >
+                  {{ profile.max_tokens > 0 ? formatTokens(profile.max_tokens) : '不限制（默认）' }}
                 </span>
               </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-neutral-500">上下文窗口</span>
-                <span class="font-mono-code text-neutral-800">{{ (profile.context_window || 128000).toLocaleString() }}</span>
+                <span
+                  class="font-mono-code text-neutral-800 tabular-nums"
+                  :title="formatTokensWithExact(profile.context_window || 128000)"
+                >
+                  {{ formatTokens(profile.context_window || 128000) }}
+                </span>
               </div>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-neutral-500">接口地址</span>

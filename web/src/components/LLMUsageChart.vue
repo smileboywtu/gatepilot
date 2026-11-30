@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
 import { useTheme } from '@/lib/themes'
+import { formatTokens, formatTokensWithExact } from '@/lib/format'
 import type { LLMUsageByModel } from '@/api/types'
 
 const { currentTheme } = useTheme()
@@ -12,6 +13,21 @@ const props = defineProps<{
 
 const chartRef = ref<HTMLDivElement | null>(null)
 let instance: echarts.ECharts | null = null
+
+interface TooltipSeriesParam {
+  axisValueLabel?: string
+  seriesName?: string
+  value?: number
+  marker?: string
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
 
 function renderChart() {
   if (!chartRef.value) return
@@ -24,6 +40,8 @@ function renderChart() {
   const labels = list.map((item) => item.profile_name || item.model)
   const promptData = list.map((item) => item.prompt_tokens)
   const completionData = list.map((item) => item.completion_tokens)
+  const totalPrompt = list.reduce((sum, item) => sum + (item.prompt_tokens || 0), 0)
+  const totalCompletion = list.reduce((sum, item) => sum + (item.completion_tokens || 0), 0)
 
   instance.setOption({
     backgroundColor: 'transparent',
@@ -31,12 +49,35 @@ function renderChart() {
       trigger: 'axis',
       axisPointer: {
         type: 'shadow',
-        shadowStyle: { color: currentTheme.value.isDark ? 'rgba(255,255,255,0.05)' : 'rgba(24, 24, 27, 0.05)' },
+        shadowStyle: {
+          color: currentTheme.value.isDark ? 'rgba(255,255,255,0.05)' : 'rgba(24, 24, 27, 0.05)',
+        },
       },
       backgroundColor: c.tooltipBg,
       borderColor: c.tooltipBorder,
       borderWidth: 1,
       textStyle: { color: c.tooltipText, fontSize: 12 },
+      formatter: (rawParams: unknown) => {
+        const params = (Array.isArray(rawParams) ? rawParams : [rawParams]) as TooltipSeriesParam[]
+        if (!params.length) return ''
+        const title = escapeHtml(String(params[0]?.axisValueLabel ?? ''))
+        let sum = 0
+        const lines = params.map((p) => {
+          const val = Number(p.value) || 0
+          sum += val
+          return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:4px;">
+            <span>${p.marker || ''}${escapeHtml(p.seriesName || '')}</span>
+            <span style="font-family:var(--font-mono);font-weight:500;">${escapeHtml(formatTokensWithExact(val))}</span>
+          </div>`
+        })
+        lines.push(
+          `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:6px;padding-top:6px;border-top:1px solid ${c.border};font-weight:600;">
+            <span>合计</span>
+            <span style="font-family:var(--font-mono);">${escapeHtml(formatTokensWithExact(sum))}</span>
+          </div>`,
+        )
+        return `<div style="font-weight:600;margin-bottom:2px;">${title}</div>${lines.join('')}`
+      },
     },
     legend: {
       top: 0,
@@ -44,6 +85,11 @@ function renderChart() {
       textStyle: { color: c.textMuted, fontSize: 12 },
       itemWidth: 10,
       itemHeight: 10,
+      formatter: (name: string) => {
+        if (name === '输入 Token') return `输入 Token (${formatTokens(totalPrompt)})`
+        if (name === '输出 Token') return `输出 Token (${formatTokens(totalCompletion)})`
+        return name
+      },
     },
     grid: { left: 10, right: 14, top: 32, bottom: 10, containLabel: true },
     xAxis: {
@@ -55,7 +101,11 @@ function renderChart() {
     },
     yAxis: {
       type: 'value',
-      axisLabel: { color: c.textMuted, fontSize: 12 },
+      axisLabel: {
+        color: c.textMuted,
+        fontSize: 12,
+        formatter: (value: number) => formatTokens(value),
+      },
       splitLine: { lineStyle: { color: c.grid, type: 'dashed' } },
     },
     series: [

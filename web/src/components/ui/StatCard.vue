@@ -8,6 +8,7 @@ const props = withDefaults(
   defineProps<{
     label: string
     value: string | number
+    valueTitle?: string
     hint?: string
     tone?: Tone
     active?: boolean
@@ -15,6 +16,7 @@ const props = withDefaults(
     class?: string
   }>(),
   {
+    valueTitle: '',
     hint: '',
     tone: 'default',
     active: false,
@@ -66,7 +68,10 @@ const valueClass = computed(() => {
         <slot name="icon" />
       </span>
     </div>
-    <div :class="cn('mt-2 font-mono-code text-[28px] leading-tight font-semibold tracking-[-0.02em] tabular-nums', valueClass)">
+    <div
+      :title="valueTitle || undefined"
+      :class="cn('mt-2 font-mono-code text-[28px] leading-tight font-semibold tracking-[-0.02em] tabular-nums', valueClass)"
+    >
       {{ value }}
     </div>
     <div v-if="hint || $slots.footer" class="mt-2 text-xs text-neutral-500">

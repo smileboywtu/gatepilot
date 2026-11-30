@@ -39,6 +39,7 @@ import {
   getTemplateName,
 } from '@/api/fallbackData'
 import { formatTime } from '@/lib/utils'
+import { formatTokens, formatTokensWithExact } from '@/lib/format'
 import type { BroadcastItem, Finding, LLMUsageResponse, Task, TestTemplate } from '@/api/types'
 
 defineProps<{
@@ -79,12 +80,6 @@ const llmUsage = ref<LLMUsageResponse>({
   by_model: [],
   by_role: [],
 })
-
-function formatNumber(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
-}
 
 async function loadDashboard() {
   loading.value = true
@@ -227,7 +222,8 @@ defineExpose({ refresh: loadDashboard })
 
       <StatCard
         label="LLM 总 Token 消耗"
-        :value="formatNumber(llmUsage.total.total_tokens)"
+        :value="formatTokens(llmUsage.total.total_tokens)"
+        :value-title="`总 Token：${formatTokensWithExact(llmUsage.total.total_tokens)}`"
         :hint="`调用 ${llmUsage.total.requests} 次 · 失败 ${llmUsage.total.failed_requests}`"
         clickable
         @click="emit('navigate', 'llm')"
@@ -257,8 +253,11 @@ defineExpose({ refresh: loadDashboard })
         <div class="mb-3 flex items-center justify-between gap-2">
           <div>
             <h2 class="text-sm font-semibold text-slate-900">LLM 模型 Token 消耗统计</h2>
-            <p class="mt-0.5 text-xs text-slate-500">
-              输入 {{ formatNumber(llmUsage.total.prompt_tokens) }} / 输出 {{ formatNumber(llmUsage.total.completion_tokens) }}
+            <p
+              class="mt-0.5 text-xs text-slate-500 tabular-nums"
+              :title="`输入 ${formatTokensWithExact(llmUsage.total.prompt_tokens)} / 输出 ${formatTokensWithExact(llmUsage.total.completion_tokens)}`"
+            >
+              输入 {{ formatTokens(llmUsage.total.prompt_tokens) }} / 输出 {{ formatTokens(llmUsage.total.completion_tokens) }}
             </p>
           </div>
           <Button variant="ghost" size="sm" @click="emit('navigate', 'llm')">

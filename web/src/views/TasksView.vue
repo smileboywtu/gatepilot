@@ -22,6 +22,7 @@ import Table from '@/components/ui/Table.vue'
 import { listTasks, pauseTask, resumeTask, startTask, stopTask } from '@/api/client'
 import { TASK_STATUS_META } from '@/api/fallbackData'
 import { formatTime } from '@/lib/utils'
+import { formatTokens, formatTokensWithExact } from '@/lib/format'
 import type { Task, TaskStatus, TestTemplate } from '@/api/types'
 
 defineProps<{
@@ -64,14 +65,6 @@ function formatDuration(task: Task): string {
   const hrs = Math.floor(mins / 60)
   const remMins = mins % 60
   return `${hrs}h ${String(remMins).padStart(2, '0')}m`
-}
-
-function formatTokens(n?: number): string {
-  const v = n ?? 0
-  if (v <= 0) return '0'
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`
-  return String(v)
 }
 
 const hasActiveTasks = computed(() =>
@@ -304,7 +297,7 @@ defineExpose({ refresh: () => loadTasks(false) })
           <td class="px-4 py-2 align-middle">
             <div
               class="inline-flex items-center gap-1.5 font-mono-code text-xs font-medium text-neutral-900 tabular-nums"
-              :title="`LLM 调用 ${task.llm_requests ?? 0} 次 · 共 ${(task.llm_total_tokens ?? 0).toLocaleString()} Tokens`"
+              :title="`LLM 调用 ${task.llm_requests ?? 0} 次 · 共 ${formatTokensWithExact(task.llm_total_tokens ?? 0)} Tokens`"
             >
               <Cpu class="h-3.5 w-3.5 shrink-0 text-neutral-500" />
               <span>{{ formatTokens(task.llm_total_tokens) }}</span>

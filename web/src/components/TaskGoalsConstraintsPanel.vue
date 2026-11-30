@@ -26,6 +26,7 @@ import {
   updateTaskGoal,
 } from '@/api/client'
 import { DEFAULT_PRIMARY_OBJECTIVE } from '@/api/fallbackData'
+import { formatTokens, formatTokensWithExact } from '@/lib/format'
 import type {
   ConstraintItem,
   ConstraintType,
@@ -52,12 +53,6 @@ const emit = defineEmits<{
   feedback: [message: string]
   error: [message: string]
 }>()
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(n)
-}
 
 function getConstraintText(item: ConstraintItem): string {
   return (item.rule || item.description || '').trim() || '（未填写具体约束规则）'
@@ -406,21 +401,30 @@ async function handleDeleteConstraint(item: ConstraintItem) {
         </div>
 
         <div class="grid grid-cols-3 gap-2.5">
-          <div class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5">
+          <div
+            class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5"
+            :title="`总 Token：${formatTokensWithExact(task?.llm_total_tokens ?? 0)}`"
+          >
             <div class="text-xs text-neutral-500">总 Token</div>
-            <div class="mt-0.5 font-mono-code text-base font-bold text-neutral-950 tabular-nums">
+            <div class="mt-0.5 font-mono-code text-base font-semibold text-neutral-950 tabular-nums">
               {{ formatTokens(task?.llm_total_tokens ?? 0) }}
             </div>
           </div>
-          <div class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5">
+          <div
+            class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5"
+            :title="`输入 Prompt：${formatTokensWithExact(task?.llm_prompt_tokens ?? 0)}`"
+          >
             <div class="text-xs text-neutral-500">输入 Prompt</div>
-            <div class="mt-0.5 font-mono-code text-base font-bold text-neutral-800 tabular-nums">
+            <div class="mt-0.5 font-mono-code text-base font-semibold text-neutral-800 tabular-nums">
               {{ formatTokens(task?.llm_prompt_tokens ?? 0) }}
             </div>
           </div>
-          <div class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5">
+          <div
+            class="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2.5"
+            :title="`输出 Completion：${formatTokensWithExact(task?.llm_completion_tokens ?? 0)}`"
+          >
             <div class="text-xs text-neutral-500">输出 Completion</div>
-            <div class="mt-0.5 font-mono-code text-base font-bold text-neutral-800 tabular-nums">
+            <div class="mt-0.5 font-mono-code text-base font-semibold text-neutral-800 tabular-nums">
               {{ formatTokens(task?.llm_completion_tokens ?? 0) }}
             </div>
           </div>
@@ -437,7 +441,10 @@ async function handleDeleteConstraint(item: ConstraintItem) {
               {{ row.profile_name || row.profile_id }}
               <span class="font-mono-code text-[11px] text-neutral-500">({{ row.model }})</span>
             </span>
-            <span class="shrink-0 font-mono-code text-neutral-600 tabular-nums">
+            <span
+              class="shrink-0 font-mono-code text-neutral-600 tabular-nums"
+              :title="`共 ${formatTokensWithExact(row.total_tokens)}（输入 ${formatTokensWithExact(row.prompt_tokens)} / 输出 ${formatTokensWithExact(row.completion_tokens)}）`"
+            >
               {{ row.requests }} 次 · <strong class="text-neutral-950">{{ formatTokens(row.total_tokens) }}</strong>
             </span>
           </div>
