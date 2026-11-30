@@ -264,11 +264,22 @@ type RoleUsageStat struct {
 	AvgLatencyMs     int64  `json:"avg_latency_ms"`
 }
 
+// DailyUsageStat aggregates LLM token & request usage for a single calendar day (YYYY-MM-DD).
+type DailyUsageStat struct {
+	Date             string `json:"date"`
+	Requests         int64  `json:"requests"`
+	FailedRequests   int64  `json:"failed_requests"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+}
+
 // LLMUsageSnapshot is returned by GET /api/v1/llm/usage.
 type LLMUsageSnapshot struct {
 	Total   UsageSummary     `json:"total"`
 	ByModel []ModelUsageStat `json:"by_model"`
 	ByRole  []RoleUsageStat  `json:"by_role"`
+	ByDay   []DailyUsageStat `json:"by_day"`
 }
 
 type usageCounter struct {
@@ -303,6 +314,7 @@ type LLMPool struct {
 	modelOrder  []string
 	roleUsage   map[string]*usageCounter
 	roleOrder   []string
+	dailyUsage  map[string]*usageCounter
 }
 
 // NewLLMPool creates an empty thread-safe LLMPool.
@@ -318,6 +330,7 @@ func NewLLMPool() *LLMPool {
 		modelOrder:       make([]string, 0),
 		roleUsage:        make(map[string]*usageCounter),
 		roleOrder:        make([]string, 0),
+		dailyUsage:       make(map[string]*usageCounter),
 	}
 	p.clientFactory = func(prof LLMProfile) (LLMClient, error) {
 		p.mu.RLock()
@@ -1097,6 +1110,27 @@ func (p *LLMPool) RecordUsage(prof LLMProfile, role string, usage TokenUsage, la
 	rc.completionTokens += int64(usage.CompletionTokens)
 	rc.totalTokens += totalTok
 	rc.totalLatencyMs += latencyMs
+
+	if p.dailyUsage == nil {
+		p.dailyUsage = make(map[string]*usageCounter)
+	}
+	nowTime := time.Now()
+	if p.nowFn != nil {
+		nowTime = p.nowFn()
+	}
+	dayKey := nowTime.Local().Format("2006-01-02")
+	dc, ok := p.dailyUsage[dayKey]
+	if !ok {
+		dc = &usageCounter{}
+		p.dailyUsage[dayKey] = dc
+	}
+	dc.requests++
+	if failed {
+		dc.failedRequests++
+	}
+	dc.promptTokens += int64(usage.PromptTokens)
+	dc.completionTokens += int64(usage.CompletionTokens)
+	dc.totalTokens += totalTok
 }
 
 // GetUsage returns a snapshot of aggregated LLM usage statistics across models and roles.
@@ -1143,10 +1177,32 @@ func (p *LLMPool) GetUsage() LLMUsageSnapshot {
 		})
 	}
 
+	const dailyWindowDays = 30
+	nowTime := time.Now()
+	if p.nowFn != nil {
+		nowTime = p.nowFn()
+	}
+	today := nowTime.Local()
+	startDay := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, today.Location()).AddDate(0, 0, -(dailyWindowDays - 1))
+	byDay := make([]DailyUsageStat, 0, dailyWindowDays)
+	for i := 0; i < dailyWindowDays; i++ {
+		dayStr := startDay.AddDate(0, 0, i).Format("2006-01-02")
+		stat := DailyUsageStat{Date: dayStr}
+		if c, ok := p.dailyUsage[dayStr]; ok && c != nil {
+			stat.Requests = c.requests
+			stat.FailedRequests = c.failedRequests
+			stat.PromptTokens = c.promptTokens
+			stat.CompletionTokens = c.completionTokens
+			stat.TotalTokens = c.totalTokens
+		}
+		byDay = append(byDay, stat)
+	}
+
 	return LLMUsageSnapshot{
 		Total:   p.totalUsage,
 		ByModel: byModel,
 		ByRole:  byRole,
+		ByDay:   byDay,
 	}
 }
 
@@ -1203,6 +1259,24 @@ func (p *LLMPool) RestoreUsage(snap LLMUsageSnapshot) {
 			totalLatencyMs:   r.AvgLatencyMs * r.Requests,
 		}
 		p.roleOrder = append(p.roleOrder, r.Role)
+	}
+
+	p.dailyUsage = make(map[string]*usageCounter, len(snap.ByDay))
+	for _, d := range snap.ByDay {
+		dayKey := strings.TrimSpace(d.Date)
+		if dayKey == "" {
+			continue
+		}
+		if d.Requests == 0 && d.FailedRequests == 0 && d.PromptTokens == 0 && d.CompletionTokens == 0 && d.TotalTokens == 0 {
+			continue
+		}
+		p.dailyUsage[dayKey] = &usageCounter{
+			requests:         d.Requests,
+			failedRequests:   d.FailedRequests,
+			promptTokens:     d.PromptTokens,
+			completionTokens: d.CompletionTokens,
+			totalTokens:      d.TotalTokens,
+		}
 	}
 }
 

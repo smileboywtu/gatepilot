@@ -487,6 +487,63 @@ func (m *Manager) loadPersistedState() {
 	}
 	m.mu.Unlock()
 
+	// Backfill historical daily LLM usage when upgrading from an older persisted snapshot without ByDay.
+	hasNonZeroDay := false
+	for _, d := range st.LLMUsage.ByDay {
+		if d.TotalTokens > 0 || d.Requests > 0 {
+			hasNonZeroDay = true
+			break
+		}
+	}
+	if !hasNonZeroDay && st.LLMUsage.Total.TotalTokens > 0 {
+		byDayMap := make(map[string]*agent.DailyUsageStat)
+		var summedTotal int64
+		for _, r := range restoredRunners {
+			r.mu.RLock()
+			t := r.task
+			r.mu.RUnlock()
+			if t.LLMTotalTokens <= 0 && t.LLMRequests <= 0 {
+				continue
+			}
+			ts := t.CreatedAt
+			if t.FinishedAt != nil && !t.FinishedAt.IsZero() {
+				ts = *t.FinishedAt
+			}
+			if ts.IsZero() {
+				ts = time.Now()
+			}
+			dayKey := ts.Local().Format("2006-01-02")
+			cur, ok := byDayMap[dayKey]
+			if !ok {
+				cur = &agent.DailyUsageStat{Date: dayKey}
+				byDayMap[dayKey] = cur
+			}
+			cur.Requests += t.LLMRequests
+			cur.FailedRequests += t.LLMFailedRequests
+			cur.PromptTokens += t.LLMPromptTokens
+			cur.CompletionTokens += t.LLMCompletionTokens
+			cur.TotalTokens += t.LLMTotalTokens
+			summedTotal += t.LLMTotalTokens
+		}
+		if summedTotal == 0 {
+			todayKey := time.Now().Local().Format("2006-01-02")
+			byDayMap[todayKey] = &agent.DailyUsageStat{
+				Date:             todayKey,
+				Requests:         st.LLMUsage.Total.Requests,
+				FailedRequests:   st.LLMUsage.Total.FailedRequests,
+				PromptTokens:     st.LLMUsage.Total.PromptTokens,
+				CompletionTokens: st.LLMUsage.Total.CompletionTokens,
+				TotalTokens:      st.LLMUsage.Total.TotalTokens,
+			}
+		}
+		backfilledDays := make([]agent.DailyUsageStat, 0, len(byDayMap))
+		for _, stat := range byDayMap {
+			backfilledDays = append(backfilledDays, *stat)
+		}
+		st.LLMUsage.ByDay = backfilledDays
+		m.llmPool.RestoreUsage(st.LLMUsage)
+	}
+
 	// Backfill seed assets (company -> domain -> target_url) for restored tasks if missing in graphStore.
 	if m.graphStore != nil && len(restoredRunners) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

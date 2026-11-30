@@ -614,6 +614,7 @@ export async function getLLMUsage(): Promise<LLMUsageResponse> {
     },
     by_model: data.by_model ?? [],
     by_role: data.by_role ?? [],
+    by_day: data.by_day ?? [],
   }
 }
 

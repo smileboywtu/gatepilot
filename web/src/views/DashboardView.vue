@@ -24,6 +24,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import StatCard from '@/components/ui/StatCard.vue'
 import SeverityChart from '@/components/SeverityChart.vue'
 import LLMUsageChart from '@/components/LLMUsageChart.vue'
+import LLMDailyUsageChart from '@/components/LLMDailyUsageChart.vue'
 import {
   getAssetGraph,
   getLLMUsage,
@@ -70,6 +71,7 @@ function stepBroadcast(delta: -1 | 1) {
   const next = broadcasts.value[idx + delta]
   if (next) selectedBroadcast.value = next
 }
+const llmUsageChartMode = ref<'daily' | 'model'>('daily')
 const llmUsage = ref<LLMUsageResponse>({
   total: {
     requests: 0,
@@ -261,12 +263,33 @@ defineExpose({ refresh: loadDashboard })
               输入 {{ formatTokens(llmUsage.total.prompt_tokens) }} / 输出 {{ formatTokens(llmUsage.total.completion_tokens) }}
             </p>
           </div>
-          <Button variant="ghost" size="sm" @click="emit('navigate', 'llm')">
-            <span>用量明细</span>
-            <ArrowRight class="h-3.5 w-3.5" />
-          </Button>
+          <div class="flex items-center gap-1.5">
+            <div class="inline-flex items-center rounded-lg border border-neutral-200 bg-neutral-100 p-0.5 text-[11px]">
+              <button
+                type="button"
+                class="rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer"
+                :class="llmUsageChartMode === 'daily' ? 'bg-neutral-950 text-white' : 'text-neutral-600 hover:text-neutral-950'"
+                @click="llmUsageChartMode = 'daily'"
+              >
+                近 30 天
+              </button>
+              <button
+                type="button"
+                class="rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer"
+                :class="llmUsageChartMode === 'model' ? 'bg-neutral-950 text-white' : 'text-neutral-600 hover:text-neutral-950'"
+                @click="llmUsageChartMode = 'model'"
+              >
+                按模型
+              </button>
+            </div>
+            <Button variant="ghost" size="sm" @click="emit('navigate', 'llm')">
+              <span>用量明细</span>
+              <ArrowRight class="h-3.5 w-3.5" />
+            </Button>
+          </div>
         </div>
-        <LLMUsageChart :items="llmUsage.by_model" />
+        <LLMDailyUsageChart v-if="llmUsageChartMode === 'daily'" :items="llmUsage.by_day || []" height-class="h-[220px]" />
+        <LLMUsageChart v-else :items="llmUsage.by_model" />
       </Card>
     </div>
 

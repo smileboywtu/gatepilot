@@ -564,10 +564,20 @@ export interface LLMUsageByRole {
   avg_latency_ms?: number
 }
 
+export interface LLMUsageByDay {
+  date: string
+  requests: number
+  failed_requests: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+}
+
 export interface LLMUsageResponse {
   total: LLMUsageTotal
   by_model: LLMUsageByModel[]
   by_role?: LLMUsageByRole[]
+  by_day?: LLMUsageByDay[]
 }
 
 export interface AgentProfile {

@@ -25,6 +25,7 @@ import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Dialog from '@/components/ui/Dialog.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import LLMDailyUsageChart from '@/components/LLMDailyUsageChart.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import StatCard from '@/components/ui/StatCard.vue'
 import Table from '@/components/ui/Table.vue'
@@ -550,6 +551,18 @@ onMounted(() => {
           :value-title="formatTokensWithExact(usage.total.completion_tokens)"
           tone="amber"
         />
+      </div>
+
+      <!-- 最近 30 天每日 Token 消耗走势柱状图（Y 轴单位：M） -->
+      <div class="rounded-xl border border-neutral-200 bg-neutral-50/50 p-4">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-xs font-semibold text-neutral-950">最近 30 天每日 Token 消耗走势</h3>
+            <p class="mt-0.5 text-[11px] text-neutral-500">按天统计输入 / 输出 Token 堆叠柱状图（Y 轴单位：M）</p>
+          </div>
+          <Badge variant="slate" class="font-mono-code text-[11px]">近 30 天</Badge>
+        </div>
+        <LLMDailyUsageChart :items="usage.by_day || []" />
       </div>
 
       <Table v-if="usage.by_model.length">
