@@ -2335,23 +2335,9 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 页签 2：任务总览（LLM/Token 消耗 + 两层红队目标 + 规划进度 + 操作红线约束 + 同目标历史基线） -->
+    <!-- 页签 2：任务总览（同目标历史基线 + LLM/Token 消耗 + 两层红队目标 + 规划进度 + 操作红线约束） -->
     <div v-if="activeTab === 'goals'" class="space-y-4">
-      <TaskGoalsConstraintsPanel
-        :task-id="props.taskId"
-        :task="task"
-        :primary-objective-fallback="task?.primary_objective"
-        :goals="goals"
-        :constraints="constraints"
-        :intents="intents"
-        :llm-profiles="llmProfiles"
-        :llm-usage="llmUsage"
-        @refresh="refreshGoalsAndConstraints"
-        @feedback="(msg) => { errorMsg = ''; feedbackMsg = msg }"
-        @error="(msg) => { feedbackMsg = ''; errorMsg = msg }"
-      />
-
-      <!-- 继承的同目标历史上下文（主域名聚合资产 / 历史未修复漏洞，仅在任务总览内展示） -->
+      <!-- 继承的同目标历史上下文（主域名聚合资产 / 历史未修复漏洞，置于任务总览最上方） -->
       <Card
         v-if="taskHistoryContext?.context?.main_domain"
         :padded="false"
@@ -2488,6 +2474,20 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </Card>
+
+      <TaskGoalsConstraintsPanel
+        :task-id="props.taskId"
+        :task="task"
+        :primary-objective-fallback="task?.primary_objective"
+        :goals="goals"
+        :constraints="constraints"
+        :intents="intents"
+        :llm-profiles="llmProfiles"
+        :llm-usage="llmUsage"
+        @refresh="refreshGoalsAndConstraints"
+        @feedback="(msg) => { errorMsg = ''; feedbackMsg = msg }"
+        @error="(msg) => { feedbackMsg = ''; errorMsg = msg }"
+      />
     </div>
 
     <!-- 页签 3：拦截审批（高危工具调用人工审批与 Agent 高危托管审计） -->
