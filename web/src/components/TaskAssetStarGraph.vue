@@ -4,7 +4,7 @@ import * as echarts from 'echarts/core'
 import { GraphChart } from 'echarts/charts'
 import { TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { List, Maximize2, Network, Orbit, Search, Sparkles, X } from 'lucide-vue-next'
+import { List, Maximize2, Minimize2, Network, Orbit, RotateCcw, Search, Sparkles, X } from 'lucide-vue-next'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
 import { useTheme } from '@/lib/themes'
@@ -48,6 +48,22 @@ const viewMode = ref<'graph' | 'list'>('graph')
 const starLayout = ref<'force' | 'circular'>('force')
 const searchQuery = ref('')
 const statusFilter = ref<'all' | 'finding' | 'tested' | 'untested'>('all')
+const isFullscreen = ref(false)
+
+function onFullscreenKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && isFullscreen.value) {
+    isFullscreen.value = false
+  }
+}
+
+watch(isFullscreen, (fs) => {
+  if (fs) {
+    window.addEventListener('keydown', onFullscreenKeydown)
+  } else {
+    window.removeEventListener('keydown', onFullscreenKeydown)
+  }
+  window.setTimeout(() => chart?.resize(), 60)
+})
 
 let chart: echarts.ECharts | null = null
 let resizeObserver: ResizeObserver | null = null
@@ -293,12 +309,19 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onFullscreenKeydown)
   disposeChart()
 })
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col bg-white">
+  <div
+    :class="
+      isFullscreen
+        ? 'fixed inset-0 z-[60] flex h-screen w-screen flex-col bg-white'
+        : 'flex h-full w-full flex-col bg-white'
+    "
+  >
     <!-- 顶部统一工具栏：视图切换 + 状态筛选 + URL 搜索 + 布局控制 -->
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-neutral-50/70 px-3 py-2">
       <div class="flex flex-wrap items-center gap-1.5">
@@ -387,9 +410,21 @@ onBeforeUnmount(() => {
             title="重置视图"
             @click="resetView"
           >
-            <Maximize2 class="h-3.5 w-3.5" />
+            <RotateCcw class="h-3.5 w-3.5" />
           </Button>
         </template>
+
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-7 px-2.5 text-xs"
+          :title="isFullscreen ? '退出全屏 (Esc)' : '全屏查看'"
+          @click="isFullscreen = !isFullscreen"
+        >
+          <Minimize2 v-if="isFullscreen" class="h-3.5 w-3.5" />
+          <Maximize2 v-else class="h-3.5 w-3.5" />
+          <span>{{ isFullscreen ? '退出全屏' : '全屏' }}</span>
+        </Button>
       </div>
     </div>
 

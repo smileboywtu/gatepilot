@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Handle, MarkerType, Position, VueFlow, useVueFlow, type Edge, type Node } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
@@ -15,6 +15,8 @@ import {
   Link2,
   Maximize2,
   MessageSquarePlus,
+  Minimize2,
+  RotateCcw,
   ShieldAlert,
   X,
 } from 'lucide-vue-next'
@@ -39,6 +41,27 @@ const emit = defineEmits<{
 const { fitView } = useVueFlow()
 const layoutDir = ref<'LR' | 'TB'>('LR')
 const selectedNodeId = ref<string | null>(null)
+const isFullscreen = ref(false)
+
+function onFullscreenKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && isFullscreen.value) {
+    isFullscreen.value = false
+  }
+}
+
+watch(isFullscreen, async (fs) => {
+  if (fs) {
+    window.addEventListener('keydown', onFullscreenKeydown)
+  } else {
+    window.removeEventListener('keydown', onFullscreenKeydown)
+  }
+  await nextTick()
+  window.setTimeout(() => fitView({ padding: 0.16, duration: 220 }), 80)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onFullscreenKeydown)
+})
 
 type PrunedKind = SemanticKind
 
@@ -343,7 +366,13 @@ function toggleLayout() {
 </script>
 
 <template>
-  <div class="space-y-3">
+  <div
+    :class="
+      isFullscreen
+        ? 'fixed inset-0 z-[60] flex flex-col gap-3 bg-[#F3F4F6] p-4'
+        : 'space-y-3'
+    "
+  >
     <!-- 顶部精简图例与布局工具栏 -->
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200/90 bg-white px-3.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
       <div class="flex flex-wrap items-center gap-2.5 text-xs">
@@ -386,20 +415,37 @@ function toggleLayout() {
         <Button
           variant="outline"
           size="sm"
-          class="h-7 px-2 text-[11px]"
-          title="自适应居中"
+          class="h-7 px-2 text-xs"
+          title="重置并自适应居中"
           @click="fitView({ padding: 0.18, duration: 250 })"
         >
-          <Maximize2 class="h-3 w-3" />
+          <RotateCcw class="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-7 px-2.5 text-xs"
+          :title="isFullscreen ? '退出全屏 (Esc)' : '全屏查看'"
+          @click="isFullscreen = !isFullscreen"
+        >
+          <Minimize2 v-if="isFullscreen" class="h-3.5 w-3.5" />
+          <Maximize2 v-else class="h-3.5 w-3.5" />
+          <span>{{ isFullscreen ? '退出全屏' : '全屏' }}</span>
         </Button>
       </div>
     </div>
 
     <!-- 主画布 + 右侧节点详情面板 -->
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+    <div
+      class="grid grid-cols-1 gap-4 lg:grid-cols-12"
+      :class="isFullscreen && 'min-h-0 flex-1'"
+    >
       <div
-        class="relative h-[560px] overflow-hidden rounded-xl border border-neutral-200/90 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
-        :class="selectedNode ? 'lg:col-span-8' : 'lg:col-span-12'"
+        class="relative overflow-hidden rounded-xl border border-neutral-200/90 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
+        :class="[
+          selectedNode ? 'lg:col-span-8' : 'lg:col-span-12',
+          isFullscreen ? 'h-full min-h-0' : 'h-[560px]',
+        ]"
         :style="{ backgroundColor: currentTheme.chart.bg }"
       >
         <div
@@ -499,7 +545,8 @@ function toggleLayout() {
       <!-- 右侧节点详情抽屉卡（点击节点后展开） -->
       <div
         v-if="selectedNode"
-        class="flex h-[560px] flex-col rounded-xl border border-neutral-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(9,9,11,0.05)] lg:col-span-4"
+        class="flex flex-col rounded-xl border border-neutral-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(9,9,11,0.05)] lg:col-span-4"
+        :class="isFullscreen ? 'h-full min-h-0' : 'h-[560px]'"
       >
         <div class="flex items-center justify-between border-b border-neutral-200 pb-3">
           <div class="flex items-center gap-2">
