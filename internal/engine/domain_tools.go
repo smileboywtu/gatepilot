@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/db"
 	"github.com/smileboywtu/gatepilot/internal/graph"
 )
 
@@ -23,6 +24,8 @@ func (r *TaskRunner) ExecuteDomainTool(ctx context.Context, toolName, rawArgs st
 		rawArgs = "{}"
 	}
 	switch toolName {
+	case "get_target_context":
+		return r.toolGetTargetContext(ctx, rawArgs), nil
 	case "list_untested_assets":
 		return r.toolListUntestedAssets(ctx, rawArgs), nil
 	case "list_assets":
@@ -32,7 +35,7 @@ func (r *TaskRunner) ExecuteDomainTool(ctx context.Context, toolName, rawArgs st
 	case "list_facts":
 		return r.toolListFacts(rawArgs), nil
 	case "list_findings":
-		return r.toolListFindings(rawArgs), nil
+		return r.toolListFindings(ctx, rawArgs), nil
 	case "node_detail":
 		return r.toolNodeDetail(ctx, rawArgs), nil
 	case "list_worker_traces":
@@ -56,7 +59,8 @@ func (r *TaskRunner) ExecuteDomainTool(ctx context.Context, toolName, rawArgs st
 // within the same Planner round so the Planner can act on the returned inspection data.
 func isReadOnlyDomainTool(name string) bool {
 	switch name {
-	case "list_untested_assets",
+	case "get_target_context",
+		"list_untested_assets",
 		"list_assets",
 		"list_companies",
 		"list_facts",
@@ -112,6 +116,65 @@ func summarizeAssetNode(n graph.AssetNode) assetSummary {
 	}
 }
 
+func (r *TaskRunner) isAssetTestedInTask(ctx context.Context, n graph.AssetNode, storeTested map[string]bool) bool {
+	r.mu.RLock()
+	taskID := r.task.ID
+	memTested := r.taskTestedAssets != nil && r.taskTestedAssets[n.ID]
+	r.mu.RUnlock()
+	if memTested || storeTested[n.ID] {
+		return true
+	}
+	// Legacy fallback: only honor asset_nodes.metadata["tested"] when it explicitly belongs to THIS task.
+	// Previous tasks' tested=true flags MUST NOT suppress coverage in a new task.
+	if isAssetTested(n) && metaString(n.Metadata, "task_id") == taskID {
+		return true
+	}
+	return false
+}
+
+func (r *TaskRunner) loadTaskTestedMap(ctx context.Context) map[string]bool {
+	r.mu.RLock()
+	taskID := r.task.ID
+	r.mu.RUnlock()
+	if r.manager != nil && r.manager.store != nil {
+		if m, err := r.manager.store.ListTaskTestedAssets(ctx, taskID); err == nil {
+			return m
+		}
+	}
+	return map[string]bool{}
+}
+
+func (r *TaskRunner) toolGetTargetContext(ctx context.Context, rawArgs string) string {
+	var args struct {
+		Target string `json:"target"`
+		Limit  int    `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
+	}
+	limit := clampLimit(args.Limit, 10, 50)
+	targetKey := strings.TrimSpace(args.Target)
+
+	r.mu.RLock()
+	taskID := r.task.ID
+	taskDomain := r.task.MainDomain
+	taskURL := r.task.TargetURL
+	r.mu.RUnlock()
+
+	if targetKey == "" {
+		targetKey = taskDomain
+		if targetKey == "" {
+			targetKey, _ = db.ExtractMainDomain(taskURL)
+		}
+	}
+	hctx := r.manager.BuildTargetHistoryContext(ctx, targetKey, taskID, limit)
+	return mustJSONString(map[string]any{
+		"ok":         true,
+		"disclaimer": "以下均为该目标历史任务的沉淀上下文，不是本次任务的实测结果，请结合本轮探测独立验证。",
+		"context":    hctx,
+	})
+}
+
 func (r *TaskRunner) toolListUntestedAssets(ctx context.Context, rawArgs string) string {
 	var args struct {
 		AssetType string `json:"asset_type"`
@@ -125,8 +188,14 @@ func (r *TaskRunner) toolListUntestedAssets(ctx context.Context, rawArgs string)
 
 	r.mu.RLock()
 	allowedHosts := slices.Clone(r.task.AllowedHosts)
+	mainDomain := r.task.MainDomain
+	targetURL := r.task.TargetURL
 	r.mu.RUnlock()
+	if mainDomain == "" {
+		mainDomain, _ = db.ExtractMainDomain(targetURL)
+	}
 
+	testedMap := r.loadTaskTestedMap(ctx)
 	ag := r.loadProjectAssetGraph(ctx)
 	matched := make([]assetSummary, 0)
 	for _, n := range ag.Nodes {
@@ -140,13 +209,20 @@ func (r *TaskRunner) toolListUntestedAssets(ctx context.Context, rawArgs string)
 				continue
 			}
 		}
-		if isAssetTested(n) {
+		if r.isAssetTestedInTask(ctx, n, testedMap) {
 			continue
 		}
-		if !assetInScope(n, allowedHosts) {
+		// Match either allowed_hosts or same target main_domain (anti-cross-site guard).
+		inScope := assetInScope(n, allowedHosts)
+		if !inScope && mainDomain != "" && len(allowedHosts) == 0 {
+			inScope = assetBelongsToMainDomain(n, mainDomain)
+		}
+		if !inScope {
 			continue
 		}
-		matched = append(matched, summarizeAssetNode(n))
+		s := summarizeAssetNode(n)
+		s.Tested = false
+		matched = append(matched, s)
 	}
 
 	total := len(matched)
@@ -163,6 +239,7 @@ func (r *TaskRunner) toolListUntestedAssets(ctx context.Context, rawArgs string)
 
 func (r *TaskRunner) toolListAssets(ctx context.Context, rawArgs string) string {
 	var args struct {
+		Target   string `json:"target"`
 		Company  string `json:"company"`
 		Domain   string `json:"domain"`
 		NodeType string `json:"node_type"`
@@ -173,14 +250,28 @@ func (r *TaskRunner) toolListAssets(ctx context.Context, rawArgs string) string 
 		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
 	}
 	limit := clampLimit(args.Limit, 50, 200)
+	targetFilter := strings.TrimSpace(args.Target)
+	targetMainDomain := ""
+	if targetFilter != "" {
+		md, _ := db.ExtractMainDomain(targetFilter)
+		if md != "" {
+			targetMainDomain = md
+		} else {
+			targetMainDomain = strings.ToLower(targetFilter)
+		}
+	}
 	companyFilter := strings.ToLower(strings.TrimSpace(args.Company))
 	domainFilter := strings.ToLower(strings.TrimSpace(args.Domain))
 	typeFilter := strings.ToLower(strings.TrimSpace(args.NodeType))
 	qFilter := strings.ToLower(strings.TrimSpace(args.Query))
 
+	testedMap := r.loadTaskTestedMap(ctx)
 	ag := r.loadProjectAssetGraph(ctx)
 	matched := make([]assetSummary, 0)
 	for _, n := range ag.Nodes {
+		if targetMainDomain != "" && !assetBelongsToMainDomain(n, targetMainDomain) {
+			continue
+		}
 		if typeFilter != "" && !strings.EqualFold(n.NodeType, typeFilter) {
 			continue
 		}
@@ -195,7 +286,9 @@ func (r *TaskRunner) toolListAssets(ctx context.Context, rawArgs string) string 
 		if qFilter != "" && !assetMatchesQuery(n, qFilter) {
 			continue
 		}
-		matched = append(matched, summarizeAssetNode(n))
+		s := summarizeAssetNode(n)
+		s.Tested = r.isAssetTestedInTask(ctx, n, testedMap)
+		matched = append(matched, s)
 	}
 
 	total := len(matched)
@@ -220,6 +313,7 @@ type companySummary struct {
 }
 
 func (r *TaskRunner) toolListCompanies(ctx context.Context) string {
+	testedMap := r.loadTaskTestedMap(ctx)
 	ag := r.loadProjectAssetGraph(ctx)
 
 	type agg struct {
@@ -274,7 +368,7 @@ func (r *TaskRunner) toolListCompanies(ctx context.Context) string {
 				a.domains[dom] = struct{}{}
 			}
 			a.urlCount++
-			if !isAssetTested(n) {
+			if !r.isAssetTestedInTask(ctx, n, testedMap) {
 				a.untestedURL++
 			}
 		}
@@ -349,34 +443,183 @@ func (r *TaskRunner) toolListFacts(rawArgs string) string {
 	})
 }
 
-func (r *TaskRunner) toolListFindings(rawArgs string) string {
+func (r *TaskRunner) toolListFindings(ctx context.Context, rawArgs string) string {
 	var args struct {
+		Status   string `json:"status"`
 		Severity string `json:"severity"`
+		Scope    string `json:"scope"`
+		Target   string `json:"target"`
 		Limit    int    `json:"limit"`
 	}
 	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
 		return mustJSONString(map[string]any{"ok": false, "error": err.Error()})
 	}
 	limit := clampLimit(args.Limit, 50, 200)
+	statusFilter := strings.ToLower(strings.TrimSpace(args.Status))
 	sevFilter := strings.ToLower(strings.TrimSpace(args.Severity))
-
-	all := r.snapshotFindings()
-	filtered := make([]Finding, 0, len(all))
-	for _, f := range all {
-		if sevFilter != "" && !strings.EqualFold(f.Severity, sevFilter) {
-			continue
-		}
-		filtered = append(filtered, f)
+	scope := strings.ToLower(strings.TrimSpace(args.Scope))
+	if scope == "" {
+		scope = "target"
 	}
-	total := len(filtered)
-	if len(filtered) > limit {
-		filtered = filtered[:limit]
+
+	if scope == "task" {
+		all := r.snapshotFindings()
+		filtered := make([]Finding, 0, len(all))
+		for _, f := range all {
+			if sevFilter != "" && sevFilter != "all" && !strings.EqualFold(f.Severity, sevFilter) {
+				continue
+			}
+			if statusFilter != "" && statusFilter != "all" && !strings.EqualFold(db.NormalizeFindingStatus(f.RetestStatus), statusFilter) {
+				continue
+			}
+			filtered = append(filtered, f)
+		}
+		total := len(filtered)
+		if len(filtered) > limit {
+			filtered = filtered[:limit]
+		}
+		return mustJSONString(map[string]any{
+			"ok":       true,
+			"scope":    "task",
+			"total":    total,
+			"returned": len(filtered),
+			"findings": filtered,
+		})
+	}
+
+	// Default target scope: query centralized findings for the target's main_domain (never leaking other targets).
+	r.mu.RLock()
+	mainDomain := r.task.MainDomain
+	targetURL := r.task.TargetURL
+	taskID := r.task.ID
+	r.mu.RUnlock()
+
+	if targetArg := strings.TrimSpace(args.Target); targetArg != "" {
+		if md, _ := db.ExtractMainDomain(targetArg); md != "" {
+			mainDomain = md
+		} else {
+			mainDomain = strings.ToLower(targetArg)
+		}
+	}
+	if mainDomain == "" {
+		mainDomain, _ = db.ExtractMainDomain(targetURL)
+	}
+
+	type findingView struct {
+		ID           string    `json:"id"`
+		TaskID       string    `json:"task_id"`
+		SourceTaskID string    `json:"source_task_id,omitempty"`
+		LastTaskID   string    `json:"last_task_id,omitempty"`
+		TargetID     string    `json:"target_id,omitempty"`
+		MainDomain   string    `json:"main_domain,omitempty"`
+		Fingerprint  string    `json:"fingerprint,omitempty"`
+		Severity     string    `json:"severity"`
+		Status       string    `json:"status"`
+		RetestStatus string    `json:"retest_status"`
+		Title        string    `json:"title"`
+		EntryPoint   string    `json:"entry_point"`
+		AuthMethod   string    `json:"auth_method"`
+		Summary      string    `json:"summary"`
+		Remediation  string    `json:"remediation"`
+		VerifyCount  int       `json:"verify_count"`
+		EvidenceIDs  []string  `json:"evidence_ids"`
+		IsHistorical bool      `json:"is_historical"`
+		FirstSeenAt  time.Time `json:"first_seen_at"`
+		LastSeenAt   time.Time `json:"last_seen_at"`
+	}
+
+	results := make([]findingView, 0)
+	seenIDs := make(map[string]bool)
+	seenFPs := make(map[string]bool)
+
+	if r.manager != nil && r.manager.store != nil && mainDomain != "" {
+		central, err := r.manager.store.ListCentralFindings(ctx, db.FindingQuery{
+			MainDomain: mainDomain,
+			Status:     statusFilter,
+			Severity:   sevFilter,
+		})
+		if err == nil {
+			for _, cf := range central {
+				isHist := cf.SourceTaskID != taskID && cf.LastTaskID != taskID
+				results = append(results, findingView{
+					ID:           cf.ID,
+					TaskID:       cf.LastTaskID,
+					SourceTaskID: cf.SourceTaskID,
+					LastTaskID:   cf.LastTaskID,
+					TargetID:     cf.TargetID,
+					MainDomain:   cf.MainDomain,
+					Fingerprint:  cf.Fingerprint,
+					Severity:     cf.Severity,
+					Status:       cf.Status,
+					RetestStatus: cf.RetestStatus,
+					Title:        cf.Title,
+					EntryPoint:   cf.EntryPoint,
+					AuthMethod:   cf.AuthMethod,
+					Summary:      cf.Summary,
+					Remediation:  cf.Remediation,
+					VerifyCount:  cf.VerifyCount,
+					EvidenceIDs:  cf.EvidenceIDs,
+					IsHistorical: isHist,
+					FirstSeenAt:  cf.FirstSeenAt,
+					LastSeenAt:   cf.LastSeenAt,
+				})
+				seenIDs[cf.ID] = true
+				if cf.Fingerprint != "" {
+					seenFPs[cf.Fingerprint] = true
+				}
+			}
+		}
+	}
+
+	// Supplement with any in-memory task findings not yet in centralized store (only when querying own target).
+	if strings.TrimSpace(args.Target) == "" {
+		for _, f := range r.snapshotFindings() {
+			if seenIDs[f.ID] || (f.Fingerprint != "" && seenFPs[f.Fingerprint]) {
+				continue
+			}
+			if sevFilter != "" && sevFilter != "all" && !strings.EqualFold(f.Severity, sevFilter) {
+				continue
+			}
+			st := db.NormalizeFindingStatus(f.RetestStatus)
+			if statusFilter != "" && statusFilter != "all" && !strings.EqualFold(st, statusFilter) {
+				continue
+			}
+			results = append(results, findingView{
+				ID:           f.ID,
+				TaskID:       f.TaskID,
+				SourceTaskID: f.TaskID,
+				LastTaskID:   f.TaskID,
+				TargetID:     f.TargetID,
+				MainDomain:   f.MainDomain,
+				Fingerprint:  f.Fingerprint,
+				Severity:     f.Severity,
+				Status:       st,
+				RetestStatus: st,
+				Title:        f.Title,
+				EntryPoint:   f.EntryPoint,
+				AuthMethod:   f.AuthMethod,
+				Summary:      f.Summary,
+				Remediation:  f.Remediation,
+				VerifyCount:  1,
+				EvidenceIDs:  f.EvidenceIDs,
+				IsHistorical: false,
+				FirstSeenAt:  f.CreatedAt,
+				LastSeenAt:   f.CreatedAt,
+			})
+		}
+	}
+
+	total := len(results)
+	if len(results) > limit {
+		results = results[:limit]
 	}
 	return mustJSONString(map[string]any{
-		"ok":       true,
-		"total":    total,
-		"returned": len(filtered),
-		"findings": filtered,
+		"ok":          true,
+		"scope":       "target",
+		"main_domain": mainDomain,
+		"total":       total,
+		"returned":    len(results),
+		"findings":    results,
 	})
 }
 

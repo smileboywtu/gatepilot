@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/db"
 	"github.com/smileboywtu/gatepilot/internal/graph"
 )
 
@@ -310,9 +311,14 @@ func (s *MemFrontierStore) GetIntentContextFromStore(ctx context.Context, intent
 					collectWithAncestors(strings.TrimSpace(aid))
 				}
 			} else {
-				// Fall back to project assets from GraphStore when intent did not specify explicit asset_ids.
+				// Anti-cross-site guard: when intent does not specify explicit asset_ids,
+				// strictly filter global project assets to the current task's target main_domain.
+				targetMainDomain, _ := db.ExtractMainDomain(targetURL)
 				for _, n := range ag.Nodes {
-					selected[n.ID] = struct{}{}
+					if targetMainDomain != "" && !assetBelongsToMainDomain(n, targetMainDomain) {
+						continue
+					}
+					collectWithAncestors(n.ID)
 				}
 			}
 

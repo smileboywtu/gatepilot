@@ -596,7 +596,8 @@ func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs stri
 		return tb.execRecordFinding(ctx, intentID, rawArgs)
 	case "search_worker_traces":
 		return tb.execSearchTraces(rawArgs)
-	case "list_untested_assets",
+	case "get_target_context",
+		"list_untested_assets",
 		"list_assets",
 		"list_companies",
 		"list_facts",

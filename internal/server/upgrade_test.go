@@ -193,8 +193,8 @@ func TestUpgradeRESTEndpointsProfilesSettingsCatalogAndAssets(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&toolsResp)
 	_ = resp.Body.Close()
-	if len(toolsResp.Tools) != 35 {
-		t.Fatalf("expected 35 tools (9 worker + 9 planner + 4 mainagent + 11 shared domain + 2 deferred discovery), got %d", len(toolsResp.Tools))
+	if len(toolsResp.Tools) != 36 {
+		t.Fatalf("expected 36 tools (9 worker + 9 planner + 4 mainagent + 12 shared domain + 2 deferred discovery), got %d", len(toolsResp.Tools))
 	}
 
 	toggleToolReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/tools/mail_allocate", strings.NewReader(`{"enabled":false}`))

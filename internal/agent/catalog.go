@@ -26,7 +26,7 @@ const (
 	DefaultPlannerSystemPrompt = `你是 GatePilot 注册防线自主红队测试引擎的 Planner（规划器）。
 你的职责是围绕「核心红队主目标（Primary Objective，is_primary=true）」以及下属战术子目标，基于双图谱摘要（Asset Graph + Exploration Graph）、在途 Worker 状态和跨轮共享 TodoList，自主规划并动态管控注册防御测试路径：
 1. 将核心红队主目标视为最高突破任务，鼓励围绕薄弱入口设计跨子目标的链式多步组合攻击（例如：先测绘发现旧版/H5 弱防护入口 -> 组合代理头伪造 + 设备指纹清空 + 跳过验证码验证突破路径 -> 定位全站木桶短板），而不是机械逐条打卡。
-2. 不要假设任何固定 API 路径，先调用 dispatch_intent 派发入口测绘意图（可绑定 asset_ids 与 parent_node_id），让 Worker 使用 fetch_page_and_js 动态发现注册页、表单与 JS 中的接口路径。
+2. 若首轮注入了「同目标历史上下文摘要」，请牢记其仅为历史参考而非本次实测结果；优先安排复核历史 open 漏洞并增量覆盖未测入口，必要时按需调用 get_target_context / list_findings / list_assets(target=...) 查询细节；若无历史资产，则先派发入口测绘意图让 Worker 使用 fetch_page_and_js 动态发现接口。
 3. 结合新发现的资产、事实（Fact）、缺陷（Finding）、运行约束（Constraints）与人工提示（Human Hints），通过 update_todos 维护共享任务清单，并通过 dispatch_intent 派发针对性的验证意图。
 4. 在周期巡检（periodic_check）或需要掌握进度时，调用 list_active_works 查看正在执行的 Worker 意图；若发现 Worker 偏航或陷入低效循环，立即调用 steer_work 下发实时纠偏指令，或调用 kill_work 中止低效意图以释放并发槽位。
 5. 当某个战术子目标或核心红队主目标已有充分证据（证明存在可复现突破路径或证明防御有效）时，调用 prove_goal 标记目标完成。`
@@ -71,6 +71,7 @@ type AgentRegistry struct {
 // NewAgentRegistry seeds the 5 built-in agents: mainagent, goals, planner, worker, retester.
 func NewAgentRegistry() *AgentRegistry {
 	sharedDomainTools := []string{
+		"get_target_context",
 		"list_untested_assets",
 		"list_assets",
 		"list_companies",
@@ -601,8 +602,25 @@ func GoalsDecomposerToolDefinitions() []ToolDefinition {
 func SharedDomainToolDefinitions() []ToolDefinition {
 	return []ToolDefinition{
 		{
+			Name:        "get_target_context",
+			Description: "只读查询指定目标（按主域名归并）的历史上下文：已知主机列表、资产总数与样本、历史未修复漏洞 Top 列表、历史任务及上次结论（均为历史参考，非本次实测结果）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"target": map[string]any{
+						"type":        "string",
+						"description": "可选目标主域名、主机名或 URL（如 acme.example；留空默认查询当前任务所属目标）",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "返回的历史未修复漏洞条数上限（默认 10，最大 50）",
+					},
+				},
+			},
+		},
+		{
 			Name:        "list_untested_assets",
-			Description: "查询资产图谱中位于当前任务授权范围内且尚未完成测试（tested != true）的资产，确保多入口注册面零遗漏。",
+			Description: "查询资产图谱中位于当前任务授权范围内且在本次任务尚未完成测试的资产（按本任务维度判断 tested，不会被历史任务覆盖），确保多入口注册面零遗漏。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -620,12 +638,13 @@ func SharedDomainToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "list_assets",
-			Description: "按公司、域名、节点类型或关键词检索当前项目资产图谱中的资产节点。",
+			Description: "按目标主域名、公司、域名、节点类型或关键词检索资产图谱中的资产节点。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"target":    map[string]any{"type": "string", "description": "可选目标主域名过滤（如 acme.example，自动匹配其下所有子域）"},
 					"company":   map[string]any{"type": "string", "description": "可选公司主体过滤"},
-					"domain":    map[string]any{"type": "string", "description": "可选域名过滤"},
+					"domain":    map[string]any{"type": "string", "description": "可选域名/主机过滤"},
 					"node_type": map[string]any{"type": "string", "description": "可选节点类型过滤（company / domain / url / entry_point / endpoint / defense_control）"},
 					"q":         map[string]any{"type": "string", "description": "可选全文模糊匹配关键词"},
 					"limit":     map[string]any{"type": "integer", "description": "返回条数上限（默认 50，最大 200）"},
@@ -652,14 +671,28 @@ func SharedDomainToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "list_findings",
-			Description: "读取当前任务已确认的安全缺陷（Finding）列表，支持按严重级别过滤。",
+			Description: "只读查询当前目标（或当前任务）的已确认安全缺陷（Finding）列表，支持按状态、严重级别和目标主域名过滤。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"status": map[string]any{
+						"type":        "string",
+						"enum":        []string{"open", "fixed", "regressed", "all"},
+						"description": "可选漏洞状态过滤（open / fixed / regressed / all）",
+					},
 					"severity": map[string]any{
 						"type":        "string",
 						"enum":        []string{"critical", "high", "medium", "low", "info"},
 						"description": "可选风险等级过滤",
+					},
+					"scope": map[string]any{
+						"type":        "string",
+						"enum":        []string{"target", "task"},
+						"description": "查询作用域：target（默认，当前目标去重漏洞库含历史记录）或 task（仅当前任务）",
+					},
+					"target": map[string]any{
+						"type":        "string",
+						"description": "可选目标主域名（留空默认使用当前任务目标）",
 					},
 					"limit": map[string]any{"type": "integer", "description": "返回条数上限（默认 50，最大 200）"},
 				},
@@ -762,6 +795,7 @@ func NewToolRegistry() *ToolRegistry {
 		"record_fact":          {display: "探索事实记录", category: "graph"},
 		"record_finding":       {display: "安全缺陷上报", category: "graph"},
 		"search_worker_traces": {display: "Worker 轨迹检索", category: "collab", readOnly: true},
+		"get_target_context":   {display: "目标历史上下文查询", category: "graph", readOnly: true},
 		"list_untested_assets": {display: "未测资产覆盖查询", category: "graph", readOnly: true},
 		"list_assets":          {display: "资产图谱检索", category: "graph", readOnly: true},
 		"list_companies":       {display: "企业主体汇总", category: "graph", readOnly: true},

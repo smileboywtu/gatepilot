@@ -3204,7 +3204,7 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 			r.compactor.OnPlannerRound(ctx, r)
 		}
 
-		digest := r.buildDualGraphDigest(triggers)
+		digest := r.buildDualGraphDigestWithRound(ctx, round, triggers)
 		_, triggerSummary := r.formatPlannerWakeupReasons(triggers)
 		messages := []agent.Message{
 			{Role: "user", Content: digest},
@@ -3305,7 +3305,8 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 				case "set_goals":
 					r.manager.tools.IncrementCallCount("set_goals")
 					out.toolOut = r.applySetGoals(tc.Arguments)
-				case "list_untested_assets",
+				case "get_target_context",
+					"list_untested_assets",
 					"list_assets",
 					"list_companies",
 					"list_facts",
@@ -4878,8 +4879,38 @@ func (r *TaskRunner) formatPlannerWakeupReasons(triggers []TriggerEvent) (string
 }
 
 func (r *TaskRunner) buildDualGraphDigest(triggers []TriggerEvent) string {
+	return r.buildDualGraphDigestWithRound(context.Background(), 0, triggers)
+}
+
+func (r *TaskRunner) buildDualGraphDigestWithRound(ctx context.Context, round int, triggers []TriggerEvent) string {
 	activeWorks := r.listActiveWorksSnapshot()
 	wakeupHeader, _ := r.formatPlannerWakeupReasons(triggers)
+
+	// Inject bounded historical target context on Round 1 or TriggerInit only.
+	shouldInjectTargetHistory := round == 1
+	if !shouldInjectTargetHistory {
+		for _, tr := range triggers {
+			if tr.Kind == TriggerInit {
+				shouldInjectTargetHistory = true
+				break
+			}
+		}
+	}
+	var targetHistorySection string
+	if shouldInjectTargetHistory && r.manager != nil {
+		r.mu.RLock()
+		mainDomain := r.task.MainDomain
+		targetURL := r.task.TargetURL
+		taskID := r.task.ID
+		r.mu.RUnlock()
+		if mainDomain == "" {
+			mainDomain, _ = db.ExtractMainDomain(targetURL)
+		}
+		if mainDomain != "" {
+			hctx := r.manager.BuildTargetHistoryContext(ctx, mainDomain, taskID, defaultTopOpenFindings)
+			targetHistorySection = FormatPlannerTargetContextDigest(hctx)
+		}
+	}
 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -4887,6 +4918,9 @@ func (r *TaskRunner) buildDualGraphDigest(triggers []TriggerEvent) string {
 	var b strings.Builder
 	if wakeupHeader != "" {
 		b.WriteString(wakeupHeader)
+	}
+	if targetHistorySection != "" {
+		b.WriteString(targetHistorySection)
 	}
 	fmt.Fprintf(&b, "目标 URL: %s\n", r.task.TargetURL)
 	if r.task.PrimaryObjective != "" {
