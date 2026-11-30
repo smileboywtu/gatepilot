@@ -13,6 +13,7 @@ const props = defineProps<{
 
 const chartRef = ref<HTMLDivElement | null>(null)
 let instance: echarts.ECharts | null = null
+let resizeObserver: ResizeObserver | null = null
 
 interface TooltipSeriesParam {
   axisValueLabel?: string
@@ -29,10 +30,29 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;')
 }
 
+function disposeChart() {
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  instance?.dispose()
+  instance = null
+}
+
 function renderChart() {
-  if (!chartRef.value) return
+  if (!props.items.length || !chartRef.value) {
+    if (!props.items.length && instance) {
+      disposeChart()
+    }
+    return
+  }
+  if (instance && instance.getDom() !== chartRef.value) {
+    disposeChart()
+  }
   if (!instance) {
     instance = echarts.init(chartRef.value)
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => instance?.resize())
+      resizeObserver.observe(chartRef.value)
+    }
   }
 
   const c = currentTheme.value.chart
@@ -143,13 +163,12 @@ watch(
   () => {
     renderChart()
   },
-  { deep: true },
+  { deep: true, flush: 'post' },
 )
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
-  instance?.dispose()
-  instance = null
+  disposeChart()
 })
 </script>
 
