@@ -132,9 +132,23 @@ function getGoalText(g: GoalItem): string {
   return (g.text || g.description || g.title || g.label || '').trim()
 }
 
+const isTaskTerminal = computed(() => {
+  const s = (props.task?.status || '').toLowerCase()
+  return s === 'completed' || s === 'stopped' || s === 'failed'
+})
+
 function isGoalProven(g: GoalItem): boolean {
   const s = (g.status || '').toLowerCase()
   return s === 'proven' || s === 'completed' || s === 'done'
+}
+
+function getGoalStatusMeta(g: GoalItem): { label: string; badge: 'emerald' | 'cyan' | 'slate' } {
+  const s = (g.status || '').toLowerCase()
+  if (isGoalProven(g)) return { label: '已证明', badge: 'emerald' }
+  if (s === 'cancelled') return { label: '已取消', badge: 'slate' }
+  if (isTaskTerminal.value) return { label: '未证成', badge: 'slate' }
+  if ((props.task?.status || '').toLowerCase() === 'pending') return { label: '待执行', badge: 'slate' }
+  return { label: '进行中', badge: 'cyan' }
 }
 
 const primaryGoal = computed<GoalItem | null>(
@@ -643,13 +657,13 @@ async function handleDeleteConstraint(item: ConstraintItem) {
                   <button
                     type="button"
                     class="cursor-pointer"
-                    :title="isGoalProven(goal) ? '点击切回进行中' : '点击标记已证明'"
+                    :title="isGoalProven(goal) ? '点击切回未证成/进行中' : '点击标记已证明'"
                     :disabled="busyGoalId === goal.id"
                     @click="toggleGoalProven(goal)"
                   >
-                    <Badge :variant="isGoalProven(goal) ? 'emerald' : 'cyan'" class="text-[11px]">
+                    <Badge :variant="getGoalStatusMeta(goal).badge" class="text-[11px]">
                       <CheckCircle2 v-if="isGoalProven(goal)" class="h-3 w-3" />
-                      <span>{{ isGoalProven(goal) ? '已证明' : '进行中' }}</span>
+                      <span>{{ getGoalStatusMeta(goal).label }}</span>
                     </Badge>
                   </button>
                   <Badge v-if="goal.category" variant="slate" class="text-[11px]">
