@@ -39,7 +39,7 @@ go test -race ./...
 
 ```bash
 # 1. 复制环境变量模板并按需修改（.env 已被 .gitignore 忽略，不会提交到仓库）
-cp .env.sample .env
+cp env.sample .env
 
 # 2. 一键拉起 PostgreSQL (15432) + Go API (18888) + Vue 3 控制台 (5173)
 # 持久化数据默认存放在 ./data（可在 .env 中通过 GATEPILOT_DATA_HOST_DIR 覆盖）

@@ -6,8 +6,6 @@
 # Env & secrets
 .env
 .env.*
-!.env.example
-!.env.sample
 *.local.json
 *.pem
 *.key
