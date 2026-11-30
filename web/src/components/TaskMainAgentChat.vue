@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { Bot, Command, Loader2, MessageCircleQuestion, Send, Sparkles, User, Zap } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Bot, Command, Loader2, MessageCircleQuestion, Sparkles, User, Zap } from 'lucide-vue-next'
 import Card from '@/components/ui/Card.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import ChatComposer, { type ChatAttachment } from '@/components/ui/ChatComposer.vue'
 import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import { sendMainAgentChat } from '@/api/client'
 import { formatTime } from '@/lib/utils'
@@ -25,6 +26,8 @@ const inputText = ref('')
 const sending = ref(false)
 const pendingUserMessage = ref<ChatMessage | null>(null)
 const scrollContainer = ref<HTMLElement | null>(null)
+const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
+let activeAbortController: AbortController | null = null
 
 const displayMessages = computed<ChatMessage[]>(() => {
   if (!pendingUserMessage.value) return props.messages
@@ -94,28 +97,51 @@ watch(
   },
 )
 
-function onInputKeydown(e: KeyboardEvent) {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault()
-    handleSend()
+function buildMessageWithAttachments(text: string, attachments: ChatAttachment[]): string {
+  const parts: string[] = []
+  if (text.trim()) {
+    parts.push(text.trim())
+  }
+  if (attachments.length) {
+    if (!parts.length) {
+      parts.push('请分析以下上传附件内容，并据此执行相应指挥判断或给出建议：')
+    }
+    for (const att of attachments) {
+      parts.push(`\n[附件: ${att.name} (${(att.size / 1024).toFixed(1)} KB)]\n\`\`\`${att.ext}\n${att.content}\n\`\`\``)
+    }
+  }
+  return parts.join('\n')
+}
+
+function handleStop() {
+  if (activeAbortController) {
+    activeAbortController.abort()
+    activeAbortController = null
   }
 }
 
-async function handleSend() {
-  const text = inputText.value.trim()
-  if (!text || sending.value) return
+onBeforeUnmount(() => {
+  handleStop()
+})
+
+async function handleSend(payload: { text: string; attachments: ChatAttachment[] }) {
+  const composed = buildMessageWithAttachments(payload.text, payload.attachments)
+  if (!composed || sending.value) return
   sending.value = true
   inputText.value = ''
   pendingUserMessage.value = {
     id: `pending_user_${Date.now()}`,
     role: 'user',
-    content: text,
+    content: composed,
     created_at: new Date().toISOString(),
   }
   await scrollToBottom()
 
+  const controller = new AbortController()
+  activeAbortController = controller
+
   try {
-    const reply = await sendMainAgentChat(props.taskId, text)
+    const reply = await sendMainAgentChat(props.taskId, composed, controller.signal)
     const actionCount = reply.actions_taken?.length ?? 0
     emit(
       'feedback',
@@ -127,9 +153,19 @@ async function handleSend() {
     pendingUserMessage.value = null
   } catch (err) {
     pendingUserMessage.value = null
-    inputText.value = text
-    emit('error', err instanceof Error ? err.message : '向 MainAgent 发送指挥指令失败')
+    inputText.value = payload.text
+    if (payload.attachments.length) {
+      composerRef.value?.setAttachments(payload.attachments)
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      emit('feedback', '已暂停本次 MainAgent 生成')
+    } else {
+      emit('error', err instanceof Error ? err.message : '向 MainAgent 发送指挥指令失败')
+    }
   } finally {
+    if (activeAbortController === controller) {
+      activeAbortController = null
+    }
     sending.value = false
   }
 }
@@ -256,24 +292,16 @@ async function handleSend() {
       </button>
     </div>
 
-    <!-- 指令输入框 -->
-    <div class="flex flex-col gap-2.5 sm:flex-row">
-      <textarea
-        v-model="inputText"
-        rows="2"
-        placeholder="向 MainAgent 下达实时指挥指令（Enter 发送，Shift+Enter 换行）：如新增目标、添加禁止约束、纠偏或终止指定 Worker..."
-        class="flex-1 rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15"
-        @keydown="onInputKeydown"
-      />
-      <Button
-        variant="primary"
-        class="sm:self-end"
-        :disabled="sending || !inputText.trim()"
-        @click="handleSend"
-      >
-        <Send class="h-4 w-4" />
-        <span>{{ sending ? '指挥执行中...' : '下达指挥' }}</span>
-      </Button>
-    </div>
+    <!-- 指令输入框（内置附件上传 + 发送/暂停按钮） -->
+    <ChatComposer
+      ref="composerRef"
+      v-model="inputText"
+      :busy="sending"
+      send-label="下达指挥"
+      stop-label="暂停"
+      placeholder="向 MainAgent 下达实时指挥指令（Enter 发送，Shift+Enter 换行）：如新增目标、添加禁止约束、纠偏 Worker，或上传 HAR/JSON/日志附件..."
+      @send="handleSend"
+      @stop="handleStop"
+    />
   </Card>
 </template>

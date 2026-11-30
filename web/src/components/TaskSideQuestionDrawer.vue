@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   Bot,
   Eye,
   Loader2,
   MessageCircleQuestion,
   RefreshCw,
-  Send,
   Sparkles,
   User,
 } from 'lucide-vue-next'
 import Drawer from '@/components/ui/Drawer.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
+import ChatComposer, { type ChatAttachment } from '@/components/ui/ChatComposer.vue'
 import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import { askTaskQuestion, getTaskQA } from '@/api/client'
 import { formatTime } from '@/lib/utils'
@@ -38,10 +38,13 @@ const QUICK_QUESTIONS = [
 const loadingHistory = ref(false)
 const asking = ref(false)
 const errorMsg = ref('')
+const infoMsg = ref('')
 const questionInput = ref('')
 const pendingQuestion = ref('')
 const qaList = ref<TaskQAItem[]>([])
 const scrollAnchorRef = ref<HTMLElement | null>(null)
+const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
+let activeAbortController: AbortController | null = null
 
 async function scrollToBottom() {
   await nextTick()
@@ -62,25 +65,51 @@ async function loadHistory() {
   }
 }
 
-function onQuestionKeydown(e: KeyboardEvent) {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault()
-    submitQuestion()
+function buildQuestionWithAttachments(text: string, attachments: ChatAttachment[]): string {
+  const parts: string[] = []
+  if (text.trim()) {
+    parts.push(text.trim())
+  }
+  if (attachments.length) {
+    if (!parts.length) {
+      parts.push('请结合当前任务态势分析以下附件内容：')
+    }
+    for (const att of attachments) {
+      parts.push(`\n[附件: ${att.name} (${(att.size / 1024).toFixed(1)} KB)]\n\`\`\`${att.ext}\n${att.content}\n\`\`\``)
+    }
+  }
+  return parts.join('\n')
+}
+
+function stopAsking() {
+  if (activeAbortController) {
+    activeAbortController.abort()
+    activeAbortController = null
   }
 }
 
-async function submitQuestion(rawQuestion?: string) {
-  const q = (rawQuestion ?? questionInput.value).trim()
+onBeforeUnmount(() => {
+  stopAsking()
+})
+
+async function submitQuestion(rawQuestion?: string, attachments: ChatAttachment[] = []) {
+  const baseText = rawQuestion ?? questionInput.value
+  const q = buildQuestionWithAttachments(baseText, attachments)
   if (!q || asking.value) return
   asking.value = true
   pendingQuestion.value = q
   errorMsg.value = ''
+  infoMsg.value = ''
   if (!rawQuestion) {
     questionInput.value = ''
   }
   await scrollToBottom()
+
+  const controller = new AbortController()
+  activeAbortController = controller
+
   try {
-    const res = await askTaskQuestion(props.taskId, q)
+    const res = await askTaskQuestion(props.taskId, q, controller.signal)
     qaList.value = [
       ...qaList.value,
       {
@@ -96,13 +125,27 @@ async function submitQuestion(rawQuestion?: string) {
     await scrollToBottom()
   } catch (err) {
     pendingQuestion.value = ''
-    errorMsg.value = err instanceof Error ? err.message : '旁路提问失败，请稍后重试'
     if (!rawQuestion) {
-      questionInput.value = q
+      questionInput.value = baseText
+      if (attachments.length) {
+        composerRef.value?.setAttachments(attachments)
+      }
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      infoMsg.value = '已暂停本次旁路提问生成'
+    } else {
+      errorMsg.value = err instanceof Error ? err.message : '旁路提问失败，请稍后重试'
     }
   } finally {
+    if (activeAbortController === controller) {
+      activeAbortController = null
+    }
     asking.value = false
   }
+}
+
+function handleComposerSend(payload: { text: string; attachments: ChatAttachment[] }) {
+  submitQuestion(undefined, payload.attachments)
 }
 
 watch(
@@ -176,12 +219,18 @@ watch(
         </div>
       </div>
 
-      <!-- 错误提示 -->
+      <!-- 错误 / 状态提示 -->
       <div
         v-if="errorMsg"
         class="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
       >
         {{ errorMsg }}
+      </div>
+      <div
+        v-else-if="infoMsg"
+        class="rounded-xl border border-neutral-300 bg-neutral-100 px-3.5 py-2 text-xs text-neutral-700"
+      >
+        {{ infoMsg }}
       </div>
 
       <!-- 历史问答列表 -->
@@ -261,27 +310,17 @@ watch(
         <div ref="scrollAnchorRef" />
       </div>
 
-      <!-- 底部自由提问输入区 -->
-      <div class="flex flex-col gap-2 sm:flex-row">
-        <textarea
-          v-model="questionInput"
-          rows="2"
-          :disabled="asking"
-          placeholder="输入任意关于当前任务的进展、绕过原理或修复建议问题（Enter 发送，Shift+Enter 换行）..."
-          class="flex-1 rounded-xl border border-neutral-300 bg-white px-3.5 py-2.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/15 disabled:opacity-60"
-          @keydown="onQuestionKeydown"
-        />
-        <Button
-          variant="primary"
-          class="sm:self-end"
-          :disabled="asking || !questionInput.trim()"
-          @click="submitQuestion()"
-        >
-          <Loader2 v-if="asking" class="h-4 w-4 animate-spin" />
-          <Send v-else class="h-4 w-4" />
-          <span>{{ asking ? '分析中...' : '发送提问' }}</span>
-        </Button>
-      </div>
+      <!-- 底部自由提问输入区（内置附件上传 + 发送/暂停按钮） -->
+      <ChatComposer
+        ref="composerRef"
+        v-model="questionInput"
+        :busy="asking"
+        send-label="发送"
+        stop-label="暂停"
+        placeholder="输入关于当前任务的进展、绕过原理或修复建议问题，或上传日志/HAR/JSON 附件（Enter 发送，Shift+Enter 换行）..."
+        @send="handleComposerSend"
+        @stop="stopAsking"
+      />
     </div>
   </Drawer>
 </template>

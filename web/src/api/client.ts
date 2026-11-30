@@ -570,10 +570,15 @@ export async function getTaskQA(taskId: string): Promise<TaskQAItem[]> {
   return data.qa ?? data.items ?? data.history ?? []
 }
 
-export async function askTaskQuestion(taskId: string, question: string): Promise<TaskAskResponse> {
+export async function askTaskQuestion(
+  taskId: string,
+  question: string,
+  signal?: AbortSignal,
+): Promise<TaskAskResponse> {
   return requestJson<TaskAskResponse>(`/api/v1/tasks/${encodeURIComponent(taskId)}/ask`, {
     method: 'POST',
     body: JSON.stringify({ question }),
+    signal,
   })
 }
 
@@ -798,12 +803,17 @@ export async function listTaskChat(taskId: string): Promise<ChatMessage[]> {
   return data.messages ?? []
 }
 
-export async function sendMainAgentChat(taskId: string, message: string): Promise<ChatMessage> {
+export async function sendMainAgentChat(
+  taskId: string,
+  message: string,
+  signal?: AbortSignal,
+): Promise<ChatMessage> {
   const data = await requestJson<ChatMessage | { message?: ChatMessage }>(
     `/api/v1/tasks/${encodeURIComponent(taskId)}/chat`,
     {
       method: 'POST',
       body: JSON.stringify({ message }),
+      signal,
     },
   )
   if ('message' in data && data.message && typeof data.message === 'object') {

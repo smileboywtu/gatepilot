@@ -84,6 +84,9 @@ func (m *Manager) ChatWithMainAgent(ctx context.Context, taskID, userMessage str
 				MaxTokens:    1024,
 			})
 			if chatErr != nil {
+				if ctx.Err() != nil {
+					return ChatMessage{}, ctx.Err()
+				}
 				runner.appendAgentTrace(agent.RoleMainAgent, chatRunRef, "", "error", "", true, userMessage, fmt.Sprintf("MainAgent 调用模型失败：%v", chatErr), chatErr.Error())
 				break
 			}
