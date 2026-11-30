@@ -221,13 +221,13 @@ export const APPROVAL_STATUS_META: Record<
 
 export const SEVERITY_META: Record<
   Severity,
-  { label: string; badge: 'coral' | 'amber' | 'cyan' | 'emerald' | 'slate'; color: string }
+  { label: string; badge: 'coral' | 'amber' | 'blue' | 'cyan' | 'emerald' | 'slate'; color: string }
 > = {
-  critical: { label: '危急', badge: 'coral', color: '#EF4444' },
-  high: { label: '高危', badge: 'amber', color: '#F59E0B' },
-  medium: { label: '中危', badge: 'cyan', color: '#06B6D4' },
-  low: { label: '低危', badge: 'emerald', color: '#10B981' },
-  info: { label: '提示', badge: 'slate', color: '#64748B' },
+  critical: { label: '危急', badge: 'coral', color: '#DC2626' },
+  high: { label: '高危', badge: 'amber', color: '#D97706' },
+  medium: { label: '中危', badge: 'blue', color: '#2563EB' },
+  low: { label: '低危', badge: 'slate', color: '#64748B' },
+  info: { label: '提示', badge: 'slate', color: '#94A3B8' },
 }
 
 export const RETEST_STATUS_META: Record<

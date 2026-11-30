@@ -18,10 +18,10 @@ const props = withDefaults(
   <header :class="cn('flex flex-wrap items-start justify-between gap-4', props.class)">
     <div class="min-w-0">
       <div class="flex flex-wrap items-center gap-2.5">
-        <h1 class="text-xl font-bold tracking-tight text-neutral-950">{{ title }}</h1>
+        <h1 class="text-[22px] leading-tight font-semibold tracking-[-0.015em] text-neutral-950">{{ title }}</h1>
         <slot name="badge" />
       </div>
-      <p v-if="subtitle" class="mt-1 text-xs leading-5 text-neutral-600">
+      <p v-if="subtitle" class="mt-1.5 text-[13px] leading-5 font-normal text-neutral-600">
         {{ subtitle }}
       </p>
       <slot name="meta" />

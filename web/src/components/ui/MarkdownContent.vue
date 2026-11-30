@@ -28,8 +28,8 @@ const renderedHtml = computed(() => {
 
 <style scoped>
 .gp-markdown {
-  font-size: 0.8125rem;
-  line-height: 1.7;
+  font-size: 0.875rem;
+  line-height: 1.75;
   color: var(--gp-ink-secondary, #3f3f46);
   word-break: break-word;
 }

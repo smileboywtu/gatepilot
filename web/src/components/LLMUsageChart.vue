@@ -41,21 +41,21 @@ function renderChart() {
     legend: {
       top: 0,
       right: 0,
-      textStyle: { color: c.textMuted, fontSize: 11 },
+      textStyle: { color: c.textMuted, fontSize: 12 },
       itemWidth: 10,
       itemHeight: 10,
     },
-    grid: { left: 10, right: 14, top: 30, bottom: 10, containLabel: true },
+    grid: { left: 10, right: 14, top: 32, bottom: 10, containLabel: true },
     xAxis: {
       type: 'category',
       data: labels,
-      axisLabel: { color: c.text, fontSize: 11, interval: 0, width: 88, overflow: 'truncate' },
+      axisLabel: { color: c.text, fontSize: 12, interval: 0, width: 96, overflow: 'truncate' },
       axisLine: { lineStyle: { color: c.grid } },
       axisTick: { show: false },
     },
     yAxis: {
       type: 'value',
-      axisLabel: { color: c.textMuted, fontSize: 10 },
+      axisLabel: { color: c.textMuted, fontSize: 12 },
       splitLine: { lineStyle: { color: c.grid, type: 'dashed' } },
     },
     series: [

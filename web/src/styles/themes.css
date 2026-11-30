@@ -96,6 +96,33 @@ body {
   color: var(--gp-ink);
 }
 
+/* --------------------------------------------------------------------------
+ * 集中式排版与字重基线（全站统一，彻底消灭 10px/11px 偏小字与杂乱字重）
+ * -------------------------------------------------------------------------- */
+.text-\[10px\],
+.text-\[11px\] {
+  font-size: 0.75rem !important;
+  line-height: 1.4 !important;
+}
+
+table thead th {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+table tbody td {
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
 :root[data-theme="warm-paper"],
 :root[data-theme="slate-light"],
 :root[data-theme="graphite-dark"] {

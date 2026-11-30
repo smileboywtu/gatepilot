@@ -29,12 +29,14 @@ const emit = defineEmits<{
 
 const valueClass = computed(() => {
   switch (props.tone) {
+    case 'blue':
+      return 'text-blue-600'
     case 'emerald':
       return 'text-emerald-700'
     case 'amber':
-      return 'text-amber-700'
+      return 'text-amber-600'
     case 'red':
-      return 'text-red-700'
+      return 'text-red-600'
     default:
       return 'text-neutral-950'
   }
@@ -47,7 +49,7 @@ const valueClass = computed(() => {
     :type="clickable ? 'button' : undefined"
     :class="
       cn(
-        'flex w-full flex-col justify-between rounded-xl border bg-white px-4 py-3.5 text-left shadow-[0_1px_2px_rgba(9,9,11,0.05)] transition-colors',
+        'flex w-full flex-col justify-between rounded-xl border bg-white px-4 py-4 text-left shadow-[0_1px_2px_rgba(9,9,11,0.05)] transition-colors',
         active
           ? 'border-neutral-950 ring-1 ring-neutral-950'
           : 'border-neutral-200/90',
@@ -59,15 +61,15 @@ const valueClass = computed(() => {
     @click="clickable && emit('click')"
   >
     <div class="flex items-center justify-between gap-2">
-      <span class="truncate text-xs font-medium text-neutral-600">{{ label }}</span>
+      <span class="truncate text-[13px] font-medium text-neutral-600">{{ label }}</span>
       <span v-if="$slots.icon" class="text-neutral-500">
         <slot name="icon" />
       </span>
     </div>
-    <div :class="cn('mt-2 font-mono-code text-2xl font-bold tracking-tight tabular-nums', valueClass)">
+    <div :class="cn('mt-2 font-mono-code text-[28px] leading-tight font-semibold tracking-[-0.02em] tabular-nums', valueClass)">
       {{ value }}
     </div>
-    <div v-if="hint || $slots.footer" class="mt-1.5 text-xs text-neutral-500">
+    <div v-if="hint || $slots.footer" class="mt-2 text-xs text-neutral-500">
       <slot name="footer">{{ hint }}</slot>
     </div>
   </component>

@@ -39,7 +39,7 @@ const emit = defineEmits<{
       type="button"
       :class="
         cn(
-          'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all cursor-pointer',
+          'inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-[13px] font-medium transition-all cursor-pointer',
           modelValue === item.id
             ? 'bg-neutral-950 text-white shadow-xs'
             : 'text-neutral-700 hover:bg-white/70 hover:text-neutral-950',

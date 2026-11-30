@@ -2385,7 +2385,7 @@ onBeforeUnmount(() => {
           label="中危 (Medium)"
           :value="findingSeverityCounts.medium"
           :hint="findingSeverityFilter === 'medium' ? '已按中危筛选（点击取消）' : '点击按中危筛选'"
-          tone="default"
+          tone="blue"
           clickable
           :active="findingSeverityFilter === 'medium'"
           @click="toggleFindingSeverity('medium')"
@@ -2394,7 +2394,7 @@ onBeforeUnmount(() => {
           label="低危 (Low)"
           :value="findingSeverityCounts.low"
           :hint="findingSeverityFilter === 'low' ? '已按低危筛选（点击取消）' : '点击按低危筛选'"
-          tone="emerald"
+          tone="default"
           clickable
           :active="findingSeverityFilter === 'low'"
           @click="toggleFindingSeverity('low')"

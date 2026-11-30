@@ -58,13 +58,14 @@ function renderChart() {
           formatter: () => `{num|${total}}\n{lbl|累计发现}`,
           rich: {
             num: {
-              fontSize: 26,
-              fontWeight: 700,
+              fontSize: 28,
+              fontWeight: 600,
               color: c.text,
-              lineHeight: 32,
+              lineHeight: 34,
             },
             lbl: {
-              fontSize: 11,
+              fontSize: 12,
+              fontWeight: 500,
               color: c.textMuted,
             },
           },

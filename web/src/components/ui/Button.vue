@@ -17,7 +17,7 @@ const buttonVariants = cva(
         ghost: 'bg-transparent text-neutral-700 hover:bg-neutral-200/70 hover:text-neutral-950',
       },
       size: {
-        sm: 'h-8 px-3 text-xs',
+        sm: 'h-8 px-3 text-[13px]',
         md: 'h-9 px-3.5 text-sm',
         lg: 'h-10 px-4 text-sm',
         icon: 'h-8 w-8 p-0',

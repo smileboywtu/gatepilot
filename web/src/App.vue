@@ -228,14 +228,14 @@ onBeforeUnmount(() => {
       <div class="flex items-center gap-2.5 border-b border-neutral-200 px-4 py-3.5">
         <img src="/logo.svg" alt="GatePilot" class="h-8 w-8 rounded-lg ring-1 ring-neutral-300" />
         <div class="min-w-0">
-          <div class="text-sm font-bold tracking-tight text-neutral-950">GatePilot</div>
+          <div class="text-[15px] font-semibold tracking-[-0.01em] text-neutral-950">GatePilot</div>
           <div class="truncate text-xs text-neutral-500">注册防护 AI 探索台</div>
         </div>
       </div>
 
       <!-- 快捷新建按钮 -->
       <div class="px-3 pt-3.5 pb-2">
-        <Button variant="primary" size="sm" class="h-9 w-full justify-center text-xs" @click="openCreateTaskModal(null)">
+        <Button variant="primary" size="sm" class="h-9 w-full justify-center text-[13px]" @click="openCreateTaskModal(null)">
           <Plus class="h-4 w-4" />
           <span>新建评估任务</span>
         </Button>
@@ -251,7 +251,7 @@ onBeforeUnmount(() => {
             v-for="item in group.items"
             :key="item.id"
             type="button"
-            class="group relative flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors duration-150 cursor-pointer"
+            class="group relative flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium transition-colors duration-150 cursor-pointer"
             :class="
               activeView === item.id
                 ? 'bg-neutral-950 text-white'
