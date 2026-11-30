@@ -32,6 +32,7 @@ type AssetInput struct {
 // FactInput describes an observed fact linked to an intent and optional asset/traffic record.
 type FactInput struct {
 	IntentID   string `json:"intent_id"`
+	Topic      string `json:"topic,omitempty"`
 	AssetID    string `json:"asset_id,omitempty"`
 	TrafficID  string `json:"traffic_id,omitempty"`
 	Summary    string `json:"summary"`
@@ -414,7 +415,7 @@ func defaultWorkerToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "record_fact",
-			Description: "向探索图谱写入一条经工具观测证实的事实（Fact），可关联 asset_id 与 traffic_id。",
+			Description: "向探索图谱写入一条经工具观测证实的高信噪比阶段性事实（Fact）。请按主题/接口归并多轮观测后再记录，不要每次探测或单次 404 都碎片化调用；若同意图下传入相同 topic、相同 asset_id 或高相似摘要，后端会自动归并到已有事实节点。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -422,21 +423,25 @@ func defaultWorkerToolDefinitions() []ToolDefinition {
 						"type":        "string",
 						"description": "所属探索意图 ID（可省略，默认当前意图）",
 					},
+					"topic": map[string]any{
+						"type":        "string",
+						"description": "可选归并主题键（如「注册入口测绘」「短信频控机制」「图形验证码校验」）；同意图下相同 topic 的多次观测会自动归并到同一事实节点",
+					},
 					"asset_id": map[string]any{
 						"type":        "string",
-						"description": "关联的资产节点 ID（可选）",
+						"description": "关联的资产节点 ID（可选，同意图同资产的观测也会自动归并）",
 					},
 					"traffic_id": map[string]any{
 						"type":        "string",
-						"description": "佐证该事实的流量记录 ID（可选）",
+						"description": "佐证该事实的流量记录 ID（可选，归并时自动追加到 traffic_ids）",
 					},
 					"summary": map[string]any{
 						"type":        "string",
-						"description": "简明事实摘要",
+						"description": "简明事实摘要（概括该主题/接口的综合结论）",
 					},
 					"detail": map[string]any{
 						"type":        "string",
-						"description": "详细观察内容",
+						"description": "详细观察内容（可汇总多步验证结果与关键响应）",
 					},
 					"confidence": map[string]any{
 						"type":        "string",

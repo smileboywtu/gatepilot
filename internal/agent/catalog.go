@@ -36,7 +36,7 @@ const (
 1. 先调用 fetch_page_and_js 抓取页面和同源 JS，动态发现注册/发码/校验端点与风控线索，严禁凭空猜测固定路径。
 2. 使用 http_probe 发送受护栏和流量染色保护的 HTTP 探测请求，严格记录每次请求返回的 traffic_id。
 3. 发现入口、接口、认证方式或风控控件后，立即调用 record_asset 写入资产图谱（自动补全 公司 -> 域名 -> URL 三级结构）。
-4. 观察到关键响应、限流行为或防御特征时，调用 record_fact 写入探索图谱。
+4. 记录事实时遵循「按主题归并、高信噪比」原则：不要每发一次 http_probe 或遇到单次 404/超时就零散调用 record_fact；应将同一入口或同一验证主题的多步观测汇总后（传入清晰的 topic，如「注册入口测绘」「短信频控机制」）写入一条结构化 Fact，已通过 record_finding 记录的确认短板无需再重复写同义 Fact。
 5. 确认存在真实注册防线缺陷时，调用 record_finding 并附上 traffic_id 列表与可落地修复建议。
 6. 如有需要，可调用 search_worker_traces 查看同任务其他 Worker 的近期操作。`
 

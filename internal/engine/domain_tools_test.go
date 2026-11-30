@@ -675,3 +675,140 @@ func TestDomainToolsSetGoalsAndSetConstraintsLive(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordFactStrategicConsolidation(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(ManagerConfig{})
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		TargetURL:  "https://merge.acme.test/register",
+		Authorized: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	runner, err := mgr.getRunner(task.ID)
+	if err != nil {
+		t.Fatalf("getRunner failed: %v", err)
+	}
+
+	// 1. Same topic under same intent -> merged into 1 Fact (confidence upgraded, traffic_ids accumulated).
+	id1, err := runner.RecordFact(ctx, agent.FactInput{
+		IntentID:   "intent_1",
+		Topic:      "短信频控机制",
+		TrafficID:  "tr_1",
+		Summary:    "首次探测短信发码返回 200",
+		Detail:     "发送第 1 次验证码成功",
+		Confidence: "medium",
+	})
+	if err != nil {
+		t.Fatalf("RecordFact 1 failed: %v", err)
+	}
+	id2, err := runner.RecordFact(ctx, agent.FactInput{
+		IntentID:   "intent_1",
+		Topic:      "短信频控机制",
+		TrafficID:  "tr_2",
+		Summary:    "连续 5 次发码未触发限流",
+		Detail:     "60 秒内 5 次均返回 200 OK",
+		Confidence: "high",
+	})
+	if err != nil {
+		t.Fatalf("RecordFact 2 failed: %v", err)
+	}
+	if id1 != id2 {
+		t.Fatalf("expected same topic facts to merge, got %q vs %q", id1, id2)
+	}
+
+	// 2. Explicitly distinct topic under same intent -> kept separate (no hard count cap).
+	id3, err := runner.RecordFact(ctx, agent.FactInput{
+		IntentID:   "intent_1",
+		Topic:      "图形验证码校验",
+		TrafficID:  "tr_3",
+		Summary:    "注册接口未校验图形验证码参数",
+		Detail:     "删除 captcha 字段后仍可注册",
+		Confidence: "high",
+	})
+	if err != nil {
+		t.Fatalf("RecordFact 3 failed: %v", err)
+	}
+	if id3 == id1 {
+		t.Fatalf("expected distinct topic fact to create new node, got same id %q", id3)
+	}
+
+	// 3. Same asset_id under same intent -> merged even with different summary wording.
+	id4, err := runner.RecordFact(ctx, agent.FactInput{
+		IntentID:  "intent_1",
+		AssetID:   "asset_url_reg",
+		TrafficID: "tr_4",
+		Summary:   "发现注册提交接口 POST /api/register",
+		Detail:    "支持邮箱与手机号两种参数",
+	})
+	if err != nil {
+		t.Fatalf("RecordFact 4 failed: %v", err)
+	}
+	id5, err := runner.RecordFact(ctx, agent.FactInput{
+		IntentID:  "intent_1",
+		AssetID:   "asset_url_reg",
+		TrafficID: "tr_5",
+		Summary:   "接口返回完整用户 ID 与 Token",
+		Detail:    "响应体暴露 user_id 与 jwt",
+	})
+	if err != nil {
+		t.Fatalf("RecordFact 5 failed: %v", err)
+	}
+	if id4 != id5 {
+		t.Fatalf("expected same asset_id facts to merge, got %q vs %q", id4, id5)
+	}
+
+	// 4. High lexical similarity -> merged into id3.
+	id6, err := runner.RecordFact(ctx, agent.FactInput{
+		IntentID:  "intent_1",
+		TrafficID: "tr_6",
+		Summary:   "注册接口未校验图形验证码参数（二次复测确认）",
+		Detail:    "更换 IP 后同样绕过",
+	})
+	if err != nil {
+		t.Fatalf("RecordFact 6 failed: %v", err)
+	}
+	if id6 != id3 {
+		t.Fatalf("expected high-similarity summary to merge into %q, got %q", id3, id6)
+	}
+
+	// 5. Same topic under a DIFFERENT intent -> NOT cross-merged.
+	id7, err := runner.RecordFact(ctx, agent.FactInput{
+		IntentID: "intent_2",
+		Topic:    "短信频控机制",
+		Summary:  "H5 渠道发码接口存在 60s 频控",
+		Detail:   "返回 429 Too Many Requests",
+	})
+	if err != nil {
+		t.Fatalf("RecordFact 7 failed: %v", err)
+	}
+	if id7 == id1 {
+		t.Fatalf("expected different intent facts not to cross-merge, got %q", id7)
+	}
+
+	// Verify final graph contains exactly 4 distinct Fact nodes (id1, id3, id4, id7) with merged details.
+	tg, err := mgr.GetTaskGraph(task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskGraph failed: %v", err)
+	}
+	factNodes := map[string]ExplorationNode{}
+	for _, n := range tg.Nodes {
+		if n.NodeType == NodeTypeFact {
+			factNodes[n.ID] = n
+		}
+	}
+	if len(factNodes) != 4 {
+		t.Fatalf("expected 4 consolidated fact nodes, got %d: %+v", len(factNodes), factNodes)
+	}
+	f1 := factNodes[id1]
+	if f1.Status != "high" {
+		t.Fatalf("expected merged fact confidence upgraded to high, got %q", f1.Status)
+	}
+	if !strings.Contains(f1.Summary, "60 秒内 5 次均返回 200 OK") {
+		t.Fatalf("expected merged detail in f1.Summary, got %q", f1.Summary)
+	}
+	if mc, _ := f1.Metadata["merged_count"].(int); mc != 2 {
+		t.Fatalf("expected merged_count=2 on f1, got %#v", f1.Metadata["merged_count"])
+	}
+}

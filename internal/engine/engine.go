@@ -2426,28 +2426,315 @@ func (r *TaskRunner) RecordAsset(ctx context.Context, input agent.AssetInput) (s
 	return urlNodeID, nil
 }
 
+func confidenceRank(c string) int {
+	switch strings.ToLower(strings.TrimSpace(c)) {
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func normalizeFactKey(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case ' ', '\t', '\n', '\r', ':', '：', ',', '，', '.', '。', ';', '；',
+			'(', ')', '（', '）', '[', ']', '【', '】', '-', '_', '/', '、':
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func factBigramSimilarity(a, b string) float64 {
+	ra := []rune(a)
+	rb := []rune(b)
+	if len(ra) < 4 || len(rb) < 4 {
+		return 0
+	}
+	setA := make(map[string]struct{}, len(ra)-1)
+	for i := 0; i < len(ra)-1; i++ {
+		setA[string(ra[i:i+2])] = struct{}{}
+	}
+	setB := make(map[string]struct{}, len(rb)-1)
+	for i := 0; i < len(rb)-1; i++ {
+		setB[string(rb[i:i+2])] = struct{}{}
+	}
+	inter := 0
+	for k := range setA {
+		if _, ok := setB[k]; ok {
+			inter++
+		}
+	}
+	union := len(setA) + len(setB) - inter
+	if union <= 0 {
+		return 0
+	}
+	return float64(inter) / float64(union)
+}
+
+func metadataString(meta map[string]any, key string) string {
+	if meta == nil {
+		return ""
+	}
+	if v, ok := meta[key].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func metadataStringSlice(meta map[string]any, key string) []string {
+	if meta == nil {
+		return nil
+	}
+	switch v := meta[key].(type) {
+	case []string:
+		return append([]string(nil), v...)
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func appendUniqueString(list []string, val string) ([]string, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return list, false
+	}
+	for _, item := range list {
+		if item == val {
+			return list, false
+		}
+	}
+	return append(list, val), true
+}
+
+// matchConsolidatableFact checks whether a newly observed Fact should be strategically merged
+// into an existing Fact node under the same intent (no hard count cap; merges by explicit topic,
+// shared asset anchor, or high lexical similarity).
+func matchConsolidatableFact(existing ExplorationNode, input agent.FactInput) (bool, string) {
+	if existing.NodeType != NodeTypeFact {
+		return false, ""
+	}
+	if existing.Metadata != nil {
+		if to, ok := existing.Metadata["timed_out"].(bool); ok && to {
+			return false, ""
+		}
+	}
+	existIntent := metadataString(existing.Metadata, "intent_id")
+	newIntent := strings.TrimSpace(input.IntentID)
+	if newIntent != "" && existIntent != newIntent {
+		return false, ""
+	}
+
+	existTopic := normalizeFactKey(metadataString(existing.Metadata, "topic"))
+	newTopic := normalizeFactKey(input.Topic)
+	if existTopic != "" && newTopic != "" {
+		if existTopic == newTopic {
+			return true, "topic"
+		}
+		// Explicitly distinct topics under the same intent stay separate.
+		return false, ""
+	}
+
+	if aid := strings.TrimSpace(input.AssetID); aid != "" {
+		if metadataString(existing.Metadata, "asset_id") == aid {
+			return true, "asset"
+		}
+		for _, id := range metadataStringSlice(existing.Metadata, "asset_ids") {
+			if id == aid {
+				return true, "asset"
+			}
+		}
+	}
+
+	normExist := normalizeFactKey(existing.Label)
+	normNew := normalizeFactKey(input.Summary)
+	if normExist != "" && normNew != "" {
+		if normExist == normNew {
+			return true, "summary_exact"
+		}
+		shorter := normExist
+		longer := normNew
+		if len([]rune(normNew)) < len([]rune(normExist)) {
+			shorter, longer = normNew, normExist
+		}
+		if len([]rune(shorter)) >= 10 && strings.Contains(longer, shorter) {
+			return true, "summary_contains"
+		}
+		if factBigramSimilarity(normExist, normNew) >= 0.72 {
+			return true, "summary_similar"
+		}
+	}
+	return false, ""
+}
+
 func (r *TaskRunner) RecordFact(_ context.Context, input agent.FactInput) (string, error) {
 	now := time.Now().UTC()
-	factID := newID("fact")
 	conf := strings.TrimSpace(input.Confidence)
 	if conf == "" {
 		conf = "medium"
 	}
+	summary := strings.TrimSpace(input.Summary)
+	detail := strings.TrimSpace(input.Detail)
+	topic := strings.TrimSpace(input.Topic)
+	assetID := strings.TrimSpace(input.AssetID)
+	trafficID := strings.TrimSpace(input.TrafficID)
 
 	r.mu.Lock()
+	taskID := r.task.ID
+
+	// Strategic consolidation (no hard count limit): merge related observations under the same intent.
+	matchIdx := -1
+	mergeReason := ""
+	for i := len(r.nodes) - 1; i >= 0; i-- {
+		if ok, reason := matchConsolidatableFact(r.nodes[i], input); ok {
+			matchIdx = i
+			mergeReason = reason
+			break
+		}
+	}
+
+	if matchIdx >= 0 {
+		existing := &r.nodes[matchIdx]
+		if existing.Metadata == nil {
+			existing.Metadata = map[string]any{}
+		}
+		if confidenceRank(conf) > confidenceRank(existing.Status) {
+			existing.Status = conf
+			existing.Metadata["confidence"] = conf
+		}
+		if topic != "" && metadataString(existing.Metadata, "topic") == "" {
+			existing.Metadata["topic"] = topic
+		}
+
+		// Merge observation text cleanly without duplicating identical lines.
+		incoming := detail
+		if summary != "" && normalizeFactKey(summary) != normalizeFactKey(existing.Label) {
+			if incoming != "" {
+				incoming = summary + "：" + incoming
+			} else {
+				incoming = summary
+			}
+		}
+		if incoming != "" && !strings.Contains(existing.Summary, incoming) && incoming != existing.Label {
+			if strings.TrimSpace(existing.Summary) == "" {
+				existing.Summary = incoming
+			} else {
+				existing.Summary = strings.TrimRight(existing.Summary, "\n") + "\n• " + incoming
+			}
+		}
+
+		// Accumulate traffic_ids & asset_ids.
+		if trafficID != "" {
+			if metadataString(existing.Metadata, "traffic_id") == "" {
+				existing.Metadata["traffic_id"] = trafficID
+			}
+			tids := metadataStringSlice(existing.Metadata, "traffic_ids")
+			if prev := metadataString(existing.Metadata, "traffic_id"); prev != "" {
+				tids, _ = appendUniqueString(tids, prev)
+			}
+			tids, _ = appendUniqueString(tids, trafficID)
+			existing.Metadata["traffic_ids"] = tids
+		}
+		if assetID != "" {
+			if metadataString(existing.Metadata, "asset_id") == "" {
+				existing.Metadata["asset_id"] = assetID
+			}
+			aids := metadataStringSlice(existing.Metadata, "asset_ids")
+			if prev := metadataString(existing.Metadata, "asset_id"); prev != "" {
+				aids, _ = appendUniqueString(aids, prev)
+			}
+			var addedAsset bool
+			aids, addedAsset = appendUniqueString(aids, assetID)
+			existing.Metadata["asset_ids"] = aids
+			if addedAsset {
+				r.anchors = append(r.anchors, Anchor{
+					ID:       newID("anc"),
+					NodeID:   existing.ID,
+					AssetID:  assetID,
+					Relation: "anchors",
+				})
+			}
+		}
+
+		mergedCount := 1
+		switch v := existing.Metadata["merged_count"].(type) {
+		case int:
+			mergedCount = v
+		case float64:
+			mergedCount = int(v)
+		}
+		existing.Metadata["merged_count"] = mergedCount + 1
+		existing.Metadata["last_merge_reason"] = mergeReason
+
+		factID := existing.ID
+		r.mu.Unlock()
+
+		r.manager.publish(ActivityEvent{
+			ID:       newID("evt"),
+			TaskID:   taskID,
+			Type:     EventGraphUpdated,
+			Actor:    "worker",
+			IntentID: input.IntentID,
+			Message:  fmt.Sprintf("归并事实（%s）：%s", mergeReason, summary),
+			Data: map[string]any{
+				"node_id":      factID,
+				"node_type":    NodeTypeFact,
+				"traffic_id":   trafficID,
+				"merged":       true,
+				"merge_reason": mergeReason,
+			},
+			Timestamp: now,
+		})
+		return factID, nil
+	}
+
+	factID := newID("fact")
+	meta := map[string]any{
+		"intent_id":    input.IntentID,
+		"asset_id":     assetID,
+		"traffic_id":   trafficID,
+		"confidence":   conf,
+		"merged_count": 1,
+	}
+	if topic != "" {
+		meta["topic"] = topic
+	}
+	if trafficID != "" {
+		meta["traffic_ids"] = []string{trafficID}
+	}
+	if assetID != "" {
+		meta["asset_ids"] = []string{assetID}
+	}
+
 	node := ExplorationNode{
-		ID:       factID,
-		TaskID:   r.task.ID,
-		NodeType: NodeTypeFact,
-		Label:    input.Summary,
-		Summary:  input.Detail,
-		Status:   conf,
-		Metadata: map[string]any{
-			"intent_id":  input.IntentID,
-			"asset_id":   input.AssetID,
-			"traffic_id": input.TrafficID,
-			"confidence": conf,
-		},
+		ID:        factID,
+		TaskID:    taskID,
+		NodeType:  NodeTypeFact,
+		Label:     summary,
+		Summary:   detail,
+		Status:    conf,
+		Metadata:  meta,
 		CreatedAt: now,
 	}
 	r.nodes = append(r.nodes, node)
@@ -2459,15 +2746,14 @@ func (r *TaskRunner) RecordFact(_ context.Context, input agent.FactInput) (strin
 			Relation: EdgeYields,
 		})
 	}
-	if input.AssetID != "" {
+	if assetID != "" {
 		r.anchors = append(r.anchors, Anchor{
 			ID:       newID("anc"),
 			NodeID:   factID,
-			AssetID:  input.AssetID,
+			AssetID:  assetID,
 			Relation: "anchors",
 		})
 	}
-	taskID := r.task.ID
 	r.mu.Unlock()
 
 	r.manager.publish(ActivityEvent{
@@ -2476,15 +2762,15 @@ func (r *TaskRunner) RecordFact(_ context.Context, input agent.FactInput) (strin
 		Type:      EventGraphUpdated,
 		Actor:     "worker",
 		IntentID:  input.IntentID,
-		Message:   fmt.Sprintf("记录事实：%s", input.Summary),
-		Data:      map[string]any{"node_id": factID, "node_type": NodeTypeFact, "traffic_id": input.TrafficID},
+		Message:   fmt.Sprintf("记录事实：%s", summary),
+		Data:      map[string]any{"node_id": factID, "node_type": NodeTypeFact, "traffic_id": trafficID},
 		Timestamp: now,
 	})
-	r.emitBroadcast("info", "fact", fmt.Sprintf("关键事实：%s", input.Summary), input.Detail, "worker")
+	r.emitBroadcast("info", "fact", fmt.Sprintf("关键事实：%s", summary), detail, "worker")
 	r.emitTrigger(TriggerEvent{
 		Kind:     TriggerAsset,
 		IntentID: input.IntentID,
-		Detail:   fmt.Sprintf("fact: %s", input.Summary),
+		Detail:   fmt.Sprintf("fact: %s", summary),
 		At:       now,
 	})
 	return factID, nil
@@ -4722,6 +5008,6 @@ const workerSystemPrompt = `你是 GatePilot 注册防线自主红队测试引�
 1. 先调用 fetch_page_and_js 抓取页面和同源 JS，动态发现注册/发码/校验端点与风控线索，严禁凭空猜测固定路径。
 2. 使用 http_probe 发送受护栏和流量染色保护的 HTTP 探测请求，严格记录每次请求返回的 traffic_id。
 3. 发现入口、接口、认证方式或风控控件后，立即调用 record_asset 写入资产图谱。
-4. 观察到关键响应、限流行为或防御特征时，调用 record_fact 写入探索图谱。
+4. 记录事实时遵循「按主题归并、高信噪比」原则：不要每发一次 http_probe 或遇到单次 404/超时就零散调用 record_fact；应将同一入口或同一验证主题的多步观测汇总后（传入清晰的 topic，如「注册入口测绘」「短信频控机制」）写入一条结构化 Fact，已通过 record_finding 记录的确认短板无需再重复写同义 Fact。
 5. 确认存在真实注册防线缺陷时，调用 record_finding 并附上 traffic_id 列表与可落地修复建议。
 6. 如有需要，可调用 search_worker_traces 查看同任务其他 Worker 的近期操作。`
