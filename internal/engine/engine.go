@@ -3478,6 +3478,15 @@ func (r *TaskRunner) plannerLoop(ctx context.Context) {
 		}
 
 		digest := r.buildDualGraphDigestWithRound(ctx, round, triggers)
+		if pendingIDs := r.pendingSubGoalIDs(); len(pendingIDs) > 0 {
+			digest += fmt.Sprintf(
+				"\n\n【收官与防停摆硬规则】当前仍有 %d 个未证成的战术子目标（%s）。"+
+					"严禁因为主目标已达成而跳过剩余子目标或提前调用 finish_exploration；请逐个验证并通过 prove_goal 核销全部子目标。"+
+					"硬底线：若当前在途 Worker 与队列均为空且仍有未证成子目标，本轮必须至少派发一个推进剩余子目标的新意图。",
+				len(pendingIDs),
+				strings.Join(pendingIDs, ", "),
+			)
+		}
 		_, triggerSummary := r.formatPlannerWakeupReasons(triggers)
 		messages := []agent.Message{
 			{Role: "user", Content: digest},
@@ -5159,9 +5168,25 @@ func (r *TaskRunner) allGoalsProvenLocked() bool {
 		}
 	}
 	if hasSubGoals {
-		return allSubProven || (hasPrimary && primaryProven)
+		return allSubProven
 	}
 	return hasPrimary && primaryProven
+}
+
+func (r *TaskRunner) pendingSubGoalIDs() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]string, 0)
+	for _, g := range r.task.Goals {
+		if g.IsPrimary || g.Status == "cancelled" {
+			continue
+		}
+		if r.goalProven[g.ID] || g.Status == "proven" {
+			continue
+		}
+		out = append(out, g.ID)
+	}
+	return out
 }
 
 func (r *TaskRunner) formatPlannerWakeupReasons(triggers []TriggerEvent) (string, string) {

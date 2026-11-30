@@ -751,6 +751,49 @@ func TestTaskTerminalSettlementAllPaths(t *testing.T) {
 	}, TaskStatusStopped)
 }
 
+func TestAllGoalsProvenRequiresAllSubGoals(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(ManagerConfig{Store: db.NewMemStore()})
+	task, err := mgr.CreateTask(ctx, CreateTaskRequest{
+		TargetURL: "https://goals-strict.acme.test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	runner, _ := mgr.getRunner(task.ID)
+
+	runner.mu.Lock()
+	runner.task.Goals = []agent.GoalSpec{
+		{ID: "goal_primary", Title: "主目标", IsPrimary: true, Status: "proven"},
+		{ID: "goal_sub_1", Title: "子目标1", Status: "proven"},
+		{ID: "goal_sub_2", Title: "子目标2", Status: "pending"},
+	}
+	runner.goalProven = map[string]bool{
+		"goal_primary": true,
+		"goal_sub_1":   true,
+		"goal_sub_2":   false,
+	}
+	doneWithPendingSub := runner.allGoalsProvenLocked()
+	runner.mu.Unlock()
+
+	if doneWithPendingSub {
+		t.Fatalf("expected allGoalsProvenLocked=false while goal_sub_2 is still pending even when goal_primary is proven")
+	}
+	if ids := runner.pendingSubGoalIDs(); len(ids) != 1 || ids[0] != "goal_sub_2" {
+		t.Fatalf("expected pendingSubGoalIDs=[goal_sub_2], got %v", ids)
+	}
+
+	runner.mu.Lock()
+	runner.task.Goals[2].Status = "proven"
+	runner.goalProven["goal_sub_2"] = true
+	doneAfterAllSubs := runner.allGoalsProvenLocked()
+	runner.mu.Unlock()
+
+	if !doneAfterAllSubs {
+		t.Fatalf("expected allGoalsProvenLocked=true once all non-cancelled sub-goals are proven")
+	}
+}
+
 func TestDomainToolsTrafficQueryAndBindFinding(t *testing.T) {
 	ctx := context.Background()
 	store := db.NewMemStore()
