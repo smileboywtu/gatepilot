@@ -55,6 +55,7 @@ import TaskSideQuestionDrawer from '@/components/TaskSideQuestionDrawer.vue'
 import TaskGoalsConstraintsPanel from '@/components/TaskGoalsConstraintsPanel.vue'
 import TaskApprovalsPanel from '@/components/TaskApprovalsPanel.vue'
 import TaskAgentsConsole from '@/components/TaskAgentsConsole.vue'
+import TaskBrowserViewer from '@/components/TaskBrowserViewer.vue'
 import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import {
   decideApproval,
@@ -125,6 +126,7 @@ type WorkbenchTab =
   | 'graph'
   | 'findings'
   | 'traffic'
+  | 'browser'
 
 const props = defineProps<{
   taskId: string
@@ -375,6 +377,7 @@ const tabs = computed<TabItem[]>(() => [
   { id: 'graph', label: '探索链路', badge: graphData.value.nodes.length },
   { id: 'findings', label: '发现复测', badge: findings.value.length },
   { id: 'traffic', label: '流量录制', badge: trafficTotal.value },
+  { id: 'browser', label: '浏览器观察' },
 ])
 
 const shortTargetUrl = computed(() => {
@@ -3296,6 +3299,11 @@ onBeforeUnmount(() => {
         @update:page="(p) => (trafficPage = p)"
       />
     </Card>
+
+    <!-- 页签：远程浏览器只读观察（切走即卸载断流，按需开启 CDP Screencast） -->
+    <div v-if="activeTab === 'browser'">
+      <TaskBrowserViewer :task-id="props.taskId" />
+    </div>
 
     <!-- 页签 2：Agent 指挥台（ARTEX 风格：主控可交互 + Planner 轮次轨迹 + 各 Worker 独立轨迹） -->
     <div v-if="activeTab === 'mainagent'">

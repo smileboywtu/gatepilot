@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1
+# Headless Chromium (chromedp/headless-shell) with Noto CJK fonts so Chinese pages
+# render cleanly in read-only live observer frames instead of tofu boxes.
+
+FROM chromedp/headless-shell:latest
+
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ARG http_proxy
+ARG https_proxy
+ARG NO_PROXY=localhost,127.0.0.1,host.docker.internal
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fontconfig fonts-noto-cjk \
+    && fc-cache -fv \
+    && rm -rf /var/lib/apt/lists/*

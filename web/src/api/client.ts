@@ -7,6 +7,7 @@ import type {
   ApprovalRecord,
   AssetGraphResponse,
   BroadcastItem,
+  BrowserLiveStateSnapshot,
   CentralFinding,
   ChatMessage,
   ConstraintItem,
@@ -962,4 +963,50 @@ export async function listTaskAgentTraces(
     include_detail: Boolean(data.include_detail),
     traces: data.traces ?? [],
   }
+}
+
+export async function getTaskBrowserState(taskId: string): Promise<BrowserLiveStateSnapshot> {
+  const data = await requestJson<Partial<BrowserLiveStateSnapshot>>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/browser/state`,
+  )
+  return {
+    type: data.type ?? 'state',
+    task_id: data.task_id ?? taskId,
+    selected_session_id: data.selected_session_id,
+    paused: data.paused,
+    config: data.config ?? {
+      fps: 6,
+      throttle_ms: 166,
+      max_width: 1024,
+      max_height: 640,
+      jpeg_quality: 55,
+      max_observers_per_task: 4,
+      max_observers_global: 12,
+    },
+    sessions: data.sessions ?? [],
+    keyframes: data.keyframes ?? [],
+    observers: data.observers ?? 0,
+    dropped_frames: data.dropped_frames,
+  }
+}
+
+export async function getTaskBrowserKeyframeBytes(
+  taskId: string,
+  keyframeId: string,
+): Promise<ArrayBuffer> {
+  const res = await fetch(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/browser/keyframes/${encodeURIComponent(keyframeId)}`,
+  )
+  if (!res.ok) {
+    throw new Error(`加载关键帧失败（HTTP ${res.status}）`)
+  }
+  return res.arrayBuffer()
+}
+
+export function buildTaskBrowserWSUrl(taskId: string, sessionId?: string): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const sp = new URLSearchParams()
+  if (sessionId) sp.set('session_id', sessionId)
+  const qs = sp.toString() ? `?${sp.toString()}` : ''
+  return `${proto}//${window.location.host}/api/v1/tasks/${encodeURIComponent(taskId)}/browser/ws${qs}`
 }

@@ -61,9 +61,17 @@ func NewWithGraphStore(cfg config.Config, store db.Store, gs graph.GraphStore) *
 		GraphStore: gs,
 		DataDir:    cfg.DataDir,
 		BrowserConfig: browser.Config{
-			CDPURL:   cfg.BrowserCDPURL,
-			BinPath:  cfg.BrowserBinPath,
-			MaxPages: cfg.BrowserMaxPages,
+			CDPURL:                  cfg.BrowserCDPURL,
+			BinPath:                 cfg.BrowserBinPath,
+			MaxPages:                cfg.BrowserMaxPages,
+			SessionMaxAge:           time.Duration(cfg.BrowserSessionMaxAgeMin) * time.Minute,
+			LiveFPS:                 cfg.BrowserLiveFPS,
+			LiveMaxWidth:            cfg.BrowserLiveMaxWidth,
+			LiveMaxHeight:           cfg.BrowserLiveMaxHeight,
+			LiveJPEGQuality:         cfg.BrowserLiveJPEGQuality,
+			LiveMaxObserversPerTask: cfg.BrowserLiveMaxObsPerTask,
+			LiveMaxObserversGlobal:  cfg.BrowserLiveMaxObsGlobal,
+			LiveKeyframesPerTask:    cfg.BrowserLiveKeyframesPerTsk,
 		},
 	})
 	return NewWithManager(cfg, store, gs, mgr)
@@ -175,6 +183,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/approvals", s.handleListTaskApprovals)
 	s.mux.HandleFunc("PUT /api/v1/tasks/{id}/intercept", s.handleUpdateTaskIntercept)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.handleTaskEventsSSE)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/browser/state", s.handleGetTaskBrowserState)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/browser/keyframes/{keyframeId}", s.handleGetTaskBrowserKeyframe)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/browser/ws", s.handleTaskBrowserWS)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/graph", s.handleGetTaskGraph)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/findings", s.handleGetTaskFindings)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}/history-context", s.handleGetTaskHistoryContext)

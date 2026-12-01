@@ -18,11 +18,96 @@ const (
 
 // Config configures the GatePilot browser runtime manager.
 type Config struct {
-	CDPURL         string
-	BinPath        string
-	MaxPages       int
-	DefaultTimeout time.Duration
-	SessionTTL     time.Duration
+	CDPURL                  string
+	BinPath                 string
+	MaxPages                int
+	DefaultTimeout          time.Duration
+	SessionTTL              time.Duration
+	SessionMaxAge           time.Duration
+	LiveFPS                 int
+	LiveMaxWidth            int
+	LiveMaxHeight           int
+	LiveJPEGQuality         int
+	LiveMaxObserversPerTask int
+	LiveMaxObserversGlobal  int
+	LiveKeyframesPerTask    int
+	LiveKeyframeMaxBytes    int
+}
+
+// LiveConfigSummary exposes normalized read-only screencast parameters to observers.
+type LiveConfigSummary struct {
+	FPS                 int `json:"fps"`
+	ThrottleMs          int `json:"throttle_ms"`
+	MaxWidth            int `json:"max_width"`
+	MaxHeight           int `json:"max_height"`
+	JPEGQuality         int `json:"jpeg_quality"`
+	MaxObserversPerTask int `json:"max_observers_per_task"`
+	MaxObserversGlobal  int `json:"max_observers_global"`
+}
+
+// LiveSessionInfo describes an active or recently observed browser page/session for a task.
+type LiveSessionInfo struct {
+	ID             string    `json:"id"`
+	TaskID         string    `json:"task_id"`
+	URL            string    `json:"url"`
+	Title          string    `json:"title,omitempty"`
+	Profile        string    `json:"profile,omitempty"`
+	Action         string    `json:"action,omitempty"`
+	Active         bool      `json:"active"`
+	Streaming      bool      `json:"streaming"`
+	ViewportWidth  int       `json:"viewport_width,omitempty"`
+	ViewportHeight int       `json:"viewport_height,omitempty"`
+	StartedAt      time.Time `json:"started_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// LiveFrameMeta is the JSON header packed before "\n\n<raw jpeg>" in WS binary frames.
+type LiveFrameMeta struct {
+	Type       string    `json:"type"`
+	TaskID     string    `json:"task_id"`
+	SessionID  string    `json:"session_id"`
+	Seq        uint64    `json:"seq"`
+	Timestamp  time.Time `json:"timestamp"`
+	URL        string    `json:"url,omitempty"`
+	Title      string    `json:"title,omitempty"`
+	Profile    string    `json:"profile,omitempty"`
+	Action     string    `json:"action,omitempty"`
+	Width      int       `json:"width,omitempty"`
+	Height     int       `json:"height,omitempty"`
+	Format     string    `json:"format"`
+	Bytes      int       `json:"bytes"`
+	Live       bool      `json:"live"`
+	KeyframeID string    `json:"keyframe_id,omitempty"`
+}
+
+// LiveKeyframeSummary describes a stored in-memory keyframe snapshot without raw image bytes.
+type LiveKeyframeSummary struct {
+	ID         string    `json:"id"`
+	TaskID     string    `json:"task_id"`
+	SessionID  string    `json:"session_id"`
+	URL        string    `json:"url,omitempty"`
+	Title      string    `json:"title,omitempty"`
+	Profile    string    `json:"profile,omitempty"`
+	Action     string    `json:"action,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+	Width      int       `json:"width,omitempty"`
+	Height     int       `json:"height,omitempty"`
+	Bytes      int       `json:"bytes"`
+	CapturedAt time.Time `json:"captured_at"`
+}
+
+// LiveStateSnapshot is returned by GET /api/v1/tasks/{id}/browser/state and WS text state updates.
+type LiveStateSnapshot struct {
+	Type              string                `json:"type,omitempty"`
+	TaskID            string                `json:"task_id"`
+	SelectedSessionID string                `json:"selected_session_id,omitempty"`
+	Paused            bool                  `json:"paused,omitempty"`
+	Config            LiveConfigSummary     `json:"config"`
+	Sessions          []LiveSessionInfo     `json:"sessions"`
+	Keyframes         []LiveKeyframeSummary `json:"keyframes"`
+	Observers         int                   `json:"observers"`
+	DroppedFrames     uint64                `json:"dropped_frames,omitempty"`
+	LastError         string                `json:"last_error,omitempty"`
 }
 
 // ProfileSpec specifies L1 browser environment & fingerprint spoofing parameters.

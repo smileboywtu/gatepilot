@@ -215,6 +215,11 @@ func (m *Manager) Skills() *agent.SkillRegistry {
 	return m.skills
 }
 
+// BrowserManager returns the shared Chromium CDP runtime and read-only live observer hub.
+func (m *Manager) BrowserManager() *browser.Manager {
+	return m.browserManager
+}
+
 // HasConfiguredLLM reports whether an override client or at least one enabled profile with an API key exists.
 func (m *Manager) HasConfiguredLLM() bool {
 	m.mu.RLock()

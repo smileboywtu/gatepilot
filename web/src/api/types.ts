@@ -948,3 +948,74 @@ export interface AgentTracesResponse {
   include_detail: boolean
   traces: AgentTraceRecord[]
 }
+
+export interface BrowserLiveConfigSummary {
+  fps: number
+  throttle_ms: number
+  max_width: number
+  max_height: number
+  jpeg_quality: number
+  max_observers_per_task: number
+  max_observers_global: number
+}
+
+export interface BrowserLiveSessionInfo {
+  id: string
+  task_id: string
+  url: string
+  title?: string
+  profile?: string
+  action?: string
+  active: boolean
+  streaming: boolean
+  viewport_width?: number
+  viewport_height?: number
+  started_at: string
+  updated_at: string
+}
+
+export interface BrowserLiveFrameMeta {
+  type: string
+  task_id: string
+  session_id: string
+  seq: number
+  timestamp: string
+  url?: string
+  title?: string
+  profile?: string
+  action?: string
+  width?: number
+  height?: number
+  format: string
+  bytes: number
+  live: boolean
+  keyframe_id?: string
+}
+
+export interface BrowserLiveKeyframeSummary {
+  id: string
+  task_id: string
+  session_id: string
+  url?: string
+  title?: string
+  profile?: string
+  action?: string
+  reason?: string
+  width?: number
+  height?: number
+  bytes: number
+  captured_at: string
+}
+
+export interface BrowserLiveStateSnapshot {
+  type?: string
+  task_id: string
+  selected_session_id?: string
+  paused?: boolean
+  config: BrowserLiveConfigSummary
+  sessions: BrowserLiveSessionInfo[]
+  keyframes: BrowserLiveKeyframeSummary[]
+  observers: number
+  dropped_frames?: number
+  last_error?: string
+}

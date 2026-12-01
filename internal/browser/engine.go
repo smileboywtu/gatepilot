@@ -25,13 +25,15 @@ import (
 
 type browserSession struct {
 	id         string
+	taskID     string
 	incognito  *rod.Browser
 	page       *rod.Page
+	createdAt  time.Time
 	lastUsedAt time.Time
 }
 
 // Manager coordinates a shared Chromium/CDP connection, concurrency limits,
-// and optional session-scoped Incognito browser contexts for browser_probe.
+// optional session-scoped Incognito browser contexts, and read-only live observation.
 type Manager struct {
 	cfg Config
 	sem chan struct{}
@@ -41,6 +43,10 @@ type Manager struct {
 	launcher   *launcher.Launcher
 	sessions   map[string]*browserSession
 	lastErrMsg string
+
+	live     *liveHub
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 // NewManager creates a lazy-initialized browser runtime manager.
@@ -54,17 +60,47 @@ func NewManager(cfg Config) *Manager {
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 5 * time.Minute
 	}
-	return &Manager{
+	if cfg.SessionMaxAge <= 0 {
+		cfg.SessionMaxAge = defaultSessionMaxAge
+	}
+	m := &Manager{
 		cfg:      cfg,
 		sem:      make(chan struct{}, cfg.MaxPages),
 		sessions: make(map[string]*browserSession),
+		live:     newLiveHub(cfg),
+		stopCh:   make(chan struct{}),
+	}
+	go m.reapLoop()
+	return m
+}
+
+func (m *Manager) reapLoop() {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.stopCh:
+			return
+		case <-ticker.C:
+			m.mu.Lock()
+			m.reapExpiredSessionsLocked()
+			m.mu.Unlock()
+		}
 	}
 }
 
-// Close releases all active sessions and disconnects/terminates the browser.
+// Close releases all active sessions, live observers, and disconnects/terminates the browser.
 func (m *Manager) Close() {
 	if m == nil {
 		return
+	}
+	m.stopOnce.Do(func() {
+		if m.stopCh != nil {
+			close(m.stopCh)
+		}
+	})
+	if m.live != nil {
+		m.live.closeAll()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -131,10 +167,14 @@ func (m *Manager) ensureBrowser() (*rod.Browser, error) {
 
 	l := launcher.New().
 		Bin(binPath).
+		Leakless(true).
 		Headless(true).
 		NoSandbox(true).
 		Set("disable-blink-features", "AutomationControlled").
-		Set("disable-dev-shm-usage")
+		Set("disable-dev-shm-usage").
+		Set("disable-background-timer-throttling").
+		Set("disable-backgrounding-occluded-windows").
+		Set("disable-renderer-backgrounding")
 	u, err := l.Launch()
 	if err != nil {
 		m.lastErrMsg = fmt.Sprintf("launch local browser (%s) failed: %v", binPath, err)
@@ -218,7 +258,12 @@ func resolveControlURL(raw string) (string, error) {
 func (m *Manager) reapExpiredSessionsLocked() {
 	now := time.Now()
 	for id, s := range m.sessions {
-		if now.Sub(s.lastUsedAt) > m.cfg.SessionTTL {
+		idleExpired := m.cfg.SessionTTL > 0 && now.Sub(s.lastUsedAt) > m.cfg.SessionTTL
+		maxAgeExpired := m.cfg.SessionMaxAge > 0 && !s.createdAt.IsZero() && now.Sub(s.createdAt) > m.cfg.SessionMaxAge
+		if idleExpired || maxAgeExpired {
+			if m.live != nil && s.taskID != "" {
+				m.live.unregisterPage(s.taskID, s.id)
+			}
 			if s.page != nil {
 				_ = s.page.Close()
 			}
@@ -289,11 +334,16 @@ func (m *Manager) RunProbe(
 	}
 
 	var (
-		incognito *rod.Browser
-		page      *rod.Page
-		reused    bool
-		sessID    = strings.TrimSpace(req.SessionID)
+		incognito     *rod.Browser
+		page          *rod.Page
+		reused        bool
+		sessID        = strings.TrimSpace(req.SessionID)
+		taskID        = strings.TrimSpace(meta.RunID)
+		liveSessionID = sessID
 	)
+	if liveSessionID == "" {
+		liveSessionID = newBrowserID("probe")
+	}
 
 	if sessID != "" {
 		m.mu.Lock()
@@ -302,6 +352,9 @@ func (m *Manager) RunProbe(
 			incognito = existing.incognito
 			page = existing.page
 			existing.lastUsedAt = time.Now()
+			if existing.taskID == "" && taskID != "" {
+				existing.taskID = taskID
+			}
 			reused = true
 		}
 		m.mu.Unlock()
@@ -317,21 +370,39 @@ func (m *Manager) RunProbe(
 			_ = incognito.Close()
 			return nil, fmt.Errorf("create browser page: %w", err)
 		}
+		now := time.Now()
 		if sessID != "" {
 			m.mu.Lock()
 			m.sessions[sessID] = &browserSession{
 				id:         sessID,
+				taskID:     taskID,
 				incognito:  incognito,
 				page:       page,
-				lastUsedAt: time.Now(),
+				createdAt:  now,
+				lastUsedAt: now,
 			}
 			m.mu.Unlock()
 		} else {
 			defer func() {
+				if m.live != nil && taskID != "" {
+					m.live.unregisterPage(taskID, liveSessionID)
+				}
 				_ = page.Close()
 				_ = incognito.Close()
 			}()
 		}
+	}
+
+	if m.live != nil && taskID != "" {
+		m.live.registerPage(taskID, liveSessionID, page, LiveSessionInfo{
+			ID:             liveSessionID,
+			TaskID:         taskID,
+			URL:            targetURL,
+			Profile:        profile.Name,
+			Action:         "init",
+			ViewportWidth:  profile.ViewportWidth,
+			ViewportHeight: profile.ViewportHeight,
+		})
 	}
 
 	p := page.Context(runCtx)
@@ -585,11 +656,34 @@ func (m *Manager) RunProbe(
 	actionLogs := make([]string, 0, len(req.Actions)+2)
 
 	// 5. Navigate to target URL.
+	if m.live != nil && taskID != "" {
+		m.live.updatePage(taskID, liveSessionID, targetURL, "", "goto "+targetURL)
+	}
 	if err := p.Navigate(targetURL); err != nil {
 		return nil, fmt.Errorf("navigate to %s: %w", targetURL, err)
 	}
 	waitLoadBounded(p, timeout)
 	actionLogs = append(actionLogs, fmt.Sprintf("goto %s", targetURL))
+	if m.live != nil && taskID != "" {
+		navURL, navTitle := targetURL, ""
+		if pInfo, iErr := p.Info(); iErr == nil && pInfo != nil {
+			if pInfo.URL != "" {
+				navURL = pInfo.URL
+			}
+			navTitle = pInfo.Title
+		}
+		m.live.updatePage(taskID, liveSessionID, navURL, navTitle, "loaded")
+		m.live.captureKeyframe(page, LiveSessionInfo{
+			ID:             liveSessionID,
+			TaskID:         taskID,
+			URL:            navURL,
+			Title:          navTitle,
+			Profile:        profile.Name,
+			Action:         "goto",
+			ViewportWidth:  profile.ViewportWidth,
+			ViewportHeight: profile.ViewportHeight,
+		}, "nav_loaded", false)
+	}
 
 	// Apply post-navigation localStorage / sessionStorage mutations if requested.
 	if hasWebStorageOps(req.StorageOps) {
@@ -604,6 +698,15 @@ func (m *Manager) RunProbe(
 			actionLogs = append(actionLogs, "skip redundant goto "+targetURL)
 			continue
 		}
+		actLabel := strings.TrimSpace(act.Type)
+		if act.Selector != "" {
+			actLabel += " " + act.Selector
+		} else if act.URL != "" {
+			actLabel += " " + act.URL
+		}
+		if m.live != nil && taskID != "" {
+			m.live.updatePage(taskID, liveSessionID, "", "", actLabel)
+		}
 		logLine, actErr := executeAction(p, act, humanLike, timeout)
 		if actErr != nil {
 			actionLogs = append(actionLogs, fmt.Sprintf("action[%d] %s error: %v", idx, act.Type, actErr))
@@ -611,6 +714,24 @@ func (m *Manager) RunProbe(
 		}
 		if logLine != "" {
 			actionLogs = append(actionLogs, logLine)
+		}
+		if m.live != nil && taskID != "" {
+			curURL, curTitle := "", ""
+			if pInfo, iErr := p.Info(); iErr == nil && pInfo != nil {
+				curURL = pInfo.URL
+				curTitle = pInfo.Title
+			}
+			m.live.updatePage(taskID, liveSessionID, curURL, curTitle, logLine)
+			m.live.captureKeyframe(page, LiveSessionInfo{
+				ID:             liveSessionID,
+				TaskID:         taskID,
+				URL:            curURL,
+				Title:          curTitle,
+				Profile:        profile.Name,
+				Action:         logLine,
+				ViewportWidth:  profile.ViewportWidth,
+				ViewportHeight: profile.ViewportHeight,
+			}, "action_done", false)
 		}
 	}
 
@@ -667,6 +788,28 @@ func (m *Manager) RunProbe(
 	}
 
 	secState := collectSecurityState(p, finalURL)
+
+	// Persist a final in-memory keyframe (and push a catch-up frame to viewers) before short-lived pages close.
+	if m.live != nil && taskID != "" {
+		finalAction := "probe_done"
+		if len(actionLogs) > 0 {
+			finalAction = actionLogs[len(actionLogs)-1]
+		}
+		m.live.updatePage(taskID, liveSessionID, finalURL, pageTitle, finalAction)
+		m.live.captureKeyframe(page, LiveSessionInfo{
+			ID:             liveSessionID,
+			TaskID:         taskID,
+			URL:            finalURL,
+			Title:          pageTitle,
+			Profile:        profile.Name,
+			Action:         finalAction,
+			ViewportWidth:  profile.ViewportWidth,
+			ViewportHeight: profile.ViewportHeight,
+		}, "probe_done", true)
+		if sessID != "" {
+			m.live.updatePage(taskID, liveSessionID, finalURL, pageTitle, "idle")
+		}
+	}
 
 	trafficMu.Lock()
 	capturedCopy := make([]CapturedTrafficSummary, len(capturedList))

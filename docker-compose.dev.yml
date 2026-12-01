@@ -20,13 +20,27 @@ services:
       retries: 10
 
   browser:
-    image: chromedp/headless-shell:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.browser
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+      args:
+        HTTP_PROXY: ${BUILD_HTTP_PROXY:-}
+        HTTPS_PROXY: ${BUILD_HTTPS_PROXY:-}
+        http_proxy: ${BUILD_HTTP_PROXY:-}
+        https_proxy: ${BUILD_HTTPS_PROXY:-}
+        NO_PROXY: localhost,127.0.0.1,host.docker.internal
+    image: gatepilot-browser:dev
     container_name: gatepilot-dev-browser
     restart: unless-stopped
     shm_size: 1gb
     command:
       - --disable-dev-shm-usage
       - --disable-blink-features=AutomationControlled
+      - --disable-background-timer-throttling
+      - --disable-backgrounding-occluded-windows
+      - --disable-renderer-backgrounding
 
   gatepilot-api:
     build:
@@ -57,6 +71,14 @@ services:
       GATEPILOT_ENABLE_TARGET_LAB: "true"
       GATEPILOT_BROWSER_CDP_URL: http://browser:9222
       GATEPILOT_BROWSER_MAX_PAGES: ${GATEPILOT_BROWSER_MAX_PAGES:-3}
+      GATEPILOT_BROWSER_SESSION_MAX_AGE_MINUTES: ${GATEPILOT_BROWSER_SESSION_MAX_AGE_MINUTES:-30}
+      GATEPILOT_BROWSER_LIVE_FPS: ${GATEPILOT_BROWSER_LIVE_FPS:-6}
+      GATEPILOT_BROWSER_LIVE_MAX_WIDTH: ${GATEPILOT_BROWSER_LIVE_MAX_WIDTH:-1024}
+      GATEPILOT_BROWSER_LIVE_MAX_HEIGHT: ${GATEPILOT_BROWSER_LIVE_MAX_HEIGHT:-640}
+      GATEPILOT_BROWSER_LIVE_JPEG_QUALITY: ${GATEPILOT_BROWSER_LIVE_JPEG_QUALITY:-55}
+      GATEPILOT_BROWSER_LIVE_MAX_OBSERVERS_PER_TASK: ${GATEPILOT_BROWSER_LIVE_MAX_OBSERVERS_PER_TASK:-4}
+      GATEPILOT_BROWSER_LIVE_MAX_OBSERVERS_GLOBAL: ${GATEPILOT_BROWSER_LIVE_MAX_OBSERVERS_GLOBAL:-12}
+      GATEPILOT_BROWSER_LIVE_KEYFRAMES_PER_TASK: ${GATEPILOT_BROWSER_LIVE_KEYFRAMES_PER_TASK:-20}
     ports:
       - "${GATEPILOT_API_PORT:-18888}:18888"
     volumes:
