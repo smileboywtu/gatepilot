@@ -69,9 +69,10 @@ type ManagerConfig struct {
 	BrowserConfig    browser.Config
 	MaxWorkerTurns   int
 	MaxPlannerRounds int
-	PlannerDebounce  time.Duration
-	PlannerInterval  time.Duration
-	DataDir          string
+	PlannerDebounce        time.Duration
+	PlannerInterval        time.Duration
+	TaskDeleteDrainTimeout time.Duration
+	DataDir                string
 }
 
 // Manager coordinates autonomous exploration tasks, dual-graph persistence, LLM pool, catalogs, MCP servers, and SSE event streams.
@@ -107,6 +108,11 @@ type Manager struct {
 	pendingApprovals map[string]*pendingApproval
 	approvalRecords  map[string]ApprovalRecord
 	approvalOrder    []string
+
+	deleteMu           sync.RWMutex
+	deleting           map[string]bool
+	inflight           map[string]int
+	deleteDrainTimeout time.Duration
 
 	dataDir           string
 	persistMu         sync.Mutex
@@ -175,9 +181,17 @@ func NewManager(cfg ManagerConfig) *Manager {
 		tasks:            make(map[string]*TaskRunner),
 		broadcasts:       make([]BroadcastItem, 0),
 		subscribers:      make(map[string]map[chan ActivityEvent]struct{}),
-		pendingApprovals: make(map[string]*pendingApproval),
-		approvalRecords:  make(map[string]ApprovalRecord),
-		approvalOrder:    make([]string, 0),
+		pendingApprovals:   make(map[string]*pendingApproval),
+		approvalRecords:    make(map[string]ApprovalRecord),
+		approvalOrder:      make([]string, 0),
+		deleting:           make(map[string]bool),
+		inflight:           make(map[string]int),
+		deleteDrainTimeout: func() time.Duration {
+			if cfg.TaskDeleteDrainTimeout > 0 {
+				return cfg.TaskDeleteDrainTimeout
+			}
+			return defaultTaskDeleteDrainTimeout
+		}(),
 	}
 	m.loadPersistedState()
 	if m.persistenceEnabled() || len(m.tasks) > 0 {
@@ -718,6 +732,12 @@ func (m *Manager) CreateTask(_ context.Context, req CreateTaskRequest) (Task, er
 // StartTask starts the autonomous Planner + Worker Pool loop for taskID.
 // If LLM is not configured, it fails gracefully with a clear Chinese error rather than faking results.
 func (m *Manager) StartTask(_ context.Context, taskID string) error {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return err
@@ -753,6 +773,12 @@ func (m *Manager) StartTask(_ context.Context, taskID string) error {
 
 // PauseTask pauses a running task without cancelling in-progress state.
 func (m *Manager) PauseTask(taskID string) error {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return err
@@ -765,6 +791,12 @@ func (m *Manager) PauseTask(taskID string) error {
 // If the task was restored from persistence in paused state with no active goroutines,
 // ResumeTask cold-starts its Planner and Worker loops while preserving all historical state.
 func (m *Manager) ResumeTask(taskID string) error {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return err
@@ -784,6 +816,12 @@ func (m *Manager) ResumeTask(taskID string) error {
 
 // StopTask cancels a running or paused task immediately.
 func (m *Manager) StopTask(taskID string) error {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return err
@@ -793,6 +831,12 @@ func (m *Manager) StopTask(taskID string) error {
 
 // AddHumanHint injects a human guidance hint into the exploration graph and wakes the Planner.
 func (m *Manager) AddHumanHint(taskID, hint string) (ExplorationNode, error) {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return ExplorationNode{}, err
+	}
+	defer release()
+
 	hint = strings.TrimSpace(hint)
 	if hint == "" {
 		return ExplorationNode{}, errors.New("hint cannot be empty")
@@ -838,6 +882,12 @@ func (m *Manager) GetTaskGoalsAndConstraints(taskID string) ([]agent.GoalSpec, [
 
 // AddTaskGoal dynamically creates a new goal node (primary or tactical sub-goal) and wakes the Planner.
 func (m *Manager) AddTaskGoal(taskID, text string, isPrimary bool, category string) (agent.GoalSpec, error) {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return agent.GoalSpec{}, err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return agent.GoalSpec{}, err
@@ -847,6 +897,12 @@ func (m *Manager) AddTaskGoal(taskID, text string, isPrimary bool, category stri
 
 // EditTaskGoal edits an existing goal's text and/or status and wakes the Planner.
 func (m *Manager) EditTaskGoal(taskID, goalID, text, status string) (agent.GoalSpec, error) {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return agent.GoalSpec{}, err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return agent.GoalSpec{}, err
@@ -856,6 +912,12 @@ func (m *Manager) EditTaskGoal(taskID, goalID, text, status string) (agent.GoalS
 
 // DeleteTaskGoal removes/cancels a goal from the task and wakes the Planner.
 func (m *Manager) DeleteTaskGoal(taskID, goalID string) error {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return err
@@ -865,6 +927,12 @@ func (m *Manager) DeleteTaskGoal(taskID, goalID string) error {
 
 // AddTaskConstraint adds a live allow/deny constraint to the task and wakes the Planner.
 func (m *Manager) AddTaskConstraint(taskID, ctype, description string) (agent.Constraint, error) {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return agent.Constraint{}, err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return agent.Constraint{}, err
@@ -874,6 +942,12 @@ func (m *Manager) AddTaskConstraint(taskID, ctype, description string) (agent.Co
 
 // DeleteTaskConstraint removes a constraint from the task and wakes the Planner.
 func (m *Manager) DeleteTaskConstraint(taskID, constraintID string) error {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return err
@@ -1263,6 +1337,11 @@ func (m *Manager) UpdateFindingTriage(ctx context.Context, findingID string, pat
 
 // SubscribeEvents returns a buffered channel receiving real-time ActivityEvents for taskID and an unsubscribe func.
 func (m *Manager) SubscribeEvents(taskID string) (<-chan ActivityEvent, func()) {
+	if m.IsTaskDeleting(taskID) {
+		closed := make(chan ActivityEvent)
+		close(closed)
+		return closed, func() {}
+	}
 	ch := make(chan ActivityEvent, 128)
 	m.subMu.Lock()
 	if m.subscribers[taskID] == nil {

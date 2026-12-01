@@ -29,6 +29,12 @@ type sideQASnapshot struct {
 // AskSideQuestion answers a user question about a task based on a read-only live snapshot
 // without mutating or interrupting the running task.
 func (m *Manager) AskSideQuestion(ctx context.Context, taskID, question string) (SideQAItem, error) {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return SideQAItem{}, err
+	}
+	defer release()
+
 	question = strings.TrimSpace(question)
 	if question == "" {
 		return SideQAItem{}, errors.New("question cannot be empty")

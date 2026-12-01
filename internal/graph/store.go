@@ -20,6 +20,7 @@ type GraphStore interface {
 	GetAssetGraph(ctx context.Context, projectID string) (AssetGraph, error)
 	UpsertAssetNode(ctx context.Context, node AssetNode) error
 	UpsertAssetEdge(ctx context.Context, edge AssetEdge) error
+	DeleteAssetNodes(ctx context.Context, nodeIDs []string) (int64, error)
 
 	CreateRun(ctx context.Context, run AssessmentRun) error
 	UpdateRun(ctx context.Context, run AssessmentRun) error
@@ -188,6 +189,67 @@ func (m *MemGraphStore) UpsertAssetNode(_ context.Context, node AssetNode) error
 	m.assetNOrder[cp.ProjectID] = append(m.assetNOrder[cp.ProjectID], cp.ID)
 	m.assetNodes[cp.ProjectID][cp.ID] = cp
 	return nil
+}
+
+// DeleteAssetNodes removes the specified asset nodes and any edges incident to them across projects.
+func (m *MemGraphStore) DeleteAssetNodes(_ context.Context, nodeIDs []string) (int64, error) {
+	if len(nodeIDs) == 0 {
+		return 0, nil
+	}
+	rmSet := make(map[string]struct{}, len(nodeIDs))
+	for _, id := range nodeIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			rmSet[id] = struct{}{}
+		}
+	}
+	if len(rmSet) == 0 {
+		return 0, nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var deleted int64
+	for projID, nodes := range m.assetNodes {
+		changed := false
+		for id := range rmSet {
+			if _, ok := nodes[id]; ok {
+				delete(nodes, id)
+				deleted++
+				changed = true
+			}
+		}
+		if changed {
+			kept := make([]string, 0, len(m.assetNOrder[projID]))
+			for _, id := range m.assetNOrder[projID] {
+				if _, ok := nodes[id]; ok {
+					kept = append(kept, id)
+				}
+			}
+			m.assetNOrder[projID] = kept
+		}
+	}
+	for projID, edges := range m.assetEdges {
+		changed := false
+		for eid, e := range edges {
+			_, srcRm := rmSet[e.SourceNodeID]
+			_, dstRm := rmSet[e.TargetNodeID]
+			if srcRm || dstRm {
+				delete(edges, eid)
+				changed = true
+			}
+		}
+		if changed {
+			kept := make([]string, 0, len(m.assetEOrder[projID]))
+			for _, eid := range m.assetEOrder[projID] {
+				if _, ok := edges[eid]; ok {
+					kept = append(kept, eid)
+				}
+			}
+			m.assetEOrder[projID] = kept
+		}
+	}
+	return deleted, nil
 }
 
 func mergeAssetMetadataLossless(existing, incoming map[string]any) map[string]any {

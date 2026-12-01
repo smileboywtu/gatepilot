@@ -105,30 +105,43 @@ type Store interface {
 	AppendAgentTrace(ctx context.Context, rec AgentTraceRecord) error
 	ListAgentTraces(ctx context.Context, q AgentTraceQuery) ([]AgentTraceRecord, error)
 
+	// Decoupled MainAgent conversations (survive task deletion unless explicitly deleted)
+	SaveConversationMessage(ctx context.Context, rec ConversationMessageRecord) error
+	ListConversationMessages(ctx context.Context, q ConversationQuery) ([]ConversationMessageRecord, error)
+
+	// Task deletion preview, transactional cascade delete, and audit log
+	PreviewTaskDeleteDB(ctx context.Context, taskID string) (TaskDeletePreviewDBCounts, error)
+	DeleteTaskDB(ctx context.Context, taskID string, opts TaskDeleteDBOptions) (TaskDeleteDBResult, error)
+	RecordTaskDeleteAudit(ctx context.Context, rec TaskDeleteAuditRecord) error
+	ListTaskDeleteAudits(ctx context.Context, taskID string, limit int) ([]TaskDeleteAuditRecord, error)
+
 	Close()
 }
 
 // MemStore is a thread-safe in-memory Store for unit tests and zero-DB local runs.
 type MemStore struct {
-	mu               sync.RWMutex
-	projects         map[string]Project
-	projOrd          []string
-	traffic          []TrafficRecord
-	kvState          map[string][]byte
-	targets          map[string]TargetRecord
-	targetByDomain   map[string]string
-	taskTargets      map[string]TaskTargetRecord
-	runs             map[string]AssessmentRunRecord
-	taskAssets       map[string]TaskAssetRecord
-	findings         map[string]CentralFinding
-	findingHist      map[string]FindingStatusHistoryRecord
-	findingHistOrder []string
-	workerTraces     []WorkerTraceRecord
-	workerTraceKeys  map[string]struct{}
-	workerTraceSeq   int64
-	agentTraces      []AgentTraceRecord
-	agentTraceKeys   map[string]struct{}
-	agentTraceSeq    int64
+	mu                sync.RWMutex
+	projects          map[string]Project
+	projOrd           []string
+	traffic           []TrafficRecord
+	kvState           map[string][]byte
+	targets           map[string]TargetRecord
+	targetByDomain    map[string]string
+	taskTargets       map[string]TaskTargetRecord
+	runs              map[string]AssessmentRunRecord
+	taskAssets        map[string]TaskAssetRecord
+	findings          map[string]CentralFinding
+	findingHist       map[string]FindingStatusHistoryRecord
+	findingHistOrder  []string
+	workerTraces      []WorkerTraceRecord
+	workerTraceKeys   map[string]struct{}
+	workerTraceSeq    int64
+	agentTraces       []AgentTraceRecord
+	agentTraceKeys    map[string]struct{}
+	agentTraceSeq     int64
+	conversations     map[string]ConversationMessageRecord
+	conversationOrder []string
+	deleteAudits      []TaskDeleteAuditRecord
 }
 
 func NewMemStore() *MemStore {
@@ -144,6 +157,7 @@ func NewMemStore() *MemStore {
 		findingHist:     make(map[string]FindingStatusHistoryRecord),
 		workerTraceKeys: make(map[string]struct{}),
 		agentTraceKeys:  make(map[string]struct{}),
+		conversations:   make(map[string]ConversationMessageRecord),
 	}
 }
 

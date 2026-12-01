@@ -1012,6 +1012,76 @@ func (h *liveHub) closeAll() {
 	}
 }
 
+// closeTask stops screencasts, closes all live WS observers, and purges cached keyframes for taskID.
+func (h *liveHub) closeTask(taskID string) (observersClosed int, keyframesCleared int) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return 0, 0
+	}
+	h.mu.Lock()
+	if taskPages, ok := h.pages[taskID]; ok {
+		for _, entry := range taskPages {
+			h.stopScreencastLocked(entry)
+		}
+		delete(h.pages, taskID)
+	}
+
+	var toClose []*Observer
+	if obsMap, ok := h.observers[taskID]; ok {
+		for _, o := range obsMap {
+			toClose = append(toClose, o)
+		}
+		h.globalObservers -= len(toClose)
+		if h.globalObservers < 0 {
+			h.globalObservers = 0
+		}
+		delete(h.observers, taskID)
+	}
+
+	if kfs, ok := h.keyframesByTask[taskID]; ok {
+		removedIDs := make(map[string]struct{}, len(kfs))
+		for _, kf := range kfs {
+			removedIDs[kf.summary.ID] = struct{}{}
+			delete(h.keyframeByID, kf.summary.ID)
+			h.totalKeyframeBytes -= len(kf.jpeg)
+		}
+		if h.totalKeyframeBytes < 0 {
+			h.totalKeyframeBytes = 0
+		}
+		keyframesCleared = len(kfs)
+		delete(h.keyframesByTask, taskID)
+		if len(removedIDs) > 0 && len(h.globalKeyframeFIFO) > 0 {
+			filtered := h.globalKeyframeFIFO[:0]
+			for _, item := range h.globalKeyframeFIFO {
+				if item == nil {
+					continue
+				}
+				if _, rm := removedIDs[item.summary.ID]; !rm {
+					filtered = append(filtered, item)
+				}
+			}
+			h.globalKeyframeFIFO = filtered
+		}
+	}
+	delete(h.lastErrByTask, taskID)
+	h.mu.Unlock()
+
+	for _, o := range toClose {
+		o.markClosed()
+	}
+	return len(toClose), keyframesCleared
+}
+
+func (h *liveHub) taskCounts(taskID string) (observers int, keyframes int) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return 0, 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.observers[taskID]), len(h.keyframesByTask[taskID])
+}
+
 func (h *liveHub) getPageLocked(taskID, sessionID string) *livePageEntry {
 	if m := h.pages[taskID]; m != nil {
 		return m[sessionID]

@@ -423,6 +423,47 @@ func (m *Manager) loadPersistedState() {
 		}
 		m.tasks[t.ID] = runner
 		m.taskOrder = append(m.taskOrder, t.ID)
+
+		// Dual-write migration: backfill legacy snapshot chat_history into task_conversations
+		// (idempotent via ON CONFLICT DO NOTHING), or hydrate from task_conversations if empty.
+		if m.store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if len(pt.ChatHistory) > 0 {
+				for _, cm := range pt.ChatHistory {
+					if strings.TrimSpace(cm.ID) == "" {
+						continue
+					}
+					tid := strings.TrimSpace(cm.TaskID)
+					if tid == "" {
+						tid = t.ID
+					}
+					_ = m.store.SaveConversationMessage(ctx, db.ConversationMessageRecord{
+						ID:           cm.ID,
+						TaskID:       tid,
+						SourceTaskID: tid,
+						TargetURL:    t.TargetURL,
+						Role:         cm.Role,
+						Content:      cm.Content,
+						ActionsTaken: slices.Clone(cm.ActionsTaken),
+						CreatedAt:    cm.CreatedAt,
+					})
+				}
+			} else if storedMsgs, err := m.store.ListConversationMessages(ctx, db.ConversationQuery{TaskID: t.ID, Limit: 200}); err == nil && len(storedMsgs) > 0 {
+				hydrated := make([]ChatMessage, 0, len(storedMsgs))
+				for _, sm := range storedMsgs {
+					hydrated = append(hydrated, ChatMessage{
+						ID:           sm.ID,
+						TaskID:       t.ID,
+						Role:         sm.Role,
+						Content:      sm.Content,
+						ActionsTaken: slices.Clone(sm.ActionsTaken),
+						CreatedAt:    sm.CreatedAt,
+					})
+				}
+				runner.chatHistory = hydrated
+			}
+			cancel()
+		}
 	}
 
 	// Rebuild global approval index (m.approvalRecords / m.approvalOrder) from restored tasks

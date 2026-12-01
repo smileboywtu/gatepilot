@@ -95,6 +95,7 @@ type FrontierStore interface {
 	GetIntent(ctx context.Context, intentID string) (Intent, bool)
 	ListIntents(ctx context.Context, taskID string) []Intent
 	QueuedCount(ctx context.Context, taskID string) int
+	DeleteByTask(taskID string) int
 	GetIntentContextFromStore(ctx context.Context, intentID string, graphStore graph.GraphStore, state TaskStateReader) (IntentContext, error)
 }
 
@@ -256,6 +257,29 @@ func (s *MemFrontierStore) QueuedCount(_ context.Context, taskID string) int {
 		}
 	}
 	return n
+}
+
+// DeleteByTask removes all intents belonging to taskID and returns the removed count.
+func (s *MemFrontierStore) DeleteByTask(taskID string) int {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	removed := 0
+	filtered := make([]string, 0, len(s.order))
+	for _, id := range s.order {
+		if it := s.intents[id]; it != nil && it.TaskID == taskID {
+			delete(s.intents, id)
+			removed++
+			continue
+		}
+		filtered = append(filtered, id)
+	}
+	s.order = filtered
+	return removed
 }
 
 // GetIntentContextFromStore builds a Worker's execution context exclusively by querying

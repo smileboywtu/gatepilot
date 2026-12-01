@@ -1019,3 +1019,110 @@ export interface BrowserLiveStateSnapshot {
   dropped_frames?: number
   last_error?: string
 }
+
+export interface DeleteTaskOptions {
+  delete_conversations: boolean
+  delete_traces: boolean
+  delete_traffic: boolean
+  delete_findings: boolean
+  delete_assets: boolean
+  prune_orphan_target: boolean
+  force: boolean
+}
+
+export interface DeleteTaskCounts {
+  conversations_deleted: number
+  conversations_detached: number
+  traces_deleted: number
+  traffic_deleted: number
+  findings_deleted: number
+  findings_detached: number
+  assets_deleted: number
+  assets_detached: number
+  targets_pruned: number
+  sessions_closed: number
+  ws_observers_closed: number
+  sse_subscribers_closed: number
+  keyframes_cleared: number
+  broadcasts_removed: number
+  approvals_removed: number
+  intents_removed: number
+}
+
+export interface TaskDeletePreview {
+  task_id: string
+  name: string
+  target_url: string
+  main_domain?: string
+  status: TaskStatus
+  is_active: boolean
+  requires_force: boolean
+  active_sessions: number
+  active_ws_observers: number
+  active_sse_subscribers: number
+  cached_keyframes: number
+  conversations_count: number
+  traces_count: number
+  traffic_count: number
+  findings_count: number
+  exclusive_assets_count: number
+  shared_assets_count: number
+  orphan_targets_count: number
+}
+
+export interface BatchTaskDeletePreviewSummary {
+  total_tasks: number
+  active_tasks: number
+  requires_force: boolean
+  active_sessions: number
+  active_ws_observers: number
+  active_sse_subscribers: number
+  cached_keyframes: number
+  conversations_count: number
+  traces_count: number
+  traffic_count: number
+  findings_count: number
+  exclusive_assets_count: number
+  shared_assets_count: number
+  orphan_targets_count: number
+}
+
+export interface BatchTaskDeletePreview {
+  items: TaskDeletePreview[]
+  missing_ids: string[]
+  summary: BatchTaskDeletePreviewSummary
+}
+
+export interface DeleteTaskResult {
+  deleted: string
+  already_deleted: boolean
+  counts: DeleteTaskCounts
+  warnings?: string[]
+}
+
+export interface BatchDeleteTaskItem {
+  task_id: string
+  ok: boolean
+  code?: string
+  error?: string
+  result?: DeleteTaskResult
+}
+
+export interface BatchDeleteTaskResult {
+  total: number
+  succeeded: number
+  failed: number
+  items: BatchDeleteTaskItem[]
+}
+
+export interface DetachedConversationRecord {
+  id: string
+  task_id?: string
+  source_task_id: string
+  target_url?: string
+  role: 'user' | 'assistant'
+  content: string
+  actions_taken?: string[]
+  detached_at?: string | null
+  created_at: string
+}

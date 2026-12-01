@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/db"
 )
 
 // ChatWithMainAgent runs an interactive human-in-the-loop command turn against a live task.
@@ -17,6 +18,12 @@ import (
 // delete_constraint, steer_work, kill_work, list_active_works, add_hint, plus domain inspection tools),
 // wakes the Planner when task state changes, and returns a Chinese summary of actions taken.
 func (m *Manager) ChatWithMainAgent(ctx context.Context, taskID, userMessage string) (ChatMessage, error) {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	defer release()
+
 	userMessage = strings.TrimSpace(userMessage)
 	if userMessage == "" {
 		return ChatMessage{}, errors.New("message cannot be empty")
@@ -389,6 +396,24 @@ func (r *TaskRunner) appendChatMessage(msg ChatMessage) {
 		r.chatHistory = r.chatHistory[len(r.chatHistory)-200:]
 	}
 	r.chatMu.Unlock()
+
+	if r.manager != nil && r.manager.store != nil {
+		r.mu.RLock()
+		targetURL := r.task.TargetURL
+		r.mu.RUnlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = r.manager.store.SaveConversationMessage(ctx, db.ConversationMessageRecord{
+			ID:           msg.ID,
+			TaskID:       msg.TaskID,
+			SourceTaskID: msg.TaskID,
+			TargetURL:    targetURL,
+			Role:         msg.Role,
+			Content:      msg.Content,
+			ActionsTaken: slices.Clone(msg.ActionsTaken),
+			CreatedAt:    msg.CreatedAt,
+		})
+		cancel()
+	}
 }
 
 func (r *TaskRunner) snapshotChatHistory() []ChatMessage {

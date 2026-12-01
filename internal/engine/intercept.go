@@ -603,6 +603,12 @@ func extractDenyTokens(rule string) []string {
 
 // SetTaskInterceptMode updates a task's live high-risk intercept mode ("off" | "manual" | "custody").
 func (m *Manager) SetTaskInterceptMode(taskID string, mode InterceptMode) (InterceptMode, error) {
+	release, err := m.beginTaskOp(taskID)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
 	runner, err := m.getRunner(taskID)
 	if err != nil {
 		return "", err

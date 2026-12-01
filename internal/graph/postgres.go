@@ -166,13 +166,13 @@ var PGSQLQueries = struct {
 			retest_status = EXCLUDED.retest_status
 	`,
 	ListFindings: `
-		SELECT id, project_id, run_id, playbook_id, entry_point, auth_method,
+		SELECT id, project_id, COALESCE(run_id, ''), playbook_id, entry_point, auth_method,
 		       severity, title, remediation, evidence_ids, retest_status, created_at
 		FROM findings
 		ORDER BY created_at ASC, id ASC
 	`,
 	ListFindingsByRun: `
-		SELECT id, project_id, run_id, playbook_id, entry_point, auth_method,
+		SELECT id, project_id, COALESCE(run_id, ''), playbook_id, entry_point, auth_method,
 		       severity, title, remediation, evidence_ids, retest_status, created_at
 		FROM findings
 		WHERE run_id = $1
@@ -462,6 +462,18 @@ func (s *PostgresGraphStore) UpdateFindingRetestStatus(ctx context.Context, find
 		return ErrNotFound
 	}
 	return nil
+}
+
+// DeleteAssetNodes removes the specified asset nodes (asset_edges cascade via FK).
+func (s *PostgresGraphStore) DeleteAssetNodes(ctx context.Context, nodeIDs []string) (int64, error) {
+	if len(nodeIDs) == 0 {
+		return 0, nil
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM asset_nodes WHERE id = ANY($1)`, nodeIDs)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 func nonNilMap(m map[string]any) map[string]any {

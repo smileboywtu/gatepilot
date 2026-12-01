@@ -6,6 +6,8 @@ import type {
   ApprovalDecision,
   ApprovalRecord,
   AssetGraphResponse,
+  BatchDeleteTaskResult,
+  BatchTaskDeletePreview,
   BroadcastItem,
   BrowserLiveStateSnapshot,
   CentralFinding,
@@ -13,6 +15,9 @@ import type {
   ConstraintItem,
   ConstraintType,
   CreateTaskInput,
+  DeleteTaskOptions,
+  DeleteTaskResult,
+  DetachedConversationRecord,
   FetchLLMModelsInput,
   Finding,
   GoalItem,
@@ -42,6 +47,7 @@ import type {
   Task,
   TaskApprovalsResponse,
   TaskAskResponse,
+  TaskDeletePreview,
   TaskDetail,
   TaskGoalsResponse,
   TaskGraphResponse,
@@ -152,6 +158,49 @@ export async function stopTask(id: string): Promise<Task> {
   return requestJson<Task>(`/api/v1/tasks/${encodeURIComponent(id)}/stop`, {
     method: 'POST',
   })
+}
+
+export async function previewTaskDelete(id: string): Promise<TaskDeletePreview> {
+  return requestJson<TaskDeletePreview>(`/api/v1/tasks/${encodeURIComponent(id)}/delete-preview`)
+}
+
+export async function previewBatchTaskDelete(taskIds: string[]): Promise<BatchTaskDeletePreview> {
+  return requestJson<BatchTaskDeletePreview>('/api/v1/tasks/delete-preview/batch', {
+    method: 'POST',
+    body: JSON.stringify({ task_ids: taskIds }),
+  })
+}
+
+export async function deleteTask(id: string, options: DeleteTaskOptions): Promise<DeleteTaskResult> {
+  return requestJson<DeleteTaskResult>(`/api/v1/tasks/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    body: JSON.stringify(options),
+  })
+}
+
+export async function deleteTasksBatch(
+  taskIds: string[],
+  options: DeleteTaskOptions,
+): Promise<BatchDeleteTaskResult> {
+  return requestJson<BatchDeleteTaskResult>('/api/v1/tasks/delete/batch', {
+    method: 'POST',
+    body: JSON.stringify({ task_ids: taskIds, options }),
+  })
+}
+
+export async function listConversations(params?: {
+  taskId?: string
+  sourceTaskId?: string
+  detachedOnly?: boolean
+  limit?: number
+}): Promise<{ items: DetachedConversationRecord[]; total: number }> {
+  const qs = new URLSearchParams()
+  if (params?.taskId) qs.set('task_id', params.taskId)
+  if (params?.sourceTaskId) qs.set('source_task_id', params.sourceTaskId)
+  if (params?.detachedOnly) qs.set('detached_only', 'true')
+  if (params?.limit) qs.set('limit', String(params.limit))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return requestJson<{ items: DetachedConversationRecord[]; total: number }>(`/api/v1/conversations${suffix}`)
 }
 
 export async function sendTaskHint(id: string, content: string): Promise<{ ok?: boolean; hint_id?: string }> {

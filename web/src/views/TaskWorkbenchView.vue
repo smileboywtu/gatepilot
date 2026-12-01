@@ -36,6 +36,7 @@ import {
   Square,
   Tag,
   Terminal,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-vue-next'
@@ -56,6 +57,7 @@ import TaskGoalsConstraintsPanel from '@/components/TaskGoalsConstraintsPanel.vu
 import TaskApprovalsPanel from '@/components/TaskApprovalsPanel.vue'
 import TaskAgentsConsole from '@/components/TaskAgentsConsole.vue'
 import TaskBrowserViewer from '@/components/TaskBrowserViewer.vue'
+import DeleteTaskModal, { type TaskDeleteDonePayload } from '@/components/DeleteTaskModal.vue'
 import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import {
   decideApproval,
@@ -138,6 +140,7 @@ const emit = defineEmits<{
   back: []
   openTarget: [targetKey: string]
   openTask: [taskId: string]
+  deleted: [payload: TaskDeleteDonePayload]
 }>()
 
 const activeTab = ref<WorkbenchTab>(props.initialTab || 'goals')
@@ -197,6 +200,7 @@ const retestingId = ref<string | null>(null)
 const selectedTraffic = ref<TrafficRecord | null>(null)
 const drawerOpen = ref(false)
 const sideQuestionOpen = ref(false)
+const deleteModalOpen = ref(false)
 const trafficSearch = ref('')
 const trafficMethodFilter = ref('all')
 const trafficPage = ref(1)
@@ -1909,6 +1913,18 @@ onBeforeUnmount(() => {
         >
           <MessageCircleQuestion class="h-3.5 w-3.5" />
           <span class="hidden lg:inline">旁路提问</span>
+        </Button>
+
+        <Button
+          v-if="task"
+          variant="outline"
+          size="sm"
+          class="px-2 text-red-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+          title="删除当前任务并选择清理范围"
+          @click="deleteModalOpen = true"
+        >
+          <Trash2 class="h-3.5 w-3.5" />
+          <span class="hidden xl:inline">删除</span>
         </Button>
 
         <!-- 下载报告（直接下载 + 预留格式扩展下拉） -->
@@ -3757,5 +3773,12 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <DeleteTaskModal
+      :open="deleteModalOpen"
+      :tasks="task ? [task] : []"
+      @close="deleteModalOpen = false"
+      @deleted="(payload) => emit('deleted', payload)"
+    />
   </div>
 </template>

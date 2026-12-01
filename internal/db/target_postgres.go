@@ -395,6 +395,10 @@ func (s *PostgresStore) UpsertCentralFinding(ctx context.Context, f CentralFindi
 
 	evIDsJSON, _ := json.Marshal(f.EvidenceIDs)
 	evJSON, _ := json.Marshal(f.Evidence)
+	var runIDArg any
+	if strings.TrimSpace(f.RunID) != "" {
+		runIDArg = strings.TrimSpace(f.RunID)
+	}
 	var tgtArg any
 	if strings.TrimSpace(f.TargetID) != "" {
 		tgtArg = strings.TrimSpace(f.TargetID)
@@ -415,7 +419,7 @@ func (s *PostgresStore) UpsertCentralFinding(ctx context.Context, f CentralFindi
 			$25,$26,$27,$28,$29,$30
 		)
 		ON CONFLICT (id) DO NOTHING
-	`, f.ID, f.ProjectID, f.RunID, f.VulnType, f.EntryPoint, f.AuthMethod,
+	`, f.ID, f.ProjectID, runIDArg, f.VulnType, f.EntryPoint, f.AuthMethod,
 		f.Severity, f.Title, f.Remediation, evIDsJSON, f.RetestStatus, f.CreatedAt,
 		tgtArg, f.MainDomain, f.Host, f.Path, f.ParamName, f.VulnType, f.Fingerprint,
 		f.Status, f.Summary, f.FirstSeenAt, f.LastSeenAt, f.VerifyCount,
@@ -438,7 +442,7 @@ func (s *PostgresStore) GetCentralFindingByID(ctx context.Context, id string) (C
 	var evIDsRaw, evRaw []byte
 	var targetIDPtr *string
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, project_id, run_id, target_id, main_domain, host, path, param_name, vuln_type,
+		SELECT id, project_id, COALESCE(run_id, ''), target_id, main_domain, host, path, param_name, vuln_type,
 		       fingerprint, status, retest_status, severity, title, entry_point, auth_method,
 		       summary, remediation, asset_id, source_task_id, last_task_id, verify_count,
 		       evidence_ids, evidence, retest_note, first_seen_at, last_seen_at, retested_at, created_at
@@ -508,7 +512,7 @@ func (s *PostgresStore) ListCentralFindings(ctx context.Context, q FindingQuery)
 	}
 
 	querySQL := fmt.Sprintf(`
-		SELECT id, project_id, run_id, target_id, main_domain, host, path, param_name, vuln_type,
+		SELECT id, project_id, COALESCE(run_id, ''), target_id, main_domain, host, path, param_name, vuln_type,
 		       fingerprint, status, retest_status, severity, title, entry_point, auth_method,
 		       summary, remediation, asset_id, source_task_id, last_task_id, verify_count,
 		       evidence_ids, evidence, retest_note, first_seen_at, last_seen_at, retested_at, created_at

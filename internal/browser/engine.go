@@ -123,6 +123,68 @@ func (m *Manager) Close() {
 	}
 }
 
+// CloseTaskSessions closes all Incognito browser sessions, live WS observers, screencasts,
+// and in-memory keyframes belonging to taskID.
+func (m *Manager) CloseTaskSessions(taskID string) (sessionsClosed int, observersClosed int, keyframesCleared int) {
+	if m == nil {
+		return 0, 0, 0
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return 0, 0, 0
+	}
+
+	m.mu.Lock()
+	var toClose []*browserSession
+	for id, s := range m.sessions {
+		if s.taskID == taskID {
+			toClose = append(toClose, s)
+			delete(m.sessions, id)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, s := range toClose {
+		if m.live != nil {
+			m.live.unregisterPage(taskID, s.id)
+		}
+		if s.page != nil {
+			_ = s.page.Close()
+		}
+		if s.incognito != nil {
+			_ = s.incognito.Close()
+		}
+	}
+	sessionsClosed = len(toClose)
+
+	if m.live != nil {
+		observersClosed, keyframesCleared = m.live.closeTask(taskID)
+	}
+	return sessionsClosed, observersClosed, keyframesCleared
+}
+
+// TaskResourceCounts returns active browser session, WS observer, and cached keyframe counts for taskID.
+func (m *Manager) TaskResourceCounts(taskID string) (sessions int, observers int, keyframes int) {
+	if m == nil {
+		return 0, 0, 0
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return 0, 0, 0
+	}
+	m.mu.Lock()
+	for _, s := range m.sessions {
+		if s.taskID == taskID {
+			sessions++
+		}
+	}
+	m.mu.Unlock()
+	if m.live != nil {
+		observers, keyframes = m.live.taskCounts(taskID)
+	}
+	return sessions, observers, keyframes
+}
+
 func (m *Manager) ensureBrowser() (*rod.Browser, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

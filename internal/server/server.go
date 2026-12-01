@@ -56,10 +56,11 @@ func NewWithGraphStore(cfg config.Config, store db.Store, gs graph.GraphStore) *
 		gs = graph.NewMemGraphStore()
 	}
 	mgr := engine.NewManager(engine.ManagerConfig{
-		LLMConfig:  agent.LoadLLMConfigFromEnv(),
-		Store:      store,
-		GraphStore: gs,
-		DataDir:    cfg.DataDir,
+		LLMConfig:              agent.LoadLLMConfigFromEnv(),
+		Store:                  store,
+		GraphStore:             gs,
+		DataDir:                cfg.DataDir,
+		TaskDeleteDrainTimeout: time.Duration(cfg.TaskDeleteDrainTimeoutSec) * time.Second,
 		BrowserConfig: browser.Config{
 			CDPURL:                  cfg.BrowserCDPURL,
 			BinPath:                 cfg.BrowserBinPath,
@@ -164,7 +165,13 @@ func (s *Server) routes() {
 	// Autonomous Exploration Tasks & Real-Time SSE
 	s.mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	s.mux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
+	s.mux.HandleFunc("POST /api/v1/tasks/delete-preview/batch", s.handlePreviewBatchTaskDelete)
+	s.mux.HandleFunc("POST /api/v1/tasks/delete/batch", s.handleDeleteTasksBatch)
+	s.mux.HandleFunc("GET /api/v1/tasks/delete-audit", s.handleListTaskDeleteAudits)
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}", s.handleGetTask)
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/delete-preview", s.handlePreviewTaskDelete)
+	s.mux.HandleFunc("DELETE /api/v1/tasks/{id}", s.handleDeleteTask)
+	s.mux.HandleFunc("GET /api/v1/conversations", s.handleListConversations)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/start", s.handleStartTask)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/pause", s.handlePauseTask)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/resume", s.handleResumeTask)

@@ -1124,6 +1124,8 @@ func (s *Server) writeTaskControlError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
 	case errors.Is(err, agent.ErrLLMNotConfigured):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+	case errors.Is(err, engine.ErrTaskDeleting):
+		writeJSON(w, http.StatusConflict, map[string]any{"code": "TASK_DELETING", "error": "任务正在删除中，无法执行此操作"})
 	case errors.Is(err, engine.ErrTaskRunning), errors.Is(err, engine.ErrTaskNotRunning), errors.Is(err, engine.ErrTaskNotPaused):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	default:

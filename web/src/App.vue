@@ -175,6 +175,21 @@ function onTaskCreated(task: Task) {
   tasksRef.value?.refresh()
 }
 
+function onTasksDeleted() {
+  dashboardRef.value?.refresh()
+  tasksRef.value?.refresh()
+  void refreshPendingApprovalsCount()
+}
+
+function onWorkbenchTaskDeleted() {
+  activeTaskId.value = null
+  activeTaskInitialTab.value = 'goals'
+  activeView.value = 'tasks'
+  dashboardRef.value?.refresh()
+  tasksRef.value?.refresh()
+  void refreshPendingApprovalsCount()
+}
+
 async function refreshPendingApprovalsCount() {
   try {
     const list = await listGlobalApprovals()
@@ -398,6 +413,7 @@ onBeforeUnmount(() => {
           "
           @open-target="openTargetWorkspace"
           @open-task="(id) => openTask(id, 'goals')"
+          @deleted="onWorkbenchTaskDeleted"
         />
 
         <TasksView
@@ -407,6 +423,7 @@ onBeforeUnmount(() => {
           @open-create-task="openCreateTaskModal(null)"
           @open-task="openTask"
           @clone-task="openCloneTask"
+          @tasks-deleted="onTasksDeleted"
         />
 
         <ApprovalsView

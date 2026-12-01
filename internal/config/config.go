@@ -25,6 +25,7 @@ type Config struct {
 	BrowserLiveMaxObsPerTask   int
 	BrowserLiveMaxObsGlobal    int
 	BrowserLiveKeyframesPerTsk int
+	TaskDeleteDrainTimeoutSec  int
 }
 
 // Load reads configuration from environment variables with safe local defaults.
@@ -47,6 +48,7 @@ func Load() Config {
 		BrowserLiveMaxObsPerTask:   envInt("GATEPILOT_BROWSER_LIVE_MAX_OBSERVERS_PER_TASK", 4),
 		BrowserLiveMaxObsGlobal:    envInt("GATEPILOT_BROWSER_LIVE_MAX_OBSERVERS_GLOBAL", 12),
 		BrowserLiveKeyframesPerTsk: envInt("GATEPILOT_BROWSER_LIVE_KEYFRAMES_PER_TASK", 20),
+		TaskDeleteDrainTimeoutSec:  envInt("GATEPILOT_TASK_DELETE_DRAIN_TIMEOUT_SEC", 10),
 	}
 }
 

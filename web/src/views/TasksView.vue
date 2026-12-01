@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Search,
   Square,
+  Trash2,
 } from 'lucide-vue-next'
 import Badge from '@/components/ui/Badge.vue'
 import Button from '@/components/ui/Button.vue'
@@ -19,6 +20,7 @@ import FilterBar from '@/components/ui/FilterBar.vue'
 import Input from '@/components/ui/Input.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import Table from '@/components/ui/Table.vue'
+import DeleteTaskModal, { type TaskDeleteDonePayload } from '@/components/DeleteTaskModal.vue'
 import { listTasks, pauseTask, resumeTask, startTask, stopTask } from '@/api/client'
 import { TASK_STATUS_META } from '@/api/fallbackData'
 import { formatTime } from '@/lib/utils'
@@ -33,6 +35,7 @@ const emit = defineEmits<{
   openCreateTask: []
   openTask: [taskId: string]
   cloneTask: [task: Task]
+  tasksDeleted: [payload: TaskDeleteDonePayload]
 }>()
 
 const tasks = ref<Task[]>([])
@@ -41,6 +44,10 @@ const keyword = ref('')
 const statusFilter = ref<'all' | TaskStatus>('all')
 const busyTaskId = ref<string | null>(null)
 const errorMsg = ref('')
+const deleteFeedback = ref<{ text: string; warnings: string[] } | null>(null)
+const selectedIds = ref<Set<string>>(new Set())
+const deleteModalOpen = ref(false)
+const deleteModalTasks = ref<Task[]>([])
 const nowTs = ref(Date.now())
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
@@ -78,6 +85,12 @@ async function loadTasks(silent = false) {
   }
   try {
     tasks.value = await listTasks()
+    const valid = new Set(tasks.value.map((t) => t.id))
+    const nextSel = new Set<string>()
+    for (const id of selectedIds.value) {
+      if (valid.has(id)) nextSel.add(id)
+    }
+    selectedIds.value = nextSel
   } catch (err) {
     if (!silent) {
       errorMsg.value = err instanceof Error ? err.message : '拉取任务列表失败'
@@ -129,6 +142,70 @@ const filteredTasks = computed(() => {
     )
   })
 })
+
+const selectedTasks = computed(() =>
+  tasks.value.filter((t) => selectedIds.value.has(t.id)),
+)
+
+const allFilteredSelected = computed(
+  () =>
+    filteredTasks.value.length > 0 &&
+    filteredTasks.value.every((t) => selectedIds.value.has(t.id)),
+)
+
+const someFilteredSelected = computed(
+  () =>
+    filteredTasks.value.some((t) => selectedIds.value.has(t.id)) &&
+    !allFilteredSelected.value,
+)
+
+function toggleSelectAllFiltered(checked: boolean) {
+  const next = new Set(selectedIds.value)
+  for (const t of filteredTasks.value) {
+    if (checked) next.add(t.id)
+    else next.delete(t.id)
+  }
+  selectedIds.value = next
+}
+
+function toggleSelectTask(taskId: string, checked: boolean) {
+  const next = new Set(selectedIds.value)
+  if (checked) next.add(taskId)
+  else next.delete(taskId)
+  selectedIds.value = next
+}
+
+function clearSelection() {
+  selectedIds.value = new Set()
+}
+
+function openSingleDelete(task: Task) {
+  deleteModalTasks.value = [task]
+  deleteModalOpen.value = true
+}
+
+function openBatchDelete() {
+  if (selectedTasks.value.length === 0) return
+  deleteModalTasks.value = [...selectedTasks.value]
+  deleteModalOpen.value = true
+}
+
+async function handleTasksDeleted(payload: TaskDeleteDonePayload) {
+  deleteFeedback.value = {
+    text: payload.summaryText,
+    warnings: payload.warnings,
+  }
+  const nextSel = new Set(selectedIds.value)
+  for (const id of payload.deletedIds) {
+    nextSel.delete(id)
+  }
+  for (const id of payload.failedIds) {
+    nextSel.add(id)
+  }
+  selectedIds.value = nextSel
+  await loadTasks(false)
+  emit('tasksDeleted', payload)
+}
 
 async function handleAction(task: Task, action: 'start' | 'pause' | 'resume' | 'stop') {
   busyTaskId.value = task.id
@@ -188,6 +265,51 @@ defineExpose({ refresh: () => loadTasks(false) })
       {{ errorMsg }}
     </div>
 
+    <div
+      v-if="deleteFeedback"
+      class="flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs"
+      :class="
+        deleteFeedback.warnings.length
+          ? 'border-amber-200 bg-amber-50 text-amber-900'
+          : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+      "
+    >
+      <div class="space-y-1">
+        <div class="font-medium">{{ deleteFeedback.text }}</div>
+        <ul v-if="deleteFeedback.warnings.length" class="list-disc space-y-0.5 pl-4 text-[11px]">
+          <li v-for="(w, i) in deleteFeedback.warnings" :key="i">{{ w }}</li>
+        </ul>
+      </div>
+      <button
+        type="button"
+        class="shrink-0 text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer"
+        @click="deleteFeedback = null"
+      >
+        关闭
+      </button>
+    </div>
+
+    <!-- 批量操作栏 -->
+    <div
+      v-if="selectedTasks.length > 0"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-300 bg-neutral-950 px-4 py-2.5 text-xs text-white"
+    >
+      <div class="flex items-center gap-2">
+        <span class="font-semibold">已选中 {{ selectedTasks.length }} 个任务</span>
+        <button
+          type="button"
+          class="rounded px-2 py-0.5 text-neutral-300 transition-colors hover:bg-white/10 hover:text-white cursor-pointer"
+          @click="clearSelection"
+        >
+          清空选择
+        </button>
+      </div>
+      <Button variant="destructive" size="sm" @click="openBatchDelete">
+        <Trash2 class="h-3.5 w-3.5" />
+        <span>批量删除 ({{ selectedTasks.length }})</span>
+      </Button>
+    </div>
+
     <!-- 统一筛选栏 -->
     <FilterBar>
       <div class="flex flex-wrap items-center gap-1.5">
@@ -240,6 +362,16 @@ defineExpose({ refresh: () => loadTasks(false) })
     <Table v-else>
       <thead class="border-b border-neutral-200 bg-neutral-100/80 text-xs text-neutral-700">
         <tr>
+          <th class="w-10 px-3 py-3 text-center">
+            <input
+              type="checkbox"
+              :checked="allFilteredSelected"
+              :indeterminate="someFilteredSelected"
+              aria-label="全选当前列表任务"
+              class="h-3.5 w-3.5 cursor-pointer accent-neutral-900"
+              @change="toggleSelectAllFiltered(($event.target as HTMLInputElement).checked)"
+            />
+          </th>
           <th class="px-4 py-3 font-semibold">任务名称 / 目标 URL</th>
           <th class="px-4 py-3 font-semibold">状态</th>
           <th class="px-4 py-3 font-semibold">持续时间</th>
@@ -254,8 +386,18 @@ defineExpose({ refresh: () => loadTasks(false) })
           v-for="task in filteredTasks"
           :key="task.id"
           class="h-14 transition-colors hover:bg-neutral-50 cursor-pointer"
+          :class="selectedIds.has(task.id) && 'bg-neutral-50/90'"
           @click="emit('openTask', task.id)"
         >
+          <td class="w-10 px-3 py-2 text-center align-middle" @click.stop>
+            <input
+              type="checkbox"
+              :checked="selectedIds.has(task.id)"
+              :aria-label="`选择任务 ${task.id}`"
+              class="h-3.5 w-3.5 cursor-pointer accent-neutral-900"
+              @change="toggleSelectTask(task.id, ($event.target as HTMLInputElement).checked)"
+            />
+          </td>
           <td class="max-w-xs px-4 py-2 align-middle">
             <div class="truncate font-semibold text-neutral-950" :title="task.name">{{ task.name }}</div>
             <div class="mt-0.5 flex min-w-0 items-center gap-1.5">
@@ -390,6 +532,15 @@ defineExpose({ refresh: () => loadTasks(false) })
                 <span>复制</span>
               </Button>
               <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2 text-xs text-red-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                title="删除任务并选择关联清理范围"
+                @click="openSingleDelete(task)"
+              >
+                <Trash2 class="h-3 w-3" />
+              </Button>
+              <Button
                 variant="ghost"
                 size="sm"
                 class="h-7 px-2 text-xs font-medium text-neutral-900 hover:bg-neutral-200/70"
@@ -404,5 +555,12 @@ defineExpose({ refresh: () => loadTasks(false) })
         </tr>
       </tbody>
     </Table>
+
+    <DeleteTaskModal
+      :open="deleteModalOpen"
+      :tasks="deleteModalTasks"
+      @close="deleteModalOpen = false"
+      @deleted="handleTasksDeleted"
+    />
   </div>
 </template>
