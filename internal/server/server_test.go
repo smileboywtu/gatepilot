@@ -59,11 +59,11 @@ func TestTemplatesCORSAndHealth(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&tplResp)
 	_ = resp.Body.Close()
-	if len(tplResp.Templates) != 7 {
-		t.Fatalf("expected 7 templates, got %d", len(tplResp.Templates))
+	if len(tplResp.Templates) != 9 {
+		t.Fatalf("expected 9 templates, got %d", len(tplResp.Templates))
 	}
-	if len(tplResp.Presets) != 3 {
-		t.Fatalf("expected 3 presets, got %d", len(tplResp.Presets))
+	if len(tplResp.Presets) != 4 {
+		t.Fatalf("expected 4 presets, got %d", len(tplResp.Presets))
 	}
 }
 

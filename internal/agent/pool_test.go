@@ -472,8 +472,8 @@ func TestAgentToolAndSkillRegistries(t *testing.T) {
 	}
 
 	tools := NewToolRegistry()
-	if len(tools.ListTools()) != 37 {
-		t.Fatalf("expected 37 built-in tools (9 worker + 9 planner + 4 mainagent + 13 shared domain + 2 deferred discovery), got %d", len(tools.ListTools()))
+	if len(tools.ListTools()) != 38 {
+		t.Fatalf("expected 38 built-in tools (10 worker + 9 planner + 4 mainagent + 13 shared domain + 2 deferred discovery), got %d", len(tools.ListTools()))
 	}
 	tools.SetToolEnabled("mail_allocate", false)
 	tb := NewToolBox(ToolBoxConfig{ToolRegistry: tools})
@@ -482,8 +482,8 @@ func TestAgentToolAndSkillRegistries(t *testing.T) {
 	}
 
 	skills := NewSkillRegistry()
-	if len(skills.ListSkills()) != 6 {
-		t.Fatalf("expected 6 built-in skills, got %d", len(skills.ListSkills()))
+	if len(skills.ListSkills()) != 8 {
+		t.Fatalf("expected 8 built-in skills, got %d", len(skills.ListSkills()))
 	}
 	if err := skills.DeleteSkill("multi_entry_recon"); err == nil {
 		t.Fatal("expected deleting builtin skill to fail")

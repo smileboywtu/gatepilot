@@ -19,8 +19,8 @@ import (
 
 func TestTemplatesAndPresets(t *testing.T) {
 	templates := ListTemplates()
-	if len(templates) != 7 {
-		t.Fatalf("expected 7 built-in templates, got %d", len(templates))
+	if len(templates) != 9 {
+		t.Fatalf("expected 9 built-in templates, got %d", len(templates))
 	}
 	expectedIDs := []string{
 		"multi_entry_discovery",
@@ -30,6 +30,8 @@ func TestTemplatesAndPresets(t *testing.T) {
 		"code_captcha_bypass",
 		"email_verification_bypass",
 		"account_enumeration",
+		"web_passive_fingerprint",
+		"web_browser_env_automation",
 	}
 	for _, id := range expectedIDs {
 		tpl, ok := GetTemplate(id)
@@ -42,7 +44,7 @@ func TestTemplatesAndPresets(t *testing.T) {
 	}
 
 	presets := ListPresets()
-	if len(presets) != 3 {
+	if len(presets) != 4 {
 		t.Fatalf("expected 3 built-in presets, got %d", len(presets))
 	}
 	for _, pid := range []string{"full_checkup", "quick_smoke", "email_focus"} {

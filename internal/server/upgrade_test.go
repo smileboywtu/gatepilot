@@ -193,8 +193,8 @@ func TestUpgradeRESTEndpointsProfilesSettingsCatalogAndAssets(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&toolsResp)
 	_ = resp.Body.Close()
-	if len(toolsResp.Tools) != 37 {
-		t.Fatalf("expected 37 tools (9 worker + 9 planner + 4 mainagent + 13 shared domain + 2 deferred discovery), got %d", len(toolsResp.Tools))
+	if len(toolsResp.Tools) != 38 {
+		t.Fatalf("expected 38 tools (10 worker + 9 planner + 4 mainagent + 13 shared domain + 2 deferred discovery), got %d", len(toolsResp.Tools))
 	}
 
 	toggleToolReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/tools/mail_allocate", strings.NewReader(`{"enabled":false}`))
@@ -215,8 +215,8 @@ func TestUpgradeRESTEndpointsProfilesSettingsCatalogAndAssets(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&skillsResp)
 	_ = resp.Body.Close()
-	if len(skillsResp.Skills) != 6 {
-		t.Fatalf("expected 6 built-in skills, got %d", len(skillsResp.Skills))
+	if len(skillsResp.Skills) != 8 {
+		t.Fatalf("expected 8 built-in skills, got %d", len(skillsResp.Skills))
 	}
 
 	createSkillBody := `{"name":"OAuth 状态参数检测","category":"oauth","description":"检查 state 参数缺失","content":"验证 OAuth 回调是否校验 state 参数。","enabled":true}`

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/browser"
 	"github.com/smileboywtu/gatepilot/internal/config"
 	"github.com/smileboywtu/gatepilot/internal/db"
 	"github.com/smileboywtu/gatepilot/internal/engine"
@@ -59,6 +60,11 @@ func NewWithGraphStore(cfg config.Config, store db.Store, gs graph.GraphStore) *
 		Store:      store,
 		GraphStore: gs,
 		DataDir:    cfg.DataDir,
+		BrowserConfig: browser.Config{
+			CDPURL:   cfg.BrowserCDPURL,
+			BinPath:  cfg.BrowserBinPath,
+			MaxPages: cfg.BrowserMaxPages,
+		},
 	})
 	return NewWithManager(cfg, store, gs, mgr)
 }
@@ -277,6 +283,7 @@ type apiTrafficRecord struct {
 	DyeValue        string            `json:"dye_value,omitempty"`
 	Dyed            bool              `json:"dyed"`
 	Redacted        bool              `json:"redacted"`
+	ProbeMeta       map[string]string `json:"probe_meta,omitempty"`
 	CreatedAt       string            `json:"created_at"`
 }
 
@@ -348,6 +355,7 @@ func toAPITrafficRecord(rec db.TrafficRecord) apiTrafficRecord {
 		DyeValue:        dyeVal,
 		Dyed:            rec.Dyed,
 		Redacted:        redacted,
+		ProbeMeta:       rec.ProbeMeta,
 		CreatedAt:       rec.CreatedAt.UTC().Format(time.RFC3339),
 	}
 }

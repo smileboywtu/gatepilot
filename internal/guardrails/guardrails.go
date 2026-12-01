@@ -85,6 +85,30 @@ func New(policy Policy) *Guard {
 	return &Guard{policy: policy}
 }
 
+// CheckScope validates authorization, allowed_hosts, and allowed_paths without consuming budget or rate limit.
+func (g *Guard) CheckScope(req *http.Request) error {
+	if !g.policy.Authorized {
+		return ErrUnauthorizedTarget
+	}
+	if len(g.policy.AllowedHosts) == 0 {
+		return ErrEmptyScope
+	}
+	if req == nil || req.URL == nil {
+		return ErrOutOfScopeHost
+	}
+	host := req.URL.Host
+	if host == "" {
+		host = req.Host
+	}
+	if !hostAllowed(host, g.policy.AllowedHosts) {
+		return fmt.Errorf("%w: %s", ErrOutOfScopeHost, host)
+	}
+	if len(g.policy.AllowedPaths) > 0 && !pathAllowed(req.URL.Path, g.policy.AllowedPaths) {
+		return fmt.Errorf("%w: %s", ErrOutOfScopePath, req.URL.Path)
+	}
+	return nil
+}
+
 // CheckAndConsume validates scope, authorization, stop-loss, budget, and rate limits.
 func (g *Guard) CheckAndConsume(ctx context.Context, req *http.Request) error {
 	if !g.policy.Authorized {

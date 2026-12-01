@@ -2,9 +2,11 @@ package recorder
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -18,10 +20,46 @@ const maxCapturedBodyBytes = 64 * 1024
 
 var sensitiveHeaders = map[string]struct{}{
 	"authorization": {},
-	"cookie":        {},
-	"set-cookie":    {},
 	"x-api-key":     {},
 	"x-auth-token":  {},
+}
+
+type probeMetaCtxKey struct{}
+
+// WithProbeMeta attaches structured probe metadata (e.g. source, tls_profile, header_profile, browser_profile)
+// to ctx so recorder.Transport persists it alongside the captured TrafficRecord.
+func WithProbeMeta(ctx context.Context, meta map[string]string) context.Context {
+	if len(meta) == 0 {
+		return ctx
+	}
+	cp := make(map[string]string, len(meta))
+	for k, v := range meta {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			cp[k] = v
+		}
+	}
+	if len(cp) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, probeMetaCtxKey{}, cp)
+}
+
+// ProbeMetaFromContext extracts probe metadata attached via WithProbeMeta.
+func ProbeMetaFromContext(ctx context.Context) map[string]string {
+	if ctx == nil {
+		return nil
+	}
+	v, ok := ctx.Value(probeMetaCtxKey{}).(map[string]string)
+	if !ok || len(v) == 0 {
+		return nil
+	}
+	cp := make(map[string]string, len(v))
+	for k, val := range v {
+		cp[k] = val
+	}
+	return cp
 }
 
 var sensitiveJSONKeys = map[string]struct{}{
@@ -69,6 +107,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		clone.Body = io.NopCloser(bytes.NewReader(reqBodyBytes))
+		clone.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(reqBodyBytes)), nil
+		}
 	}
 
 	if t.Guard != nil {
@@ -84,17 +125,24 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	resp, err := base.RoundTrip(clone)
-	duration := time.Since(start)
 	if err != nil {
-		t.saveRecord(clone, reqBodyBytes, nil, nil, duration, dyed, err)
+		t.saveRecord(clone, reqBodyBytes, nil, nil, time.Since(start), dyed, err)
 		return nil, err
 	}
 
 	var respBodyBytes []byte
+	var bodyReadErr error
 	if resp.Body != nil {
-		respBodyBytes, _ = io.ReadAll(io.LimitReader(resp.Body, maxCapturedBodyBytes+1))
+		respBodyBytes, bodyReadErr = io.ReadAll(io.LimitReader(resp.Body, maxCapturedBodyBytes+1))
 		_ = resp.Body.Close()
-		resp.Body = io.NopCloser(bytes.NewReader(respBodyBytes))
+		if bodyReadErr == nil {
+			resp.Body = io.NopCloser(bytes.NewReader(respBodyBytes))
+		}
+	}
+	duration := time.Since(start)
+	if bodyReadErr != nil {
+		t.saveRecord(clone, reqBodyBytes, resp, respBodyBytes, duration, dyed, bodyReadErr)
+		return nil, fmt.Errorf("read response body: %w", bodyReadErr)
 	}
 
 	t.saveRecord(clone, reqBodyBytes, resp, respBodyBytes, duration, dyed, nil)
@@ -126,6 +174,7 @@ func (t *Transport) saveRecord(
 		ReqBody:     RedactBody(reqBody),
 		DurationMs:  duration.Milliseconds(),
 		Dyed:        dyed,
+		ProbeMeta:   ProbeMetaFromContext(req.Context()),
 		CreatedAt:   time.Now().UTC(),
 	}
 	if resp != nil {
@@ -137,7 +186,9 @@ func (t *Transport) saveRecord(
 		rec.ErrorMessage = reqErr.Error()
 	}
 
-	_ = t.Store.SaveTraffic(req.Context(), rec)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), 5*time.Second)
+	defer cancel()
+	_ = t.Store.SaveTraffic(saveCtx, rec)
 }
 
 // RedactHeaders returns a copy of headers with sensitive credentials masked.

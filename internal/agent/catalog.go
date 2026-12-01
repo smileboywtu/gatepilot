@@ -103,6 +103,7 @@ func NewAgentRegistry() *AgentRegistry {
 	workerTools := append([]string{
 		"fetch_page_and_js",
 		"http_probe",
+		"browser_probe",
 		"web_search",
 		"mail_allocate",
 		"mail_wait_code",
@@ -801,7 +802,8 @@ func NewToolRegistry() *ToolRegistry {
 		readOnly bool
 	}{
 		"fetch_page_and_js":    {display: "页面与 JS 测绘", category: "recon"},
-		"http_probe":           {display: "受控 HTTP 探测", category: "probe"},
+		"http_probe":           {display: "受控 HTTP / L0 指纹探测", category: "probe"},
+		"browser_probe":        {display: "L1/L2 受控浏览器环境探测", category: "probe"},
 		"web_search":           {display: "联网情报检索", category: "recon", readOnly: true},
 		"mail_allocate":        {display: "临时邮箱分配", category: "mail"},
 		"mail_wait_code":       {display: "邮件验证码提取", category: "mail"},
@@ -1031,6 +1033,24 @@ func NewSkillRegistry() *SkillRegistry {
 			Category:    "enumeration",
 			Description: "通过状态码、错误文案与响应字段差异，评估注册/发码接口是否泄露已注册手机号或邮箱。",
 			Content:     "1. 分别使用明确不存在的染色测试账号与已注册测试账号请求注册/发码/校验接口。\n2. 对比 HTTP 状态码、错误码、提示文案（如“该邮箱已注册”）是否存在可区分差异。\n3. 若未做统一模糊响应且缺乏频控，记录账号枚举风险并给出模糊化修复建议。",
+			Enabled:     true,
+			Builtin:     true,
+		},
+		{
+			ID:          "passive_tls_h2_playbook",
+			Name:        "L0 被动传输指纹与请求头一致性对抗",
+			Category:    "fingerprint",
+			Description: "参考 tls.peet.ws 被动指纹体系，按阶梯验证目标对 JA3/JA4、Akamai HTTP/2、有序 Header 与 UA/Client Hints 跨层一致性的拦截水位。",
+			Content:     "1. 脚本基线对照：调用 http_probe(tls_profile='go_default', header_profile='chrome_win')，验证目标是否拦截原生 Go TLS/H2 + Chrome UA 组合。\n2. 全套拟真对照：切换 tls_profile='chrome_win' + header_profile='chrome_win'，观察状态码与风控拦截是否解除。\n3. 跨层矛盾对照：使用 tls_profile='safari_mac' + header_profile='chrome_win'（或自定义 UA 覆写），验证服务端是否校验 TLS/H2 与 UA/Sec-CH-UA 一致性。\n4. 指纹轮换测试：配合 repeat=5, rotate_profiles=true 验证目标是否按 JA3/JA4 聚类限流，留存全部 traffic_id 并记录 Fact/Finding。",
+			Enabled:     true,
+			Builtin:     true,
+		},
+		{
+			ID:          "browser_env_token_playbook",
+			Name:        "L1 浏览器环境伪造、安全状态与 L2 自动化对抗",
+			Category:    "browser",
+			Description: "通过 browser_probe 测绘前端风控采集面与本地存储 Token，按裸无头 → 隐身伪造 → 指纹扰动/矛盾环境 → Cookie/Storage 操控与 L1→L0 降维重放 → L2 自动化逐级评估。",
+			Content:     "1. 采集面测绘与裸无头基线：先调用 browser_probe(profile={preset:'plain_headless'}, observe_fingerprints=true)，读取 fingerprint_telemetry（目标采了哪些 Canvas/WebGL/webdriver/算力 API、是否触发反调试）和 security_state（Cookies/LocalStorage/SessionStorage 及 suspected_risk_tokens），将识别到的风控机制写入 record_asset(defense_control)。\n2. L1 隐身与指纹扰动对照：切换到 stealth_win_chrome（开启自动化隐藏、反调试、Canvas seeded_noise、WebGL GPU 伪造、算力/OS 伪造），再对比 mismatch_env（故意矛盾环境）和换 fp_seed 后的服务端响应差异。\n3. 本地安全状态操控与 L1→L0 降维重放：分别测试 storage_ops.clear_before='all'（冷启动重置设备频控）、strip_cookies/strip_local_storage（剥离风控 Token 测 fail-open）、inject_cookies（篡改 Token 测验签），并将 browser_probe 拿到的合法 security_state.cookie_header 直接喂给 http_probe 跨账号/跨 IP/跨 TLS 指纹重放。\n4. L2 自动化对照：通过 actions 执行完整注册/发码流程，对比 interaction_mode='instant' 与 'human_like' 的拦截差异，附 traffic_id 写入 Fact/Finding。",
 			Enabled:     true,
 			Builtin:     true,
 		},

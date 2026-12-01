@@ -13,10 +13,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smileboywtu/gatepilot/internal/browser"
 	"github.com/smileboywtu/gatepilot/internal/db"
 	"github.com/smileboywtu/gatepilot/internal/guardrails"
 	"github.com/smileboywtu/gatepilot/internal/mail"
 	"github.com/smileboywtu/gatepilot/internal/mcp"
+	"github.com/smileboywtu/gatepilot/internal/netfp"
 	"github.com/smileboywtu/gatepilot/internal/recorder"
 )
 
@@ -91,6 +93,7 @@ type ToolBoxConfig struct {
 	MailChannel          mail.VerificationChannel
 	WebSearch            *WebSearcher
 	MCPManager           *mcp.Manager
+	BrowserManager       *browser.Manager
 	Sink                 GraphSink
 	HTTPTimeout          time.Duration
 	ToolRegistry         *ToolRegistry
@@ -105,9 +108,12 @@ type ToolBoxConfig struct {
 type ToolBox struct {
 	httpClient          *http.Client
 	guard               *guardrails.Guard
+	store               db.Store
+	meta                recorder.Meta
 	mailChannel         mail.VerificationChannel
 	webSearcher         *WebSearcher
 	mcpManager          *mcp.Manager
+	browserManager      *browser.Manager
 	sink                GraphSink
 	toolRegistry        *ToolRegistry
 	allowedTools        map[string]struct{}
@@ -157,10 +163,17 @@ func (s *capturingStore) SaveTraffic(ctx context.Context, rec db.TrafficRecord) 
 func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 	timeout := cfg.HTTPTimeout
 	if timeout <= 0 {
-		timeout = 15 * time.Second
+		timeout = 30 * time.Second
+	}
+	baseRT := cfg.BaseTransport
+	if _, alreadyNetFP := baseRT.(*netfp.DispatcherTransport); !alreadyNetFP {
+		baseRT = netfp.NewDispatcherTransport(netfp.DispatcherConfig{
+			Fallback: baseRT,
+			Timeout:  timeout,
+		})
 	}
 	transport := &recorder.Transport{
-		Base:  cfg.BaseTransport,
+		Base:  baseRT,
 		Guard: cfg.Guard,
 		Store: &capturingStore{Store: cfg.Store},
 		Meta:  cfg.Meta,
@@ -206,9 +219,12 @@ func NewToolBox(cfg ToolBoxConfig) *ToolBox {
 			Timeout:   timeout,
 		},
 		guard:               cfg.Guard,
+		store:               cfg.Store,
+		meta:                cfg.Meta,
 		mailChannel:         cfg.MailChannel,
 		webSearcher:         cfg.WebSearch,
 		mcpManager:          cfg.MCPManager,
+		browserManager:      cfg.BrowserManager,
 		sink:                cfg.Sink,
 		toolRegistry:        cfg.ToolRegistry,
 		allowedTools:        allowed,
@@ -346,7 +362,7 @@ func defaultWorkerToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "http_probe",
-			Description: "通过 GatePilot 护栏与流量染色通道发送 HTTP 探测请求，支持 repeat（1-10）用于频控探测，返回状态码、响应头、响应体摘要、耗时与 traffic_id。",
+			Description: "通过 GatePilot 护栏与流量染色通道发送受控 HTTP 探测请求，支持 repeat（1-10）、L0 被动传输指纹伪造（JA3/JA4 + Akamai HTTP/2 + 有序浏览器头）与跨层矛盾对照，返回状态码、协议、响应头、Set-Cookie 摘要、响应体摘要、耗时与 traffic_id。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -360,7 +376,7 @@ func defaultWorkerToolDefinitions() []ToolDefinition {
 					},
 					"headers": map[string]any{
 						"type":        "object",
-						"description": "可选请求头键值对",
+						"description": "可选请求头键值对（会覆写 header_profile 中的同名默认头，适合注入 X-Forwarded-For、Cookie 或自定义 UA）",
 					},
 					"body": map[string]any{
 						"type":        "string",
@@ -369,6 +385,91 @@ func defaultWorkerToolDefinitions() []ToolDefinition {
 					"repeat": map[string]any{
 						"type":        "integer",
 						"description": "重复发送次数（1-10，默认 1，用于验证频控与重放行为）",
+					},
+					"tls_profile": map[string]any{
+						"type":        "string",
+						"enum":        netfp.SupportedTLSProfiles(),
+						"description": "可选 TLS (JA3/JA4) + HTTP/2 被动指纹档位（默认 go_default；可选 chrome_win / chrome_mac / safari_mac / firefox_win / safari_ios / okhttp_android / random）",
+					},
+					"header_profile": map[string]any{
+						"type":        "string",
+						"enum":        netfp.SupportedHeaderProfiles(),
+						"description": "可选有序浏览器请求头档位（默认 raw；可选 chrome_win / chrome_mac / safari_mac / firefox_win / safari_ios / okhttp_android；与 tls_profile 错配可测跨层一致性校验）",
+					},
+					"rotate_profiles": map[string]any{
+						"type":        "boolean",
+						"description": "配合 repeat > 1 使用，每次探测自动轮换不同 TLS/浏览器指纹档位，用于检测服务端是否按 JA3/JA4 聚类限流",
+					},
+				},
+				"required": []string{"url"},
+			},
+		},
+		{
+			Name:        "browser_probe",
+			Description: "通过受控 Chromium (CDP) 执行 L1 真实浏览器环境/指纹伪造、JS 注入、本地安全状态（Cookie/LocalStorage/SessionStorage）操控与 L2 端到端自动化页面交互。全链路自动受 Guardrails 护栏、流量染色与 Recorder 录制管控，并返回风控采集面遥测（fingerprint_telemetry）、完整原始安全状态（security_state，可直接提取风控 Token 喂给 http_probe 做 L1→L0 重放）与 captured_traffic（含 traffic_id）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"url": map[string]any{
+						"type":        "string",
+						"description": "要访问的目标页面 URL（必须在授权域名范围内）",
+					},
+					"session_id": map[string]any{
+						"type":        "string",
+						"description": "可选会话 ID；传入后保留 Incognito 上下文（如发码后等邮件再回填验证码），留空则单次执行完销毁",
+					},
+					"profile": map[string]any{
+						"type":        "object",
+						"description": "L1 环境与指纹配置档：支持 preset（plain_headless / stealth_win_chrome / stealth_mac_chrome / stealth_android_h5 / mismatch_env），及细粒度覆写 hide_automation、anti_debug、canvas_mode（native/seeded_noise/random_noise）、webgl_mode（native/spoof_gpu）、audio_mode（native/seeded_noise）、fp_seed、user_agent、platform、cpu_cores、device_memory、timezone、locale、webgl_vendor、webgl_renderer",
+						"properties": map[string]any{
+							"preset":          map[string]any{"type": "string", "enum": browser.SupportedPresets()},
+							"hide_automation": map[string]any{"type": "boolean"},
+							"anti_debug":      map[string]any{"type": "boolean"},
+							"canvas_mode":     map[string]any{"type": "string", "enum": []string{"native", "seeded_noise", "random_noise"}},
+							"webgl_mode":      map[string]any{"type": "string", "enum": []string{"native", "spoof_gpu"}},
+							"audio_mode":      map[string]any{"type": "string", "enum": []string{"native", "seeded_noise"}},
+							"fp_seed":         map[string]any{"type": "string"},
+							"user_agent":      map[string]any{"type": "string"},
+							"platform":        map[string]any{"type": "string"},
+							"cpu_cores":       map[string]any{"type": "integer"},
+							"device_memory":   map[string]any{"type": "integer"},
+							"timezone":        map[string]any{"type": "string"},
+							"locale":          map[string]any{"type": "string"},
+							"webgl_vendor":    map[string]any{"type": "string"},
+							"webgl_renderer":  map[string]any{"type": "string"},
+						},
+					},
+					"observe_fingerprints": map[string]any{
+						"type":        "boolean",
+						"description": "是否启用只读风控采集探针（默认 true），自动记录目标 JS 访问的指纹 API 与 Storage Key",
+					},
+					"init_script": map[string]any{
+						"type":        "string",
+						"description": "可选前置注入 JS（文档加载前执行），用于 Hook 风控 SDK 或自定义环境覆写",
+					},
+					"eval_script": map[string]any{
+						"type":        "string",
+						"description": "可选后置求值 JS（页面操作后执行），用于提取页面内存中的签名/Token 或状态",
+					},
+					"storage_ops": map[string]any{
+						"type":        "object",
+						"description": "L1 客户端安全状态操控：clear_before（none/all/cookies/storage）、inject_cookies、strip_cookies、inject_local_storage、strip_local_storage、inject_session_storage、strip_session_storage",
+					},
+					"interaction_mode": map[string]any{
+						"type":        "string",
+						"enum":        []string{"instant", "human_like"},
+						"description": "L2 交互节奏模式：instant（零延迟直填直点）或 human_like（完整焦点与短延迟停顿）",
+					},
+					"actions": map[string]any{
+						"type":        "array",
+						"description": "L2 页面交互步骤数组，每项含 type（goto/wait/fill/click/press/eval）及对应 url/selector/value/key/wait_ms/script",
+						"items": map[string]any{
+							"type": "object",
+						},
+					},
+					"timeout_seconds": map[string]any{
+						"type":        "integer",
+						"description": "单次执行超时秒数（默认 30，最大 120）",
 					},
 				},
 				"required": []string{"url"},
@@ -586,6 +687,8 @@ func (tb *ToolBox) Execute(ctx context.Context, intentID, toolName, rawArgs stri
 		return tb.execFetchPageAndJS(ctx, rawArgs)
 	case "http_probe":
 		return tb.execHTTPProbe(ctx, rawArgs)
+	case "browser_probe":
+		return tb.execBrowserProbe(ctx, rawArgs)
 	case "web_search":
 		return tb.execWebSearch(ctx, rawArgs)
 	case "mail_allocate":
@@ -815,7 +918,12 @@ func (tb *ToolBox) execFetchPageAndJS(ctx context.Context, rawArgs string) (stri
 		maxScripts = 10
 	}
 
-	status, _, body, trafficID, _, err := tb.doRequest(ctx, http.MethodGet, targetURL, nil, "")
+	fetchCtx := recorder.WithProbeMeta(ctx, map[string]string{
+		"source":         "fetch_page_and_js",
+		"tls_profile":    netfp.TLSProfileGoDefault,
+		"header_profile": netfp.HeaderProfileRaw,
+	})
+	status, _, body, trafficID, _, err := tb.doRequest(fetchCtx, http.MethodGet, targetURL, nil, "")
 	if err != nil {
 		return "", err
 	}
@@ -848,7 +956,7 @@ func (tb *ToolBox) execFetchPageAndJS(ctx context.Context, rawArgs string) (stri
 			skipped = append(skipped, sURL)
 			continue
 		}
-		_, _, jsBody, _, _, jsErr := tb.doRequest(ctx, http.MethodGet, sURL, nil, "")
+		_, _, jsBody, _, _, jsErr := tb.doRequest(fetchCtx, http.MethodGet, sURL, nil, "")
 		if jsErr != nil {
 			skipped = append(skipped, fmt.Sprintf("%s (%v)", sURL, jsErr))
 			continue
@@ -873,21 +981,38 @@ func (tb *ToolBox) execFetchPageAndJS(ctx context.Context, rawArgs string) (stri
 }
 
 type httpProbeArgs struct {
-	Method  string            `json:"method"`
-	URL     string            `json:"url"`
-	Headers map[string]string `json:"headers"`
-	Body    string            `json:"body"`
-	Repeat  int               `json:"repeat"`
+	Method         string            `json:"method"`
+	URL            string            `json:"url"`
+	Headers        map[string]string `json:"headers"`
+	Body           string            `json:"body"`
+	Repeat         int               `json:"repeat"`
+	TLSProfile     string            `json:"tls_profile,omitempty"`
+	HeaderProfile  string            `json:"header_profile,omitempty"`
+	RotateProfiles bool              `json:"rotate_profiles,omitempty"`
+}
+
+type probeCookieInfo struct {
+	Name     string `json:"name"`
+	Value    string `json:"value"`
+	Domain   string `json:"domain,omitempty"`
+	Path     string `json:"path,omitempty"`
+	HttpOnly bool   `json:"http_only,omitempty"`
+	Secure   bool   `json:"secure,omitempty"`
+	SameSite string `json:"same_site,omitempty"`
 }
 
 type httpProbeAttempt struct {
-	Attempt     int               `json:"attempt"`
-	StatusCode  int               `json:"status_code,omitempty"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	BodySnippet string            `json:"body_snippet,omitempty"`
-	LatencyMs   int64             `json:"latency_ms"`
-	TrafficID   string            `json:"traffic_id,omitempty"`
-	Error       string            `json:"error,omitempty"`
+	Attempt       int               `json:"attempt"`
+	TLSProfile    string            `json:"tls_profile,omitempty"`
+	HeaderProfile string            `json:"header_profile,omitempty"`
+	Protocol      string            `json:"protocol,omitempty"`
+	StatusCode    int               `json:"status_code,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	SetCookies    []probeCookieInfo `json:"set_cookies,omitempty"`
+	BodySnippet   string            `json:"body_snippet,omitempty"`
+	LatencyMs     int64             `json:"latency_ms"`
+	TrafficID     string            `json:"traffic_id,omitempty"`
+	Error         string            `json:"error,omitempty"`
 }
 
 type httpProbeResult struct {
@@ -925,12 +1050,42 @@ func (tb *ToolBox) execHTTPProbe(ctx context.Context, rawArgs string) (string, e
 		Attempts: make([]httpProbeAttempt, 0, repeat),
 	}
 
+	rotation := netfp.RotationProfiles()
+	baseTLS := netfp.NormalizeTLSProfile(args.TLSProfile)
+	baseHeader := netfp.NormalizeHeaderProfile(args.HeaderProfile)
+
 	for i := 1; i <= repeat; i++ {
-		status, hdrs, body, trafficID, latencyMs, err := tb.doRequest(ctx, method, targetURL, args.Headers, args.Body)
+		tlsProf := baseTLS
+		hdrProf := baseHeader
+		if args.RotateProfiles && len(rotation) > 0 {
+			rotated := rotation[(i-1)%len(rotation)]
+			tlsProf = rotated
+			if baseHeader == netfp.HeaderProfileRaw {
+				hdrProf = rotated
+			}
+		} else if tlsProf == netfp.TLSProfileRandom {
+			tlsProf = netfp.PickRandomTLSProfile()
+		}
+
+		attemptCtx := netfp.WithOptions(ctx, netfp.Options{
+			TLSProfile:    tlsProf,
+			HeaderProfile: hdrProf,
+		})
+		probeMeta := map[string]string{
+			"source":         "http_probe",
+			"tls_profile":    tlsProf,
+			"header_profile": hdrProf,
+		}
+		attemptCtx = recorder.WithProbeMeta(attemptCtx, probeMeta)
+
+		status, proto, hdrs, cookies, body, trafficID, latencyMs, err := tb.doRequestDetailed(attemptCtx, method, targetURL, args.Headers, args.Body)
 		att := httpProbeAttempt{
-			Attempt:   i,
-			LatencyMs: latencyMs,
-			TrafficID: trafficID,
+			Attempt:       i,
+			TLSProfile:    tlsProf,
+			HeaderProfile: hdrProf,
+			Protocol:      proto,
+			LatencyMs:     latencyMs,
+			TrafficID:     trafficID,
 		}
 		if err != nil {
 			att.Error = err.Error()
@@ -946,6 +1101,7 @@ func (tb *ToolBox) execHTTPProbe(ctx context.Context, rawArgs string) (string, e
 		}
 		att.StatusCode = status
 		att.Headers = flattenHeaders(hdrs)
+		att.SetCookies = cookies
 		att.BodySnippet = truncateString(body, 1200)
 		res.Attempts = append(res.Attempts, att)
 	}
@@ -960,6 +1116,17 @@ func (tb *ToolBox) doRequest(
 	headers map[string]string,
 	body string,
 ) (status int, respHeaders http.Header, respBody string, trafficID string, latencyMs int64, err error) {
+	status, _, respHeaders, _, respBody, trafficID, latencyMs, err = tb.doRequestDetailed(ctx, method, targetURL, headers, body)
+	return status, respHeaders, respBody, trafficID, latencyMs, err
+}
+
+func (tb *ToolBox) doRequestDetailed(
+	ctx context.Context,
+	method string,
+	targetURL string,
+	headers map[string]string,
+	body string,
+) (status int, proto string, respHeaders http.Header, setCookies []probeCookieInfo, respBody string, trafficID string, latencyMs int64, err error) {
 	capHolder := &trafficCapture{}
 	reqCtx := context.WithValue(ctx, trafficCaptureKey{}, capHolder)
 
@@ -969,7 +1136,7 @@ func (tb *ToolBox) doRequest(
 	}
 	req, err := http.NewRequestWithContext(reqCtx, method, targetURL, bodyReader)
 	if err != nil {
-		return 0, nil, "", "", 0, fmt.Errorf("build http request: %w", err)
+		return 0, "", nil, nil, "", "", 0, fmt.Errorf("build http request: %w", err)
 	}
 	for k, v := range headers {
 		if strings.TrimSpace(k) == "" {
@@ -991,15 +1158,61 @@ func (tb *ToolBox) doRequest(
 	latencyMs = time.Since(start).Milliseconds()
 	trafficID = capHolder.get()
 	if err != nil {
-		return 0, nil, "", trafficID, latencyMs, err
+		return 0, "", nil, nil, "", trafficID, latencyMs, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if respCookies := resp.Cookies(); len(respCookies) > 0 {
+		setCookies = make([]probeCookieInfo, 0, len(respCookies))
+		for _, c := range respCookies {
+			setCookies = append(setCookies, probeCookieInfo{
+				Name:     c.Name,
+				Value:    c.Value,
+				Domain:   c.Domain,
+				Path:     c.Path,
+				HttpOnly: c.HttpOnly,
+				Secure:   c.Secure,
+				SameSite: formatSameSite(c.SameSite),
+			})
+		}
+	}
+
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if readErr != nil {
-		return resp.StatusCode, resp.Header, "", trafficID, latencyMs, readErr
+		return resp.StatusCode, resp.Proto, resp.Header, setCookies, "", trafficID, latencyMs, readErr
 	}
-	return resp.StatusCode, resp.Header, string(raw), trafficID, latencyMs, nil
+	return resp.StatusCode, resp.Proto, resp.Header, setCookies, string(raw), trafficID, latencyMs, nil
+}
+
+func formatSameSite(mode http.SameSite) string {
+	switch mode {
+	case http.SameSiteLaxMode:
+		return "Lax"
+	case http.SameSiteStrictMode:
+		return "Strict"
+	case http.SameSiteNoneMode:
+		return "None"
+	default:
+		return ""
+	}
+}
+
+func (tb *ToolBox) execBrowserProbe(ctx context.Context, rawArgs string) (string, error) {
+	if tb.browserManager == nil {
+		return mustJSON(browser.ProbeResult{
+			Available: false,
+			Message:   "浏览器运行时管理器未初始化（L0 http_probe 不受影响）",
+		}), nil
+	}
+	var req browser.ProbeRequest
+	if err := json.Unmarshal([]byte(rawArgs), &req); err != nil {
+		return "", fmt.Errorf("invalid browser_probe args: %w", err)
+	}
+	res, err := tb.browserManager.RunProbe(ctx, req, tb.guard, tb.store, tb.meta)
+	if err != nil {
+		return "", err
+	}
+	return mustJSON(res), nil
 }
 
 func (tb *ToolBox) execWebSearch(ctx context.Context, rawArgs string) (string, error) {

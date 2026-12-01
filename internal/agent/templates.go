@@ -118,7 +118,7 @@ var builtinTemplates = []TestTemplate{
 			"2. 测试未点击验证链接/未回填验证码前账号是否已获得有效会话或激活状态。\n" +
 			"3. 测试邮箱别名变体（如加 +test 后缀、大小写变化）是否被视为独立新账号绕过唯一性约束；如邮箱通道未配置，则基于接口响应与错误提示评估邮箱校验策略。",
 	},
-	{
+		{
 		ID:             "account_enumeration",
 		Name:           "账号枚举探测",
 		Category:       "信息泄露",
@@ -129,13 +129,35 @@ var builtinTemplates = []TestTemplate{
 			"2. 分别使用明显不存在的随机测试账号与已知/重复提交的测试账号进行对比探测，比较状态码、错误文案与响应延迟。\n" +
 			"3. 若接口明确泄露账号是否存在且缺乏频控/人机校验保护，记录 Finding 并建议统一模糊提示与限流。",
 	},
+	{
+		ID:             "web_passive_fingerprint",
+		Name:           "L0 被动传输指纹与请求头一致性对抗",
+		Category:       "传输指纹",
+		Description:    "参考 tls.peet.ws 被动指纹维度，检测目标对 UA、Client Hints、Header 顺序、JA3/JA4（TLS）与 Akamai HTTP/2 指纹的校验水位与跨层一致性。",
+		DefaultChecked: true,
+		GoalPrompt:     "通过 http_probe 的多档位 TLS/H2 与有序浏览器头对照实验，验证目标注册/发码接口是否拦截异常脚本被动指纹、是否可被拟真 JA3/JA4+H2 绕过，以及是否校验 TLS 与 UA/Client Hints 跨层一致性。",
+		MethodologyPrompt: "1. 先使用 tls_profile='go_default' + header_profile='chrome_win' 作为脚本异常基线探测目标接口。\n" +
+			"2. 切换为 tls_profile='chrome_win' + header_profile='chrome_win' 验证伪造全套被动指纹后拦截是否解除。\n" +
+			"3. 构造跨层矛盾（tls_profile='safari_mac' + header_profile='chrome_win'）及 repeat=5 + rotate_profiles=true，检验跨层一致性校验与 JA3/JA4 聚类限流。",
+	},
+	{
+		ID:             "web_browser_env_automation",
+		Name:           "L1 浏览器环境伪造、风控 Token 与 L2 自动化对抗",
+		Category:       "环境对抗",
+		Description:    "通过真实受控 Chromium 测绘前端风控采集面，系统评估自动化特征隐藏、Debug 调试对抗、JS 注入、Canvas/WebGL/Audio/算力 OS 指纹伪造、Cookie/Storage 风控 Token 清理/剥离/篡改/L1→L0 重放与 L2 端到端自动化防线。",
+		DefaultChecked: true,
+		GoalPrompt:     "利用 browser_probe 摸清目标前端风控采集项与本地安全状态载体，按裸无头 → 隐身伪造 → 指纹扰动与矛盾环境 → Cookie/Storage Token 操控与 L1→L0 降维重放 → L2 端到端自动化逐级验证防线水位。",
+		MethodologyPrompt: "1. 先用 browser_probe(profile={preset:'plain_headless'}, observe_fingerprints=true) 测绘目标 JS 实际采集的指纹 API（Canvas/WebGL/Audio/webdriver/CPU/OS/debugger）及写入的 Cookie/LocalStorage/SessionStorage。\n" +
+			"2. 切换 stealth_win_chrome / mismatch_env 并轮换 fp_seed，验证自动化隐藏、反调试、Canvas/WebGL/算力伪造与跨维度一致性校验。\n" +
+			"3. 执行 storage_ops 清理重置、剥离风控 Token、篡改注入，并将合法 Cookie/Token 喂给 http_probe 做 L1→L0 降维重放验证；最后用 actions 对比 instant 与 human_like 交互模式完成 L2 自动化验证。",
+	},
 }
 
 var builtinPresets = []TemplatePreset{
 	{
 		ID:          "full_checkup",
 		Name:        "上线前全面体检",
-		Description: "覆盖全部 7 项注册防线模板，适合新业务上线前或风控改造后的全量回归评估。",
+		Description: "覆盖全部 9 项注册防线模板（含 L0 被动指纹与 L1/L2 浏览器环境对抗），适合新业务上线前或风控改造后的全量回归评估。",
 		TemplateIDs: []string{
 			"multi_entry_discovery",
 			"ip_ratelimit_spoof",
@@ -144,6 +166,21 @@ var builtinPresets = []TemplatePreset{
 			"code_captcha_bypass",
 			"email_verification_bypass",
 			"account_enumeration",
+			"web_passive_fingerprint",
+			"web_browser_env_automation",
+		},
+	},
+	{
+		ID:          "web_deep_audit",
+		Name:        "复杂 Web 全栈深度对抗（L0→L2）",
+		Description: "专攻接入前端风控 SDK / WAF 的复杂 Web 站点，覆盖多入口测绘、L0 被动传输指纹（JA3/H2/UA）、L1 浏览器环境与风控 Token 操控、L2 自动化与频控/OTP 联动。",
+		TemplateIDs: []string{
+			"multi_entry_discovery",
+			"web_passive_fingerprint",
+			"web_browser_env_automation",
+			"ip_ratelimit_spoof",
+			"device_spoof",
+			"code_captcha_bypass",
 		},
 	},
 	{

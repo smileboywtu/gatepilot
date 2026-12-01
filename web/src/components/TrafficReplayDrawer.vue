@@ -75,6 +75,27 @@ async function copyCurl() {
             <Tag class="h-3 w-3" />
             <span>{{ dyeTag }}</span>
           </Badge>
+          <Badge
+            v-if="record.probe_meta?.tls_profile"
+            variant="cyan"
+            class="font-mono-code"
+          >
+            TLS: {{ record.probe_meta.tls_profile }}
+          </Badge>
+          <Badge
+            v-if="record.probe_meta?.header_profile"
+            variant="slate"
+            class="font-mono-code"
+          >
+            Header: {{ record.probe_meta.header_profile }}
+          </Badge>
+          <Badge
+            v-if="record.probe_meta?.browser_profile"
+            variant="amber"
+            class="font-mono-code"
+          >
+            Browser: {{ record.probe_meta.browser_profile }}
+          </Badge>
           <Badge v-if="record.redacted !== false" variant="slate">
             <Shield class="h-3 w-3 text-neutral-700" />
             <span>敏感字段已脱敏</span>

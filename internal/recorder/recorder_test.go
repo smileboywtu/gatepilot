@@ -3,6 +3,8 @@ package recorder
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,7 +51,12 @@ func TestRecorderRedactsAndPersistsDyedTraffic(t *testing.T) {
 		},
 	}
 
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/lab/h5/register", bytes.NewBufferString(`{"email":"gp_test@example.com","password":"MyPassword123"}`))
+	reqCtx := WithProbeMeta(context.Background(), map[string]string{
+		"source":         "http_probe",
+		"tls_profile":    "chrome_win",
+		"header_profile": "chrome_win",
+	})
+	req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, ts.URL+"/lab/h5/register", bytes.NewBufferString(`{"email":"gp_test@example.com","password":"MyPassword123"}`))
 	req.Header.Set("Authorization", "Bearer top-secret")
 	req.Header.Set("Content-Type", "application/json")
 
@@ -75,13 +82,66 @@ func TestRecorderRedactsAndPersistsDyedTraffic(t *testing.T) {
 	if got := rec.ReqHeaders["Authorization"]; len(got) != 1 || got[0] != "[REDACTED]" {
 		t.Fatalf("expected Authorization redacted, got %v", got)
 	}
-	if got := rec.RespHeaders["Set-Cookie"]; len(got) != 1 || got[0] != "[REDACTED]" {
-		t.Fatalf("expected Set-Cookie redacted, got %v", got)
+	if got := rec.RespHeaders["Set-Cookie"]; len(got) != 1 || got[0] != "session=secret-cookie" {
+		t.Fatalf("expected Set-Cookie preserved for test replay, got %v", got)
+	}
+	if rec.ProbeMeta["tls_profile"] != "chrome_win" || rec.ProbeMeta["source"] != "http_probe" {
+		t.Fatalf("expected ProbeMeta persisted, got %+v", rec.ProbeMeta)
 	}
 	if strings.Contains(rec.ReqBody, "MyPassword123") {
 		t.Fatalf("expected password redacted in req body, got %s", rec.ReqBody)
 	}
 	if strings.Contains(rec.RespBody, "jwt-secret-123") {
 		t.Fatalf("expected access_token redacted in resp body, got %s", rec.RespBody)
+	}
+}
+
+type brokenBodyRoundTripper struct{}
+
+type errAfterChunkReader struct {
+	sent bool
+}
+
+func (r *errAfterChunkReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		n := copy(p, `{"partial":`)
+		return n, nil
+	}
+	return 0, io.ErrUnexpectedEOF
+}
+
+func (r *errAfterChunkReader) Close() error { return nil }
+
+func (brokenBodyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Status:     "200 OK",
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       &errAfterChunkReader{},
+		Request:    req,
+	}, nil
+}
+
+func TestRecorderPropagatesBodyReadError(t *testing.T) {
+	store := db.NewMemStore()
+	tr := &Transport{
+		Base:  brokenBodyRoundTripper{},
+		Store: store,
+		Meta:  Meta{ProjectID: "proj_1", RunID: "run_err"},
+	}
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.com/api", nil)
+	resp, err := tr.RoundTrip(req)
+	if resp != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected ErrUnexpectedEOF and nil resp, got resp=%v err=%v", resp, err)
+	}
+
+	records, listErr := store.ListTraffic(context.Background(), "run_err", 10)
+	if listErr != nil || len(records) != 1 {
+		t.Fatalf("expected 1 saved traffic record, got %d (err=%v)", len(records), listErr)
+	}
+	if !strings.Contains(records[0].ErrorMessage, "unexpected EOF") {
+		t.Fatalf("expected ErrorMessage to record unexpected EOF, got %q", records[0].ErrorMessage)
 	}
 }

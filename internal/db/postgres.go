@@ -55,6 +55,7 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 		"migrations/003_append_findings_asset_merge.sql",
 		"migrations/004_worker_traces.sql",
 		"migrations/005_agent_traces.sql",
+		"migrations/006_traffic_probe_meta.sql",
 	} {
 		var alreadyApplied bool
 		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, file).Scan(&alreadyApplied); err != nil {
@@ -206,6 +207,14 @@ func (s *PostgresStore) SaveTraffic(ctx context.Context, rec TrafficRecord) erro
 	if err != nil {
 		return err
 	}
+	probeMeta := rec.ProbeMeta
+	if probeMeta == nil {
+		probeMeta = map[string]string{}
+	}
+	probeMetaJSON, err := json.Marshal(probeMeta)
+	if err != nil {
+		return err
+	}
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
 	}
@@ -213,11 +222,11 @@ func (s *PostgresStore) SaveTraffic(ctx context.Context, rec TrafficRecord) erro
 		INSERT INTO traffic_records (
 			id, project_id, run_id, step_id, asset_node_id, method, url,
 			req_headers, req_body, status_code, resp_headers, resp_body,
-			duration_ms, dyed, error_message, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+			duration_ms, dyed, probe_meta, error_message, created_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 	`, rec.ID, rec.ProjectID, rec.RunID, rec.StepID, rec.AssetNodeID, rec.Method, rec.URL,
 		reqH, rec.ReqBody, rec.StatusCode, respH, rec.RespBody,
-		rec.DurationMs, rec.Dyed, rec.ErrorMessage, rec.CreatedAt)
+		rec.DurationMs, rec.Dyed, probeMetaJSON, rec.ErrorMessage, rec.CreatedAt)
 	return err
 }
 
@@ -270,7 +279,7 @@ func (s *PostgresStore) QueryTraffic(ctx context.Context, q TrafficQuery) ([]Tra
 	querySQL := fmt.Sprintf(`
 		SELECT id, project_id, run_id, step_id, asset_node_id, method, url,
 		       req_headers, req_body, status_code, resp_headers, resp_body,
-		       duration_ms, dyed, error_message, created_at
+		       duration_ms, dyed, probe_meta, error_message, created_at
 		FROM traffic_records
 		%s
 		ORDER BY created_at DESC
@@ -286,16 +295,22 @@ func (s *PostgresStore) QueryTraffic(ctx context.Context, q TrafficQuery) ([]Tra
 	var out []TrafficRecord
 	for rows.Next() {
 		var rec TrafficRecord
-		var reqH, respH []byte
+		var reqH, respH, probeMetaRaw []byte
 		if err := rows.Scan(
 			&rec.ID, &rec.ProjectID, &rec.RunID, &rec.StepID, &rec.AssetNodeID, &rec.Method, &rec.URL,
 			&reqH, &rec.ReqBody, &rec.StatusCode, &respH, &rec.RespBody,
-			&rec.DurationMs, &rec.Dyed, &rec.ErrorMessage, &rec.CreatedAt,
+			&rec.DurationMs, &rec.Dyed, &probeMetaRaw, &rec.ErrorMessage, &rec.CreatedAt,
 		); err != nil {
 			return nil, 0, err
 		}
 		_ = json.Unmarshal(reqH, &rec.ReqHeaders)
 		_ = json.Unmarshal(respH, &rec.RespHeaders)
+		if len(probeMetaRaw) > 0 {
+			_ = json.Unmarshal(probeMetaRaw, &rec.ProbeMeta)
+			if len(rec.ProbeMeta) == 0 {
+				rec.ProbeMeta = nil
+			}
+		}
 		out = append(out, rec)
 	}
 	return out, total, rows.Err()

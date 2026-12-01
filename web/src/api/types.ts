@@ -323,6 +323,7 @@ export interface TrafficRecord {
   dye_value?: string
   dyed?: boolean
   redacted?: boolean
+  probe_meta?: Record<string, string>
   created_at: string
 }
 

@@ -43,6 +43,7 @@ type TrafficRecord struct {
 	RespBody     string              `json:"resp_body"`
 	DurationMs   int64               `json:"duration_ms"`
 	Dyed         bool                `json:"dyed"`
+	ProbeMeta    map[string]string   `json:"probe_meta,omitempty"`
 	ErrorMessage string              `json:"error_message,omitempty"`
 	CreatedAt    time.Time           `json:"created_at"`
 }

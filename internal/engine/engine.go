@@ -18,11 +18,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/smileboywtu/gatepilot/internal/agent"
+	"github.com/smileboywtu/gatepilot/internal/browser"
 	"github.com/smileboywtu/gatepilot/internal/db"
 	"github.com/smileboywtu/gatepilot/internal/graph"
 	"github.com/smileboywtu/gatepilot/internal/guardrails"
 	"github.com/smileboywtu/gatepilot/internal/mail"
 	"github.com/smileboywtu/gatepilot/internal/mcp"
+	"github.com/smileboywtu/gatepilot/internal/netfp"
 	"github.com/smileboywtu/gatepilot/internal/netproxy"
 	"github.com/smileboywtu/gatepilot/internal/recorder"
 )
@@ -64,6 +66,7 @@ type ManagerConfig struct {
 	FrontierStore    FrontierStore
 	MailChannel      mail.VerificationChannel
 	BaseTransport    http.RoundTripper
+	BrowserConfig    browser.Config
 	MaxWorkerTurns   int
 	MaxPlannerRounds int
 	PlannerDebounce  time.Duration
@@ -87,6 +90,7 @@ type Manager struct {
 	frontierStore    FrontierStore
 	mailChannel      mail.VerificationChannel
 	baseTransport    http.RoundTripper
+	browserManager   *browser.Manager
 	maxWorkerTurns   int
 	maxPlannerRounds int
 	plannerDebounce  time.Duration
@@ -162,6 +166,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		frontierStore:    fStore,
 		mailChannel:      cfg.MailChannel,
 		baseTransport:    cfg.BaseTransport,
+		browserManager:   browser.NewManager(cfg.BrowserConfig),
 		maxWorkerTurns:   cfg.MaxWorkerTurns,
 		maxPlannerRounds: cfg.MaxPlannerRounds,
 		plannerDebounce:  debounce,
@@ -1595,7 +1600,12 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 			AllowLegacyTLS:     settings.ProbeAllowLegacyTLS,
 			CustomCAPEM:        settings.ProbeCustomCAPEM,
 		}); trErr == nil {
-			baseTransport = tr
+			baseTransport = netfp.NewDispatcherTransport(netfp.DispatcherConfig{
+				Fallback:           tr,
+				ProxyURL:           settings.RequestProxyURL,
+				NoProxy:            settings.NoProxy,
+				InsecureSkipVerify: settings.ProbeInsecureSkipVerify,
+			})
 		}
 	}
 
@@ -1626,6 +1636,7 @@ func (r *TaskRunner) start(llmClient agent.LLMClient) error {
 		MailChannel:       mailCh,
 		WebSearch:         webSearcher,
 		MCPManager:        r.manager.mcpManager,
+		BrowserManager:    r.manager.browserManager,
 		Sink:              r,
 		ToolRegistry:      r.manager.tools,
 		AllowedTools:      workerAllowedTools,
@@ -4838,7 +4849,12 @@ func (r *TaskRunner) retestFinding(ctx context.Context, findingID string) (Retes
 			AllowLegacyTLS:     settings.ProbeAllowLegacyTLS,
 			CustomCAPEM:        settings.ProbeCustomCAPEM,
 		}); trErr == nil {
-			baseTransport = tr
+			baseTransport = netfp.NewDispatcherTransport(netfp.DispatcherConfig{
+				Fallback:           tr,
+				ProxyURL:           settings.RequestProxyURL,
+				NoProxy:            settings.NoProxy,
+				InsecureSkipVerify: settings.ProbeInsecureSkipVerify,
+			})
 		}
 	}
 

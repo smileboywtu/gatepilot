@@ -19,6 +19,15 @@ services:
       timeout: 5s
       retries: 10
 
+  browser:
+    image: chromedp/headless-shell:latest
+    container_name: gatepilot-dev-browser
+    restart: unless-stopped
+    shm_size: 1gb
+    command:
+      - --disable-dev-shm-usage
+      - --disable-blink-features=AutomationControlled
+
   gatepilot-api:
     build:
       context: .
@@ -36,6 +45,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      browser:
+        condition: service_started
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
@@ -44,6 +55,8 @@ services:
       GATEPILOT_DATABASE_URL: postgres://${POSTGRES_USER:-gatepilot}:${POSTGRES_PASSWORD:-gatepilot_dev}@postgres:5432/${POSTGRES_DB:-gatepilot}?sslmode=disable
       GATEPILOT_DATA_DIR: /data/state
       GATEPILOT_ENABLE_TARGET_LAB: "true"
+      GATEPILOT_BROWSER_CDP_URL: http://browser:9222
+      GATEPILOT_BROWSER_MAX_PAGES: ${GATEPILOT_BROWSER_MAX_PAGES:-3}
     ports:
       - "${GATEPILOT_API_PORT:-18888}:18888"
     volumes:

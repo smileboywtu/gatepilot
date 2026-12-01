@@ -52,6 +52,7 @@ type persistedState struct {
 	Settings         persistedSettings      `json:"settings"`
 	InterceptConfig  InterceptConfig       `json:"intercept_config"`
 	Agents           []agent.AgentSpec     `json:"agents,omitempty"`
+	KnownTools       []string              `json:"known_tools,omitempty"`
 	Skills           []agent.SkillSpec     `json:"skills,omitempty"`
 	MCPServers       []mcp.ServerConfig    `json:"mcp_servers,omitempty"`
 	Tasks            []persistedTask       `json:"tasks,omitempty"`
@@ -142,6 +143,9 @@ func (m *Manager) Close() {
 			<-m.persistDone
 		}
 	}
+	if m.browserManager != nil {
+		m.browserManager.Close()
+	}
 	if err := m.SavePersistedState(); err != nil {
 		log.Printf("persistence: final save failed: %v", err)
 	}
@@ -211,6 +215,12 @@ func (m *Manager) marshalPersistedState() ([]byte, error) {
 		cancel()
 	}
 
+	listedTools := m.tools.ListTools()
+	knownTools := make([]string, 0, len(listedTools))
+	for _, t := range listedTools {
+		knownTools = append(knownTools, t.Name)
+	}
+
 	state := persistedState{
 		Version:          1,
 		SavedAt:          time.Now().UTC(),
@@ -220,6 +230,7 @@ func (m *Manager) marshalPersistedState() ([]byte, error) {
 		Settings:         pSettings,
 		InterceptConfig:  m.GetInterceptConfig(),
 		Agents:           m.agents.ListAgents(),
+		KnownTools:       knownTools,
 		Skills:           m.skills.ListSkills(),
 		MCPServers:       m.mcpManager.ListServers(),
 		Tasks:            pTasks,
@@ -301,9 +312,20 @@ func (m *Manager) loadPersistedState() {
 		m.llmPool.RestoreUsage(st.LLMUsage)
 	}
 
-	// Restore Agents.
+	// Restore Agents (preserving any newly introduced built-in tools that did not exist in the old snapshot).
+	knownPersistedTools := make(map[string]struct{}, len(st.KnownTools))
+	for _, name := range st.KnownTools {
+		knownPersistedTools[strings.TrimSpace(name)] = struct{}{}
+	}
 	for _, ag := range st.Agents {
 		toolsCopy := slices.Clone(ag.EnabledTools)
+		if seeded, ok := m.agents.GetAgent(ag.ID); ok && len(toolsCopy) > 0 {
+			for _, stTool := range seeded.EnabledTools {
+				if _, existedBefore := knownPersistedTools[stTool]; !existedBefore && !slices.Contains(toolsCopy, stTool) {
+					toolsCopy = append(toolsCopy, stTool)
+				}
+			}
+		}
 		patch := agent.AgentUpdatePatch{
 			Name:         &ag.Name,
 			Description:  &ag.Description,

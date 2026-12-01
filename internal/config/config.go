@@ -14,6 +14,9 @@ type Config struct {
 	DataDir         string
 	EnableTargetLab bool
 	DyeHMACSecret   string
+	BrowserCDPURL   string
+	BrowserBinPath  string
+	BrowserMaxPages int
 }
 
 // Load reads configuration from environment variables with safe local defaults.
@@ -25,7 +28,22 @@ func Load() Config {
 		DataDir:         strings.TrimSpace(os.Getenv("GATEPILOT_DATA_DIR")),
 		EnableTargetLab: envBool("GATEPILOT_ENABLE_TARGET_LAB", true),
 		DyeHMACSecret:   strings.TrimSpace(os.Getenv("GATEPILOT_DYE_HMAC_SECRET")),
+		BrowserCDPURL:   strings.TrimSpace(os.Getenv("GATEPILOT_BROWSER_CDP_URL")),
+		BrowserBinPath:  strings.TrimSpace(os.Getenv("GATEPILOT_BROWSER_BIN")),
+		BrowserMaxPages: envInt("GATEPILOT_BROWSER_MAX_PAGES", 3),
 	}
+}
+
+func envInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
 }
 
 func envOr(key, fallback string) string {
