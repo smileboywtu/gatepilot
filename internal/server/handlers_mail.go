@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smileboywtu/gatepilot/internal/agent"
 	"github.com/smileboywtu/gatepilot/internal/mail"
 )
 
@@ -17,6 +18,8 @@ type apiMailConfig struct {
 	WorkerURL   string `json:"worker_url"`
 	WebhookURL  string `json:"webhook_url"`
 	SecretToken string `json:"secret_token"`
+	MaskedToken string `json:"masked_token,omitempty"`
+	HasSecret   bool   `json:"has_secret"`
 	Enabled     bool   `json:"enabled"`
 	Configured  bool   `json:"configured"`
 }
@@ -33,15 +36,30 @@ type mailTestResponse struct {
 func toAPIMailConfig(cfg mail.CloudflareConfig) apiMailConfig {
 	configured := cfg.Enabled && strings.TrimSpace(cfg.Domain) != "" &&
 		(strings.TrimSpace(cfg.WorkerURL) != "" || strings.EqualFold(cfg.Mode, mail.ModePush))
+	rawSecret := strings.TrimSpace(cfg.SecretToken)
 	return apiMailConfig{
 		Domain:      cfg.Domain,
 		Mode:        cfg.Mode,
 		WorkerURL:   cfg.WorkerURL,
 		WebhookURL:  cfg.WebhookURL,
-		SecretToken: cfg.SecretToken,
+		SecretToken: "",
+		MaskedToken: agent.MaskAPIKey(rawSecret),
+		HasSecret:   rawSecret != "",
 		Enabled:     cfg.Enabled,
 		Configured:  configured,
 	}
+}
+
+func resolvePreservedMailSecret(incoming, existing string) string {
+	trimmed := strings.TrimSpace(incoming)
+	prev := strings.TrimSpace(existing)
+	if trimmed == "" {
+		return prev
+	}
+	if prev != "" && trimmed == agent.MaskAPIKey(prev) {
+		return prev
+	}
+	return trimmed
 }
 
 func (s *Server) handleGetMailConfig(w http.ResponseWriter, _ *http.Request) {
@@ -62,6 +80,8 @@ func (s *Server) handleUpdateMailConfig(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode 仅支持 pull 或 push"})
 		return
 	}
+	prev := s.mailProvider.Config()
+	cfg.SecretToken = resolvePreservedMailSecret(cfg.SecretToken, prev.SecretToken)
 	s.mailProvider.UpdateConfig(cfg)
 	if cfg.Enabled && strings.TrimSpace(cfg.Domain) != "" {
 		s.engine.SetMailChannel(s.mailProvider)
@@ -82,6 +102,8 @@ func (s *Server) handleTestMailConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体 JSON 格式无效"})
 			return
 		}
+		prev := s.mailProvider.Config()
+		override.SecretToken = resolvePreservedMailSecret(override.SecretToken, prev.SecretToken)
 		provider = mail.NewCloudflareProvider(override)
 	}
 

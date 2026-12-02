@@ -500,9 +500,52 @@ sseDone:
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT mail config failed: %v %v", resp, err)
 	}
+	rawPutMail, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
+	if strings.Contains(string(rawPutMail), "secret-cf-token") {
+		t.Fatalf("plaintext secret_token leaked in PUT mail config response: %s", string(rawPutMail))
+	}
+	var putMailOut apiMailConfig
+	_ = json.Unmarshal(rawPutMail, &putMailOut)
+	if !putMailOut.HasSecret || putMailOut.MaskedToken != "secr...oken" || putMailOut.SecretToken != "" {
+		t.Fatalf("unexpected masked mail config response: %+v", putMailOut)
+	}
 
-	resp, err = http.Post(ts.URL+"/api/v1/mail/test", "application/json", strings.NewReader("{}"))
+	// GET /api/v1/mail/config must never expose plaintext secret_token
+	getMailResp, err := http.Get(ts.URL + "/api/v1/mail/config")
+	if err != nil || getMailResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET mail config failed: %v %v", getMailResp, err)
+	}
+	rawGetMail, _ := io.ReadAll(getMailResp.Body)
+	_ = getMailResp.Body.Close()
+	if strings.Contains(string(rawGetMail), "secret-cf-token") {
+		t.Fatalf("plaintext secret_token leaked in GET mail config response: %s", string(rawGetMail))
+	}
+
+	// PUT with empty secret_token and PUT with masked_token must preserve existing secret
+	for _, preserveTok := range []string{"", putMailOut.MaskedToken} {
+		cfCfgUpdate := cfCfg
+		cfCfgUpdate.SecretToken = preserveTok
+		uBytes, _ := json.Marshal(cfCfgUpdate)
+		uReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/mail/config", bytes.NewReader(uBytes))
+		uReq.Header.Set("Content-Type", "application/json")
+		uResp, uErr := http.DefaultClient.Do(uReq)
+		if uErr != nil || uResp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT preserve secret (%q) failed: %v %v", preserveTok, uResp, uErr)
+		}
+		_ = uResp.Body.Close()
+	}
+
+	// POST /api/v1/mail/test with empty secret_token in body preserves stored secret
+	overrideBody, _ := json.Marshal(map[string]any{
+		"domain":       cfCfg.Domain,
+		"worker_url":   cfCfg.WorkerURL,
+		"webhook_url":  cfCfg.WebhookURL,
+		"mode":         cfCfg.Mode,
+		"enabled":      true,
+		"secret_token": "",
+	})
+	resp, err = http.Post(ts.URL+"/api/v1/mail/test", "application/json", bytes.NewReader(overrideBody))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST mail test failed: %v %v", resp, err)
 	}

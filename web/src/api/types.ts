@@ -387,6 +387,8 @@ export interface MailConfig {
   worker_url: string
   webhook_url: string
   secret_token: string
+  masked_token?: string
+  has_secret?: boolean
   enabled: boolean
   configured?: boolean
 }

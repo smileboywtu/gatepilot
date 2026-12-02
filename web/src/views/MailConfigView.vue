@@ -22,6 +22,8 @@ const form = ref<MailConfig>({
   worker_url: '',
   webhook_url: '',
   secret_token: '',
+  masked_token: '',
+  has_secret: false,
   enabled: false,
 })
 
@@ -35,7 +37,9 @@ async function loadConfig() {
       mode: cfg.mode === 'push' ? 'push' : 'pull',
       worker_url: cfg.worker_url || '',
       webhook_url: cfg.webhook_url || '',
-      secret_token: cfg.secret_token || '',
+      secret_token: '',
+      masked_token: cfg.masked_token || '',
+      has_secret: Boolean(cfg.has_secret),
       enabled: Boolean(cfg.enabled),
       configured: cfg.configured,
     }
@@ -52,7 +56,13 @@ async function handleSave() {
   feedbackMsg.value = ''
   try {
     const saved = await updateMailConfig(form.value)
-    form.value = { ...form.value, ...saved }
+    form.value = {
+      ...form.value,
+      ...saved,
+      secret_token: '',
+      masked_token: saved.masked_token || '',
+      has_secret: Boolean(saved.has_secret),
+    }
     feedbackMsg.value = '邮箱验证通道配置已保存'
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '保存邮箱配置失败'
@@ -184,11 +194,23 @@ onMounted(() => {
           </div>
 
           <div>
-            <label class="mb-1.5 block text-xs font-medium text-neutral-700">鉴权密钥（Secret Token）</label>
+            <div class="mb-1.5 flex items-center justify-between gap-2">
+              <label class="block text-xs font-medium text-neutral-700">鉴权密钥（Secret Token）</label>
+              <span
+                v-if="form.has_secret"
+                class="font-mono-code text-[11px] text-emerald-700"
+              >
+                已配置：{{ form.masked_token || '****' }}（留空保持不变）
+              </span>
+            </div>
             <Input
               v-model="form.secret_token"
               type="password"
-              placeholder="与 Cloudflare Worker 环境变量 GATEPILOT_SECRET 保持一致"
+              :placeholder="
+                form.has_secret
+                  ? '已配置密钥，留空沿用当前密钥，或输入新密钥覆盖'
+                  : '与 Cloudflare Worker 环境变量 GATEPILOT_SECRET 保持一致'
+              "
             />
           </div>
         </div>
