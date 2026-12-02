@@ -22,9 +22,10 @@ type Config struct {
 	BinPath                 string
 	MaxPages                int
 	DefaultTimeout          time.Duration
-	SessionTTL              time.Duration
-	SessionMaxAge           time.Duration
-	LiveFPS                 int
+	SessionTTL               time.Duration
+	SessionMaxAge            time.Duration
+	AllowPrivateSubresources bool
+	LiveFPS                  int
 	LiveMaxWidth            int
 	LiveMaxHeight           int
 	LiveJPEGQuality         int

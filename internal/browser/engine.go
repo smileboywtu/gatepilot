@@ -666,8 +666,9 @@ func (m *Manager) RunProbe(
 		}
 
 		if !inScope {
-			// Allow read-only third-party static resources (CDN/JS/CSS/fonts/images); block out-of-scope writes.
-			if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions {
+			// Allow only read-only public static resources (images/CSS/JS/fonts);
+			// block out-of-scope writes, data fetches (XHR/Fetch/Document), and loopback/private/metadata SSRF.
+			if !m.allowOutOfScopeRequest(method, h.Request.Type(), reqURL) {
 				h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
 				return
 			}
@@ -1172,6 +1173,95 @@ func originFromURL(raw string) string {
 		return raw
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+func (m *Manager) allowOutOfScopeRequest(method string, resourceType proto.NetworkResourceType, reqURL *url.URL) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+	default:
+		return false
+	}
+
+	switch resourceType {
+	case proto.NetworkResourceTypeImage,
+		proto.NetworkResourceTypeStylesheet,
+		proto.NetworkResourceTypeScript,
+		proto.NetworkResourceTypeFont:
+	default:
+		return false
+	}
+
+	if reqURL == nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(reqURL.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.TrimSpace(reqURL.Hostname())
+	if host == "" {
+		return false
+	}
+	if m != nil && m.cfg.AllowPrivateSubresources {
+		return true
+	}
+	return !isBlockedPrivateHost(host)
+}
+
+func isBlockedPrivateHost(rawHost string) bool {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	if host == "" {
+		return true
+	}
+	if host == "localhost" ||
+		strings.HasSuffix(host, ".localhost") ||
+		host == "metadata.google.internal" ||
+		host == "metadata" ||
+		host == "instance-data" ||
+		host == "host.docker.internal" ||
+		host == "gateway.docker.internal" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return isPrivateOrRestrictedIP(ip)
+	}
+	// Block single-label internal service names (e.g. "browser", "postgres", "gatepilot-api").
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	ips, err := lookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return true
+	}
+	for _, ip := range ips {
+		if isPrivateOrRestrictedIP(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPrivateOrRestrictedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		// 0.0.0.0/8 ("this" network)
+		if v4[0] == 0 {
+			return true
+		}
+		// 100.64.0.0/10 (Carrier-Grade NAT / Tailscale / internal overlays)
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
+	}
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsUnspecified() ||
+		ip.IsMulticast()
 }
 
 func truncateText(s string, maxLen int) string {
