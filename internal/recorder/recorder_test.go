@@ -56,7 +56,7 @@ func TestRecorderRedactsAndPersistsDyedTraffic(t *testing.T) {
 		"tls_profile":    "chrome_win",
 		"header_profile": "chrome_win",
 	})
-	req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, ts.URL+"/lab/h5/register", bytes.NewBufferString(`{"email":"gp_test@example.com","password":"MyPassword123"}`))
+	req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, ts.URL+"/promo/h5/register", bytes.NewBufferString(`{"email":"gp_test@example.com","password":"MyPassword123"}`))
 	req.Header.Set("Authorization", "Bearer top-secret")
 	req.Header.Set("Content-Type", "application/json")
 

@@ -27,7 +27,7 @@ func TestUpgradeRESTEndpointsProfilesSettingsCatalogAndAssets(t *testing.T) {
 	}))
 	defer mockOpenAI.Close()
 
-	srv := New(config.Config{Env: "test", EnableTargetLab: false}, db.NewMemStore())
+	srv := New(config.Config{Env: "test"}, db.NewMemStore())
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 

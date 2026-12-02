@@ -475,7 +475,7 @@ async function handleSubmit() {
           </label>
           <Input
             v-model="targetUrl"
-            placeholder="例如：https://app.example.com/signup 或 http://127.0.0.1:8080/lab"
+            placeholder="例如：https://app.example.com/signup"
           />
         </div>
 

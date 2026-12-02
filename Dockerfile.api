@@ -22,8 +22,7 @@ COPY --from=builder /out/gatepilot /usr/local/bin/gatepilot
 
 RUN mkdir -p /data/state
 ENV GATEPILOT_ADDR=0.0.0.0:18888 \
-    GATEPILOT_DATA_DIR=/data/state \
-    GATEPILOT_ENABLE_TARGET_LAB=true
+    GATEPILOT_DATA_DIR=/data/state
 
 EXPOSE 18888
 ENTRYPOINT ["/usr/local/bin/gatepilot", "serve"]

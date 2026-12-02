@@ -68,7 +68,7 @@ func runServe() {
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("GatePilot OSS listening on http://%s (target_lab=%v)", cfg.Addr, cfg.EnableTargetLab)
+	log.Printf("GatePilot OSS listening on http://%s", cfg.Addr)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}

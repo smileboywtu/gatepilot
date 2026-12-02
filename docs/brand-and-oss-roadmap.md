@@ -52,7 +52,7 @@
 
 | 阶段 | 代号 | 核心交付物 | 验收标准 |
 | --- | --- | --- | --- |
-| **M1** | **核心骨架与靶场** | `mise.toml`、Go + Eino SDK 骨架、PostgreSQL 迁移、Docker Compose、Guardrails 安全护栏 + **全链路流量染色**、Traffic Recorder、内置「多入口发福利」仿真靶场（Target Lab） | `docker compose up` 一键起库，后端启动并能对内置靶场发出带染色标识的录制流量 |
-| **M2** | **攻防剧本与邮箱收信** | 7 大核心评估剧本（IP 频控/伪造、设备频控/伪造、协议/Playwright 脚本对抗、短信发码机制、邮箱二次校验、账号枚举、多入口短板对比）+ **Cloudflare 邮箱配置入口**（含 Worker 模板）+ 内置靶场 SMTP 收信器 | CLI / API 可对靶场跑完全套 7 大剧本，自动找出 H5 弱口与邮箱泛域名漏洞 |
+| **M1** | **核心骨架与护栏** | `mise.toml`、Go + Eino SDK 骨架、PostgreSQL 迁移、Docker Compose、Guardrails 安全护栏 + **全链路流量染色**、Traffic Recorder | `docker compose up` 一键起库，后端启动并能对授权测试目标发出带染色标识的录制流量 |
+| **M2** | **攻防剧本与邮箱收信** | 7 大核心评估剧本（IP 频控/伪造、设备频控/伪造、协议/浏览器脚本对抗、短信发码机制、邮箱二次校验、账号枚举、多入口短板对比）+ **Cloudflare 邮箱配置入口**（含 Worker 模板）+ 本地 SMTP 收信器 | CLI / API 可对授权测试目标跑完全套 7 大剧本，自动找出 H5 弱口与邮箱泛域名漏洞 |
 | **M3** | **双图谱与 Eino AI 研判** | 注册资产图谱 + 探索图谱持久化、HAR/cURL 导入解析、基于 Eino Graph 的 Planner/Worker 编排、防御强度评分与修复建议报告、一键回归复测 | 导入抓包即可自动生成资产图谱、完成评估并输出可复现证据链报告 |
 | **M4** | **Vue 3 控制台与 v0.1 发布** | `Vue 3 + Vite + shadcn-vue + Tailwind + ECharts + Vue Flow` 控制台（项目与入口管理、Cloudflare 邮箱配置页、**入口 × 方式短板热力图**、双图谱视图、流量回放抽屉、报告导出） | 完成首个公开 Release（`v0.1.0`），提供完整中英文快速上手文档与 Demo 演示 |

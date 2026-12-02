@@ -16,7 +16,7 @@ import (
 
 func TestTemplatesCORSAndHealth(t *testing.T) {
 	t.Setenv("GATEPILOT_LLM_API_KEY", "")
-	srv := New(config.Config{Env: "test", EnableTargetLab: true}, db.NewMemStore())
+	srv := New(config.Config{Env: "test"}, db.NewMemStore())
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -36,7 +36,7 @@ func TestTemplatesCORSAndHealth(t *testing.T) {
 		t.Fatalf("expected CORS origin %q, got %q", lanOrigin, got)
 	}
 
-	// 2. Health endpoint reflects target_lab_enabled and llm_configured
+	// 2. Health endpoint reflects status and llm_configured (and /lab is not mounted)
 	resp, err := http.Get(ts.URL + "/healthz")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("healthz failed: %v %v", resp, err)
@@ -44,8 +44,19 @@ func TestTemplatesCORSAndHealth(t *testing.T) {
 	var health map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	_ = resp.Body.Close()
-	if health["status"] != "ok" || health["target_lab_enabled"] != true || health["llm_configured"] != false {
+	if health["status"] != "ok" || health["llm_configured"] != false {
 		t.Fatalf("unexpected health payload: %+v", health)
+	}
+	if _, hasLab := health["target_lab_enabled"]; hasLab {
+		t.Fatalf("expected target_lab_enabled removed from health payload: %+v", health)
+	}
+	labResp, err := http.Get(ts.URL + "/lab/info")
+	if err != nil {
+		t.Fatalf("GET /lab/info request error: %v", err)
+	}
+	_ = labResp.Body.Close()
+	if labResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed /lab/info, got %d", labResp.StatusCode)
 	}
 
 	// 3. GET /api/v1/templates returns built-in templates and presets
@@ -85,7 +96,7 @@ func TestLLMConfigMaskingPreservationAndTestConnection(t *testing.T) {
 	}))
 	defer mockLLM.Close()
 
-	srv := New(config.Config{Env: "test", EnableTargetLab: false}, db.NewMemStore())
+	srv := New(config.Config{Env: "test"}, db.NewMemStore())
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 

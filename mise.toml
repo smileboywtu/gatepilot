@@ -5,14 +5,13 @@ node = "22"
 [env]
 GATEPILOT_ENV = "dev"
 GATEPILOT_ADDR = "127.0.0.1:8080"
-GATEPILOT_ENABLE_TARGET_LAB = "true"
 
 [tasks.dev-db]
 description = "Start local PostgreSQL via Docker Compose"
 run = "docker compose up -d postgres"
 
 [tasks.dev-backend]
-description = "Run GatePilot Go backend (with built-in Target Lab)"
+description = "Run GatePilot Go backend"
 run = "go run ./cmd/gatepilot serve"
 
 [tasks.dev-web]

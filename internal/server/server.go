@@ -17,7 +17,6 @@ import (
 	"github.com/smileboywtu/gatepilot/internal/engine"
 	"github.com/smileboywtu/gatepilot/internal/graph"
 	"github.com/smileboywtu/gatepilot/internal/mail"
-	"github.com/smileboywtu/gatepilot/internal/targetlab"
 )
 
 const serverVersion = "0.2.0"
@@ -28,7 +27,6 @@ type Server struct {
 	store        db.Store
 	graphStore   graph.GraphStore
 	engine       *engine.Manager
-	lab          *targetlab.Lab
 	mailProvider *mail.CloudflareProvider
 	mux          *http.ServeMux
 
@@ -103,9 +101,6 @@ func NewWithManager(cfg config.Config, store db.Store, gs graph.GraphStore, mgr 
 		mux:          http.NewServeMux(),
 		taskNames:    make(map[string]string),
 	}
-	if cfg.EnableTargetLab {
-		s.lab = targetlab.New()
-	}
 	s.routes()
 	return s
 }
@@ -116,10 +111,6 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) Engine() *engine.Manager {
 	return s.engine
-}
-
-func (s *Server) Lab() *targetlab.Lab {
-	return s.lab
 }
 
 func (s *Server) GraphStore() graph.GraphStore {
@@ -266,22 +257,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/mail/config", s.handleUpdateMailConfig)
 	s.mux.HandleFunc("POST /api/v1/mail/test", s.handleTestMailConfig)
 	s.mux.HandleFunc("POST /api/v1/webhooks/mail", s.handleMailWebhook)
-
-	// Optional Built-in Target Lab (available when GATEPILOT_ENABLE_TARGET_LAB=true)
-	if s.lab != nil {
-		s.mux.Handle("/lab/", s.lab.Handler())
-	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":             "ok",
-		"service":            "gatepilot-oss",
-		"version":            serverVersion,
-		"target_lab":         s.lab != nil,
-		"target_lab_enabled": s.lab != nil,
-		"llm_configured":     s.engine.HasConfiguredLLM(),
-		"timestamp":          time.Now().UTC().Format(time.RFC3339),
+		"status":         "ok",
+		"service":        "gatepilot-oss",
+		"version":        serverVersion,
+		"llm_configured": s.engine.HasConfiguredLLM(),
+		"timestamp":      time.Now().UTC().Format(time.RFC3339),
 	})
 }
 

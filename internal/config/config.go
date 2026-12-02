@@ -12,7 +12,6 @@ type Config struct {
 	Addr                       string
 	DatabaseURL                string
 	DataDir                    string
-	EnableTargetLab            bool
 	DyeHMACSecret              string
 	BrowserCDPURL              string
 	BrowserBinPath             string
@@ -35,7 +34,6 @@ func Load() Config {
 		Addr:                       envOr("GATEPILOT_ADDR", "127.0.0.1:8080"),
 		DatabaseURL:                strings.TrimSpace(os.Getenv("GATEPILOT_DATABASE_URL")),
 		DataDir:                    strings.TrimSpace(os.Getenv("GATEPILOT_DATA_DIR")),
-		EnableTargetLab:            envBool("GATEPILOT_ENABLE_TARGET_LAB", true),
 		DyeHMACSecret:              strings.TrimSpace(os.Getenv("GATEPILOT_DYE_HMAC_SECRET")),
 		BrowserCDPURL:              strings.TrimSpace(os.Getenv("GATEPILOT_BROWSER_CDP_URL")),
 		BrowserBinPath:             strings.TrimSpace(os.Getenv("GATEPILOT_BROWSER_BIN")),
@@ -69,16 +67,4 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
-}
-
-func envBool(key string, fallback bool) bool {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return fallback
-	}
-	b, err := strconv.ParseBool(v)
-	if err != nil {
-		return fallback
-	}
-	return b
 }

@@ -10,7 +10,7 @@ import (
 func TestGuardScopeAndBudget(t *testing.T) {
 	// Unauthorized must fail closed.
 	unauth := New(Policy{Authorized: false, AllowedHosts: []string{"127.0.0.1"}})
-	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/lab/h5/register", nil)
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/promo/h5/register", nil)
 	if err := unauth.CheckAndConsume(context.Background(), req); !errors.Is(err, ErrUnauthorizedTarget) {
 		t.Fatalf("expected ErrUnauthorizedTarget, got %v", err)
 	}
@@ -19,13 +19,13 @@ func TestGuardScopeAndBudget(t *testing.T) {
 	g := New(Policy{
 		Authorized:   true,
 		AllowedHosts: []string{"127.0.0.1", "*.staging.example.com"},
-		AllowedPaths: []string{"/lab/", "/api/"},
+		AllowedPaths: []string{"/promo/", "/api/"},
 		MaxRequests:  2,
 		MaxQPS:       1000,
 	})
 
 	// Out-of-scope host blocked.
-	badHostReq, _ := http.NewRequest(http.MethodGet, "https://evil.com/lab/h5/register", nil)
+	badHostReq, _ := http.NewRequest(http.MethodGet, "https://evil.com/promo/h5/register", nil)
 	if err := g.CheckAndConsume(context.Background(), badHostReq); !errors.Is(err, ErrOutOfScopeHost) {
 		t.Fatalf("expected ErrOutOfScopeHost, got %v", err)
 	}
@@ -76,7 +76,7 @@ func TestTrafficDyeingAndHMAC(t *testing.T) {
 		},
 	})
 
-	req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:8080/lab/h5/register", nil)
+	req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:8080/promo/h5/register", nil)
 	if !g.ApplyDye(req) {
 		t.Fatal("expected ApplyDye to return true")
 	}

@@ -20,10 +20,6 @@ export default defineConfig({
         changeOrigin: true,
         ws: true,
       },
-      '/lab': {
-        target: apiTarget,
-        changeOrigin: true,
-      },
       '/healthz': {
         target: apiTarget,
         changeOrigin: true,

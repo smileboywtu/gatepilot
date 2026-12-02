@@ -238,9 +238,8 @@ func TestAutonomousExplorationFullEndToEndAPI(t *testing.T) {
 		GraphStore: gs,
 	})
 	srv := NewWithManager(config.Config{
-		Env:             "test",
-		EnableTargetLab: true,
-		DyeHMACSecret:   "integration-hmac-secret",
+		Env:           "test",
+		DyeHMACSecret: "integration-hmac-secret",
 	}, store, gs, mgr)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

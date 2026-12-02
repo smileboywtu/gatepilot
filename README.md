@@ -32,7 +32,7 @@ App 与 Web 产品在拉新、促活、大促等营销阶段普遍发放丰厚�
 **当前版本：OSS 开源可用版（持续迭代中）**
 
 - 已打通从 **任务创建 → 意图驱动自主探索 → 高危动作拦截审批 → 流量染色录制与回放 → 跨任务资产/漏洞复用 → 报告导出与一键复测** 的完整业务闭环。
-- 提供开箱即用的 **100% 中文安全控制台**，支持零依赖内存体验模式与 PostgreSQL 持久化部署，并内置本地仿真靶场（`/lab`）便于安全演练。
+- 提供开箱即用的 **100% 中文安全控制台**，支持零依赖内存体验模式与 PostgreSQL 持久化部署。
 
 ---
 
@@ -137,7 +137,7 @@ mise run dev-web
 go test -race ./...
 ```
 
-启动后访问 `http://localhost:5173`，在左侧 **LLM 配置** 页面填入至少一个模型 API Key（支持 OpenAI / Anthropic / DeepSeek / Ollama 及任意 OpenAI 兼容接口），即可对内置仿真靶场（`/lab`）或已授权目标发起评估。
+启动后访问 `http://localhost:5173`，在左侧 **LLM 配置** 页面填入至少一个模型 API Key（支持 OpenAI / Anthropic / DeepSeek / Ollama 及任意 OpenAI 兼容接口），即可对已授权目标发起评估。
 
 ### 常用环境变量
 
@@ -147,7 +147,6 @@ go test -race ./...
 | `GATEPILOT_ADDR` | 后端监听地址 | `127.0.0.1:8080` |
 | `GATEPILOT_DATABASE_URL` | PostgreSQL 连接串（留空使用内存模式） | 空 |
 | `GATEPILOT_DATA_DIR` | 本地状态与配置持久化目录（可选） | 空 |
-| `GATEPILOT_ENABLE_TARGET_LAB` | 是否挂载内置仿真靶场 `/lab/*` 便于本地演练 | `true` |
 | `GATEPILOT_DYE_HMAC_SECRET` | 全链路流量染色默认 HMAC 签名密钥（建议授权预发/生产测试时配置） | 空 |
 | `GATEPILOT_LLM_PROVIDER` | 默认模型提供商：`openai` 或 `anthropic`（也可在控制台配置多模型） | `openai` |
 | `GATEPILOT_LLM_BASE_URL` | OpenAI 兼容或 Anthropic 接口地址 | 提供商默认地址 |

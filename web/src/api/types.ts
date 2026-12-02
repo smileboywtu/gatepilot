@@ -1,7 +1,6 @@
 export interface HealthStatus {
   status: string
   version?: string
-  target_lab_enabled?: boolean
   llm_configured?: boolean
   timestamp?: string
 }

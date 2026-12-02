@@ -53,7 +53,7 @@ func TestScoreAndHeatmapAndRenderers(t *testing.T) {
 		t.Fatalf("expected score 64, got %d", score)
 	}
 
-	summary := BuildSummary("proj_lab", "Target Lab", "run_42", findings, "", []string{
+	summary := BuildSummary("proj_demo", "Demo App", "run_42", findings, "", []string{
 		"Enforce CAPTCHA on H5 SMS endpoint.",
 		"Normalize email aliases on Web registration.",
 	})
@@ -72,7 +72,7 @@ func TestScoreAndHeatmapAndRenderers(t *testing.T) {
 
 	md := RenderMarkdown(summary)
 	for _, expected := range []string{
-		"# GatePilot Assessment Report: Target Lab",
+		"# GatePilot Assessment Report: Demo App",
 		"**64 / 100** (Grade **D**)",
 		"## Entry × Auth Method Weak-Link Heatmap",
 		"| h5 | sms | 72 |",

@@ -54,7 +54,7 @@ func TestSettingsTrafficAndSearchProxyIsolationAndToolCatalog(t *testing.T) {
 		}
 	}()
 
-	srv := New(config.Config{Env: "test", EnableTargetLab: false}, db.NewMemStore())
+	srv := New(config.Config{Env: "test"}, db.NewMemStore())
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -239,7 +239,7 @@ func TestPostLLMModelsOpenAIAnthropicProfileLookupAndProxy(t *testing.T) {
 	}))
 	defer mockAnthropic.Close()
 
-	srv := New(config.Config{Env: "test", EnableTargetLab: false}, db.NewMemStore())
+	srv := New(config.Config{Env: "test"}, db.NewMemStore())
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
