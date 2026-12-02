@@ -65,7 +65,21 @@ export const FALLBACK_TEMPLATES: TestTemplate[] = [
     name: '账号枚举探测',
     category: '信息泄露',
     description: '通过响应状态码、错误文案与耗时差异，评估手机号/邮箱/用户名是否可被批量枚举碰撞。',
-    default_checked: false,
+    default_checked: true,
+  },
+  {
+    id: 'web_passive_fingerprint',
+    name: 'L0 被动传输指纹与请求头一致性对抗',
+    category: '传输指纹',
+    description: '检测目标对 UA、Client Hints、Header 顺序、JA3/JA4（TLS）与 Akamai HTTP/2 指纹的校验水位与跨层一致性。',
+    default_checked: true,
+  },
+  {
+    id: 'web_browser_env_automation',
+    name: 'L1 浏览器环境伪造、风控 Token 与 L2 自动化对抗',
+    category: '环境对抗',
+    description: '通过受控 Chromium 测绘前端风控采集面，评估自动化隐藏、反调试、Canvas/WebGL/Audio/算力指纹伪造、Token 操控与 L2 端到端自动化防线。',
+    default_checked: true,
   },
 ]
 
@@ -73,7 +87,7 @@ export const FALLBACK_PRESETS: TemplatePreset[] = [
   {
     id: 'full_checkup',
     name: '上线前全面体检',
-    description: '覆盖全部 7 项注册防护评估模板，适合发版前完整排查木桶短板。',
+    description: '覆盖全部 9 项注册防护评估模板（含 L0 被动指纹与 L1/L2 浏览器环境对抗），适合发版前完整排查木桶短板。',
     template_ids: [
       'multi_entry_discovery',
       'ip_ratelimit_spoof',
@@ -82,6 +96,21 @@ export const FALLBACK_PRESETS: TemplatePreset[] = [
       'code_captcha_bypass',
       'email_verification_bypass',
       'account_enumeration',
+      'web_passive_fingerprint',
+      'web_browser_env_automation',
+    ],
+  },
+  {
+    id: 'web_deep_audit',
+    name: '复杂 Web 全栈深度对抗（L0→L2）',
+    description: '专攻接入前端风控 SDK / WAF 的复杂 Web 站点，覆盖多入口测绘、L0 被动传输指纹、L1 浏览器环境与风控 Token 操控及 L2 自动化对抗。',
+    template_ids: [
+      'multi_entry_discovery',
+      'web_passive_fingerprint',
+      'web_browser_env_automation',
+      'ip_ratelimit_spoof',
+      'device_spoof',
+      'code_captcha_bypass',
     ],
   },
   {

@@ -350,8 +350,11 @@ func (m *Manager) RunProbe(
 		return nil, errors.New("url is required")
 	}
 	parsedTarget, err := url.Parse(targetURL)
-	if err != nil || parsedTarget.Scheme == "" || parsedTarget.Host == "" {
+	if err != nil || parsedTarget.Host == "" {
 		return nil, fmt.Errorf("invalid target url: %q", targetURL)
+	}
+	if scheme := strings.ToLower(parsedTarget.Scheme); scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("unsupported target url scheme %q (only http/https allowed)", parsedTarget.Scheme)
 	}
 
 	// Pre-flight scope check before even acquiring a browser slot.
@@ -769,7 +772,7 @@ func (m *Manager) RunProbe(
 		if m.live != nil && taskID != "" {
 			m.live.updatePage(taskID, liveSessionID, "", "", actLabel)
 		}
-		logLine, actErr := executeAction(p, act, humanLike, timeout)
+		logLine, actErr := executeAction(p, act, humanLike, timeout, guard)
 		if actErr != nil {
 			actionLogs = append(actionLogs, fmt.Sprintf("action[%d] %s error: %v", idx, act.Type, actErr))
 			break
@@ -1000,18 +1003,32 @@ func waitLoadBounded(p *rod.Page, totalTimeout time.Duration) {
 	_ = p.Context(waitCtx).WaitLoad()
 }
 
-func executeAction(p *rod.Page, act Action, humanLike bool, totalTimeout time.Duration) (string, error) {
+func executeAction(p *rod.Page, act Action, humanLike bool, totalTimeout time.Duration, guard *guardrails.Guard) (string, error) {
 	kind := strings.ToLower(strings.TrimSpace(act.Type))
 	switch kind {
 	case "goto":
-		if strings.TrimSpace(act.URL) == "" {
+		gotoURL := strings.TrimSpace(act.URL)
+		if gotoURL == "" {
 			return "", errors.New("goto action requires url")
 		}
-		if err := p.Navigate(act.URL); err != nil {
+		parsedGoto, err := url.Parse(gotoURL)
+		if err != nil || parsedGoto.Host == "" {
+			return "", fmt.Errorf("invalid goto url: %q", gotoURL)
+		}
+		if scheme := strings.ToLower(parsedGoto.Scheme); scheme != "http" && scheme != "https" {
+			return "", fmt.Errorf("unsupported goto url scheme %q (only http/https allowed)", parsedGoto.Scheme)
+		}
+		if guard != nil {
+			preReq, _ := http.NewRequestWithContext(p.GetContext(), http.MethodGet, gotoURL, nil)
+			if err := guard.CheckScope(preReq); err != nil {
+				return "", err
+			}
+		}
+		if err := p.Navigate(gotoURL); err != nil {
 			return "", err
 		}
 		waitLoadBounded(p, totalTimeout)
-		return "goto " + act.URL, nil
+		return "goto " + gotoURL, nil
 	case "wait":
 		if act.Selector != "" {
 			if _, err := p.Element(act.Selector); err != nil {

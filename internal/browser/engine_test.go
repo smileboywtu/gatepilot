@@ -151,3 +151,16 @@ func TestManagerGracefulDegradationWhenUnavailable(t *testing.T) {
 		t.Fatalf("expected Available=false when CDP is unreachable")
 	}
 }
+
+func TestRunProbeRejectsNonHTTPSchemes(t *testing.T) {
+	mgr := NewManager(Config{
+		CDPURL: "ws://127.0.0.1:1/unreachable",
+	})
+	defer mgr.Close()
+
+	for _, bad := range []string{"file://localhost/etc/passwd", "chrome://version", "javascript://example.com/%0aalert(1)"} {
+		if _, err := mgr.RunProbe(context.Background(), ProbeRequest{URL: bad}, nil, nil, recorder.Meta{}); err == nil {
+			t.Fatalf("expected RunProbe to reject non-http(s) url %q", bad)
+		}
+	}
+}

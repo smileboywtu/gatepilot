@@ -43,7 +43,10 @@ App 与 Web 产品在拉新、促活、大促等营销阶段普遍发放丰厚�
 - **高危风险动作拦截**：对破坏性操作、高频突刺探测与敏感接口自动触发拦截，支持**人工审批**与 **Agent 托管双轨审核**（低危可控自动放行、高危破坏直接阻断、边界操作升级人工复核）。
 - **历史资产与漏洞复用**：按主域名沉淀目标工作区，自动合并历史子域与接口资产、对漏洞做指纹去重与人工研判（确认 / 误报 / 已修复 / 忽略），新任务自动复用历史基线避免重复探测。
 - **执行过程中动态纠偏与目标调整**：任务运行期间可随时通过主控对话实时介入，下发临时线索、补充或修改战术目标与安全红线；已结束任务补充新目标后也可保留现场直接续跑。
-- **内置注册与营销活动风险检测模板**：开箱即用覆盖多入口木桶短板对比、IP 频控与代理头伪造、设备指纹伪造、自动化脚本对抗、领券与发码机制缺陷、账号枚举等常见场景，支持一键预设。
+- **内置注册与营销活动风险检测模板**：开箱即用覆盖 9 项中文检测模板与 4 套场景预设（含「复杂 Web 全栈深度对抗 L0→L2」），涵盖多入口木桶短板对比、IP 频控与代理头伪造、设备指纹伪造、自动化脚本对抗、领券与发码机制缺陷、账号枚举等常见场景。
+- **协议强度分析（L0 被动传输指纹与请求头一致性）**：基于 `tls-client` 支持 `go_default`、`chrome_win`、`chrome_mac`、`safari_mac`、`firefox_win`、`safari_ios`、`okhttp_android` 等多档位 JA3/JA4 TLS、Akamai HTTP/2 与有序请求头/Client Hints 拟真对照与轮换，精准评估网关/WAF 对协议层指纹与跨层一致性的校验水位。
+- **常用脚本自动化工具检测（L1 浏览器环境与 L2 端到端对抗）**：内置受控 Chromium（CDP `browser_probe`），从纯 HTTP 脚本、裸无头（`plain_headless`）、隐身伪造（`stealth_win_chrome`）到矛盾环境（`mismatch_env`）逐级探测，覆盖 `navigator.webdriver`/CDP 特征隐藏、反调试、Canvas/WebGL/Audio/算力指纹扰动、Cookie/Storage 风控 Token 剥离篡改与 L1→L0 降维重放，以及 `instant` / `human_like` 端到端自动化表单交互验证。
+- **远程浏览器只读实时观察**：任务执行 `browser_probe` 期间按需开启 CDP Screencast（无观察者时零开销），经 WebSocket 二进制帧（`JSON + JPEG`）与前端 `OffscreenCanvas` Web Worker 零拷贝渲染实时画面；支持多 Session 切换、暂停/恢复、保存原图、关键帧时间轴回看，并提供内置 Noto CJK 字体的 `Dockerfile.browser` 镜像。
 - **流量录制与回放，测试全程可跟踪**：完整记录每一笔探测请求与脱敏响应，支持按条件检索、查看染色头与完整报文、复制 cURL 及针对单条漏洞一键回放验证修复效果。
 - **支持邮件 / 短信 OTP 强度验证**：覆盖发码频控、空值/错码/重放与账号绑定校验；内置 Cloudflare 泛域名邮箱与本地 SMTP 收信通道，可验证激活闭环、一次性域名与 `+alias` 别名绕过。
 - **支持 Android 常见 App 攻击测试**：支持导入移动端抓包（HAR / cURL）还原客户端接口，围绕 Android 旧版 API、设备标识（`Device-Id` / 指纹）伪造、客户端风控参数剥离与多端防护水位差异开展针对性对抗测试。
@@ -89,6 +92,18 @@ App 与 Web 产品在拉新、促活、大促等营销阶段普遍发放丰厚�
       <sub>单屏配置目标地址、多端对抗模板、OTP 校验专项与一键场景预设</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/07-remote-browser-live.png" alt="远程浏览器只读实时观察" width="100%" /><br />
+      <strong>远程浏览器只读实时观察（WS Binary + Worker）</strong><br />
+      <sub>实时观看受控 Chromium 执行 L1/L2 自动化探测画面，支持多 Session 切换、暂停与关键帧回看</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/08-protocol-automation-probe.png" alt="协议强度分析与脚本自动化探针证据" width="100%" /><br />
+      <strong>协议强度分析（L0 TLS/H2）& 自动化探针证据</strong><br />
+      <sub>流量详情留存 TLS/Header/Browser 指纹档位与全链路染色头，支持对照验证脚本与浏览器防线水位</sub>
+    </td>
+  </tr>
 </table>
 
 ---
@@ -101,7 +116,7 @@ App 与 Web 产品在拉新、促活、大促等营销阶段普遍发放丰厚�
 # 1. 复制环境变量模板并按需修改（.env 已被 .gitignore 忽略，不会提交到仓库）
 cp env.sample .env
 
-# 2. 一键拉起 PostgreSQL (15432) + Go API (18888) + 中文控制台 (5173)
+# 2. 一键拉起 PostgreSQL (15432) + Noto CJK Chromium (browser:9222) + Go API (18888) + 中文控制台 (5173)
 # 持久化数据默认存放在 ./data（可在 .env 中通过 GATEPILOT_DATA_HOST_DIR 覆盖）
 docker compose -f docker-compose.dev.yml up -d --build
 ```
@@ -138,6 +153,9 @@ go test -race ./...
 | `GATEPILOT_LLM_BASE_URL` | OpenAI 兼容或 Anthropic 接口地址 | 提供商默认地址 |
 | `GATEPILOT_LLM_API_KEY` | 模型 API Key（支持在控制台动态配置与脱敏管理） | 空 |
 | `GATEPILOT_LLM_MODEL` | 模型名称（如 `gpt-4o-mini` / `deepseek-chat` / `claude-3-5-sonnet-latest`） | 提供商默认模型 |
+| `GATEPILOT_BROWSER_CDP_URL` | 受控 Chromium CDP 地址（Docker Compose 默认 `http://browser:9222`；留空自动探测本机 Chrome） | 空 |
+| `GATEPILOT_BROWSER_MAX_PAGES` | 受控浏览器最大并发页面数 | `3` |
+| `GATEPILOT_BROWSER_LIVE_FPS` | 远程浏览器只读观察推流帧率上限（`1`–`10`） | `6` |
 
 ---
 
