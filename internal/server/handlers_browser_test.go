@@ -164,3 +164,66 @@ func TestBrowserLiveWSBinaryFrameAndReadOnlySemantics(t *testing.T) {
 		t.Fatalf("expected WS custom close code 4429, got %v (err=%v)", status, closeErr)
 	}
 }
+
+func TestBrowserLiveWSOriginAndTokenGuards(t *testing.T) {
+	mgr := engine.NewManager(engine.ManagerConfig{
+		Store: db.NewMemStore(),
+	})
+	defer mgr.Close()
+
+	srv := NewWithManager(config.Config{
+		Env:      "test",
+		APIToken: "ws-secret-token",
+	}, db.NewMemStore(), nil, mgr)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	task, err := mgr.CreateTask(context.Background(), engine.CreateTaskRequest{
+		TargetURL: "https://example.test",
+		Note:      "WS Origin & Token Guard Test",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/tasks/" + task.ID + "/browser/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Missing API token must return HTTP 401
+	_, resp1, err1 := websocket.Dial(ctx, wsBase, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"http://localhost:5173"}},
+	})
+	if err1 == nil || resp1 == nil || resp1.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when WS token missing, got resp=%v err=%v", resp1, err1)
+	}
+
+	// 2. Valid token + disallowed Origin must return HTTP 403
+	_, resp2, err2 := websocket.Dial(ctx, wsBase+"?token=ws-secret-token", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"https://evil.example"}},
+	})
+	if err2 == nil || resp2 == nil || resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed WS Origin, got resp=%v err=%v", resp2, err2)
+	}
+
+	// 3. Valid Bearer header + allowed Origin must succeed
+	conn3, _, err3 := websocket.Dial(ctx, wsBase, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Origin":        []string{"http://localhost:5173"},
+			"Authorization": []string{"Bearer ws-secret-token"},
+		},
+	})
+	if err3 != nil {
+		t.Fatalf("expected WS dial with valid Bearer + Origin to succeed, got %v", err3)
+	}
+	_ = conn3.CloseNow()
+
+	// 4. Valid query token + allowed Origin must succeed
+	conn4, _, err4 := websocket.Dial(ctx, wsBase+"?token=ws-secret-token", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"http://127.0.0.1:5173"}},
+	})
+	if err4 != nil {
+		t.Fatalf("expected WS dial with valid query token + Origin to succeed, got %v", err4)
+	}
+	_ = conn4.CloseNow()
+}

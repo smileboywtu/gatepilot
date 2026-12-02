@@ -60,13 +60,64 @@ import type {
   TrafficRecord,
 } from './types'
 
+const API_TOKEN_STORAGE_KEY = 'gatepilot_api_token'
+
+export function getApiToken(): string {
+  try {
+    const stored = typeof window !== 'undefined' ? window.localStorage.getItem(API_TOKEN_STORAGE_KEY) : null
+    if (stored && stored.trim()) return stored.trim()
+  } catch {
+    // ignore storage access errors
+  }
+  const envToken = (import.meta.env.VITE_GATEPILOT_API_TOKEN as string | undefined) || ''
+  return envToken.trim()
+}
+
+export function setApiToken(token: string): void {
+  try {
+    if (typeof window === 'undefined') return
+    const trimmed = token.trim()
+    if (trimmed) {
+      window.localStorage.setItem(API_TOKEN_STORAGE_KEY, trimmed)
+    } else {
+      window.localStorage.removeItem(API_TOKEN_STORAGE_KEY)
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+function buildAuthHeaders(extra?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (extra) {
+    if (extra instanceof Headers) {
+      extra.forEach((v, k) => {
+        out[k] = v
+      })
+    } else if (Array.isArray(extra)) {
+      for (const [k, v] of extra) {
+        out[k] = v
+      }
+    } else {
+      Object.assign(out, extra)
+    }
+  }
+  const token = getApiToken()
+  if (token && !out.Authorization && !out.authorization) {
+    out.Authorization = `Bearer ${token}`
+  }
+  return out
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
-    headers: {
+    headers: buildAuthHeaders({
       'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
+      ...(init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
+        ? (init.headers as Record<string, string>)
+        : {}),
+    }),
   })
 
   if (!res.ok) {
@@ -236,7 +287,9 @@ const KNOWN_SSE_EVENT_NAMES = [
 ]
 
 export function subscribeTaskEvents(taskId: string, handlers: TaskEventStreamHandlers): () => void {
-  const source = new EventSource(`/api/v1/tasks/${encodeURIComponent(taskId)}/events`)
+  const token = getApiToken()
+  const qs = token ? `?token=${encodeURIComponent(token)}` : ''
+  const source = new EventSource(`/api/v1/tasks/${encodeURIComponent(taskId)}/events${qs}`)
 
   const handlePayload = (raw: string, fallbackType?: string) => {
     if (!raw) return
@@ -348,7 +401,9 @@ function buildFallbackReportFilename(taskId: string, format: ReportFormat): stri
 }
 
 export async function getTaskReport(id: string, format: 'markdown' | 'md' | 'json' = 'md'): Promise<string> {
-  const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}/report?format=${encodeURIComponent(format)}`)
+  const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}/report?format=${encodeURIComponent(format)}`, {
+    headers: buildAuthHeaders(),
+  })
   if (!res.ok) {
     let message = `导出报告失败（HTTP ${res.status}）`
     try {
@@ -370,9 +425,9 @@ export async function downloadTaskReport(
 ): Promise<DownloadedReport> {
   const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}/report?format=${encodeURIComponent(format)}`, {
     method: 'GET',
-    headers: {
+    headers: buildAuthHeaders({
       Accept: format === 'md' ? 'text/markdown, text/plain;q=0.9, */*;q=0.8' : '*/*',
-    },
+    }),
   })
 
   if (!res.ok) {
@@ -1045,6 +1100,7 @@ export async function getTaskBrowserKeyframeBytes(
 ): Promise<ArrayBuffer> {
   const res = await fetch(
     `/api/v1/tasks/${encodeURIComponent(taskId)}/browser/keyframes/${encodeURIComponent(keyframeId)}`,
+    { headers: buildAuthHeaders() },
   )
   if (!res.ok) {
     throw new Error(`加载关键帧失败（HTTP ${res.status}）`)
@@ -1056,6 +1112,8 @@ export function buildTaskBrowserWSUrl(taskId: string, sessionId?: string): strin
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const sp = new URLSearchParams()
   if (sessionId) sp.set('session_id', sessionId)
+  const token = getApiToken()
+  if (token) sp.set('token', token)
   const qs = sp.toString() ? `?${sp.toString()}` : ''
   return `${proto}//${window.location.host}/api/v1/tasks/${encodeURIComponent(taskId)}/browser/ws${qs}`
 }

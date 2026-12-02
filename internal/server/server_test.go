@@ -16,12 +16,15 @@ import (
 
 func TestTemplatesCORSAndHealth(t *testing.T) {
 	t.Setenv("GATEPILOT_LLM_API_KEY", "")
-	srv := New(config.Config{Env: "test"}, db.NewMemStore())
+	lanOrigin := "http://192.168.1.50:5173"
+	srv := New(config.Config{
+		Env:            "test",
+		AllowedOrigins: []string{lanOrigin},
+	}, db.NewMemStore())
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. CORS preflight for LAN Vite dev server
-	lanOrigin := "http://192.168.1.50:5173"
+	// 1. CORS preflight for explicitly allowlisted LAN Vite dev server
 	optReq, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/templates", nil)
 	optReq.Header.Set("Origin", lanOrigin)
 	optResp, err := http.DefaultClient.Do(optReq)
@@ -34,6 +37,36 @@ func TestTemplatesCORSAndHealth(t *testing.T) {
 	}
 	if got := optResp.Header.Get("Access-Control-Allow-Origin"); got != lanOrigin {
 		t.Fatalf("expected CORS origin %q, got %q", lanOrigin, got)
+	}
+
+	// 1b. Disallowed cross-origin preflight must return 403 without ACAO header
+	badOptReq, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/templates", nil)
+	badOptReq.Header.Set("Origin", "https://evil.example")
+	badOptResp, err := http.DefaultClient.Do(badOptReq)
+	if err != nil {
+		t.Fatalf("disallowed OPTIONS failed: %v", err)
+	}
+	_ = badOptResp.Body.Close()
+	if badOptResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed Origin preflight, got %d", badOptResp.StatusCode)
+	}
+	if got := badOptResp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected empty ACAO for disallowed Origin, got %q", got)
+	}
+
+	// 1c. Disallowed Origin on GET must not receive ACAO or ACAC headers
+	badGetReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/templates", nil)
+	badGetReq.Header.Set("Origin", "https://evil.example")
+	badGetResp, err := http.DefaultClient.Do(badGetReq)
+	if err != nil {
+		t.Fatalf("disallowed GET failed: %v", err)
+	}
+	_ = badGetResp.Body.Close()
+	if got := badGetResp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected empty ACAO on GET for disallowed Origin, got %q", got)
+	}
+	if got := badGetResp.Header.Get("Access-Control-Allow-Credentials"); got != "" {
+		t.Fatalf("expected empty ACAC on GET for disallowed Origin, got %q", got)
 	}
 
 	// 2. Health endpoint reflects status and llm_configured (and /lab is not mounted)
@@ -186,5 +219,82 @@ func TestLLMConfigMaskingPreservationAndTestConnection(t *testing.T) {
 	_ = resp.Body.Close()
 	if !testRes.OK {
 		t.Fatalf("expected llm test ok=true, got %+v", testRes)
+	}
+}
+
+func TestDefaultOriginAllowlistAndAPITokenAuth(t *testing.T) {
+	t.Setenv("GATEPILOT_LLM_API_KEY", "")
+	srv := New(config.Config{
+		Env:      "test",
+		APIToken: "gp-secret-api-token",
+	}, db.NewMemStore())
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Default CORS allows localhost/127.0.0.1 and rejects arbitrary origins
+	okOpt, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/templates", nil)
+	okOpt.Header.Set("Origin", "http://localhost:5173")
+	okOptResp, err := http.DefaultClient.Do(okOpt)
+	if err != nil {
+		t.Fatalf("localhost OPTIONS failed: %v", err)
+	}
+	_ = okOptResp.Body.Close()
+	if okOptResp.StatusCode != http.StatusNoContent || okOptResp.Header.Get("Access-Control-Allow-Origin") != "http://localhost:5173" {
+		t.Fatalf("expected 204 + ACAO for localhost, got %d / %q", okOptResp.StatusCode, okOptResp.Header.Get("Access-Control-Allow-Origin"))
+	}
+
+	evilOpt, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/templates", nil)
+	evilOpt.Header.Set("Origin", "https://attacker.example")
+	evilOptResp, err := http.DefaultClient.Do(evilOpt)
+	if err != nil {
+		t.Fatalf("attacker OPTIONS failed: %v", err)
+	}
+	_ = evilOptResp.Body.Close()
+	if evilOptResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for attacker origin, got %d", evilOptResp.StatusCode)
+	}
+
+	// 2. /healthz stays accessible without API token
+	hResp, err := http.Get(ts.URL + "/healthz")
+	if err != nil || hResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected /healthz 200 without token, got %v %v", hResp, err)
+	}
+	_ = hResp.Body.Close()
+
+	// 3. /api/v1/* rejects missing or invalid Bearer token with 401
+	noTokResp, err := http.Get(ts.URL + "/api/v1/templates")
+	if err != nil {
+		t.Fatalf("GET without token failed: %v", err)
+	}
+	_ = noTokResp.Body.Close()
+	if noTokResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when API token missing, got %d", noTokResp.StatusCode)
+	}
+
+	badTokReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/templates", nil)
+	badTokReq.Header.Set("Authorization", "Bearer wrong-token")
+	badTokResp, err := http.DefaultClient.Do(badTokReq)
+	if err != nil {
+		t.Fatalf("GET with wrong token failed: %v", err)
+	}
+	_ = badTokResp.Body.Close()
+	if badTokResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when API token wrong, got %d", badTokResp.StatusCode)
+	}
+
+	// 4. Valid Bearer token + allowed Origin succeeds with 200
+	goodReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/templates", nil)
+	goodReq.Header.Set("Authorization", "Bearer gp-secret-api-token")
+	goodReq.Header.Set("Origin", "http://127.0.0.1:5173")
+	goodResp, err := http.DefaultClient.Do(goodReq)
+	if err != nil {
+		t.Fatalf("GET with valid token failed: %v", err)
+	}
+	_ = goodResp.Body.Close()
+	if goodResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with valid Bearer token, got %d", goodResp.StatusCode)
+	}
+	if goodResp.Header.Get("Access-Control-Allow-Origin") != "http://127.0.0.1:5173" {
+		t.Fatalf("expected ACAO for 127.0.0.1, got %q", goodResp.Header.Get("Access-Control-Allow-Origin"))
 	}
 }

@@ -78,6 +78,10 @@ func (s *Server) handleGetTaskBrowserKeyframe(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleTaskBrowserWS(w http.ResponseWriter, r *http.Request) {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !s.isOriginAllowedForRequest(origin, r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "禁止的 WebSocket 来源 (Origin not allowed)"})
+		return
+	}
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	if _, err := s.engine.GetTask(taskID); errors.Is(err, engine.ErrTaskNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
@@ -96,7 +100,7 @@ func (s *Server) handleTaskBrowserWS(w http.ResponseWriter, r *http.Request) {
 			// Accept WS and close with custom code 4429 so browser WebSocket clients can
 			// distinguish limit_reached from generic network errors (HTTP 429 surfaces as 1006).
 			w.Header().Set("X-Accel-Buffering", "no")
-			if limitConn, aErr := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}); aErr == nil {
+			if limitConn, aErr := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.wsOriginPatterns(r)}); aErr == nil {
 				msg, _ := json.Marshal(map[string]any{
 					"type":  "error",
 					"code":  "observer_limit_reached",
@@ -122,7 +126,7 @@ func (s *Server) handleTaskBrowserWS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		OriginPatterns: s.wsOriginPatterns(r),
 	})
 	if err != nil {
 		return

@@ -2,9 +2,12 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,17 +63,18 @@ func NewWithGraphStore(cfg config.Config, store db.Store, gs graph.GraphStore) *
 		DataDir:                cfg.DataDir,
 		TaskDeleteDrainTimeout: time.Duration(cfg.TaskDeleteDrainTimeoutSec) * time.Second,
 		BrowserConfig: browser.Config{
-			CDPURL:                  cfg.BrowserCDPURL,
-			BinPath:                 cfg.BrowserBinPath,
-			MaxPages:                cfg.BrowserMaxPages,
-			SessionMaxAge:           time.Duration(cfg.BrowserSessionMaxAgeMin) * time.Minute,
-			LiveFPS:                 cfg.BrowserLiveFPS,
-			LiveMaxWidth:            cfg.BrowserLiveMaxWidth,
-			LiveMaxHeight:           cfg.BrowserLiveMaxHeight,
-			LiveJPEGQuality:         cfg.BrowserLiveJPEGQuality,
-			LiveMaxObserversPerTask: cfg.BrowserLiveMaxObsPerTask,
-			LiveMaxObserversGlobal:  cfg.BrowserLiveMaxObsGlobal,
-			LiveKeyframesPerTask:    cfg.BrowserLiveKeyframesPerTsk,
+			CDPURL:                   cfg.BrowserCDPURL,
+			BinPath:                  cfg.BrowserBinPath,
+			MaxPages:                 cfg.BrowserMaxPages,
+			SessionMaxAge:            time.Duration(cfg.BrowserSessionMaxAgeMin) * time.Minute,
+			AllowPrivateSubresources: cfg.BrowserAllowPrivateSubresources,
+			LiveFPS:                  cfg.BrowserLiveFPS,
+			LiveMaxWidth:             cfg.BrowserLiveMaxWidth,
+			LiveMaxHeight:            cfg.BrowserLiveMaxHeight,
+			LiveJPEGQuality:          cfg.BrowserLiveJPEGQuality,
+			LiveMaxObserversPerTask:  cfg.BrowserLiveMaxObsPerTask,
+			LiveMaxObserversGlobal:   cfg.BrowserLiveMaxObsGlobal,
+			LiveKeyframesPerTask:     cfg.BrowserLiveKeyframesPerTsk,
 		},
 	})
 	return NewWithManager(cfg, store, gs, mgr)
@@ -106,7 +110,7 @@ func NewWithManager(cfg config.Config, store db.Store, gs graph.GraphStore, mgr 
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.withCORS(s.mux)
+	return s.withCORS(s.withAuth(s.mux))
 }
 
 func (s *Server) Engine() *engine.Manager {
@@ -132,18 +136,135 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GatePilot-Dye, Cache-Control, Last-Event-ID")
-		}
-		if r.Method == http.MethodOptions {
+			w.Header().Add("Vary", "Origin")
+			if s.isOriginAllowedForRequest(origin, r) {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GatePilot-Dye, Cache-Control, Last-Event-ID")
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			} else if r.Method == http.MethodOptions {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "禁止的跨域来源 (Origin not allowed)"})
+				return
+			}
+		} else if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) withAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expected := strings.TrimSpace(s.cfg.APIToken)
+		if expected == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		path := r.URL.Path
+		if path == "/healthz" || path == "/api/v1/webhooks/mail" || !strings.HasPrefix(path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		provided := extractRequestToken(r)
+		if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="gatepilot"`)
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未授权：缺少或无效的 API Token"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func extractRequestToken(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		if tok := strings.TrimSpace(auth[7:]); tok != "" {
+			return tok
+		}
+	}
+	// Allow query token on browser EventSource/WebSocket streams where custom headers are unsupported.
+	if strings.HasSuffix(r.URL.Path, "/events") || strings.HasSuffix(r.URL.Path, "/browser/ws") {
+		if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
+			return tok
+		}
+	}
+	return ""
+}
+
+func (s *Server) isOriginAllowedForRequest(origin string, r *http.Request) bool {
+	parsed, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	// Same-origin requests are always allowed.
+	if r != nil && r.Host != "" && strings.EqualFold(parsed.Host, r.Host) {
+		return true
+	}
+
+	normalizedOrigin := scheme + "://" + strings.ToLower(parsed.Host)
+	if len(s.cfg.AllowedOrigins) > 0 {
+		for _, raw := range s.cfg.AllowedOrigins {
+			rule := strings.ToLower(strings.TrimRight(strings.TrimSpace(raw), "/"))
+			if rule == "" {
+				continue
+			}
+			if rule == normalizedOrigin {
+				return true
+			}
+			// Also allow bare host or host:port entries (e.g. "localhost:5173" or "192.168.1.50:5173").
+			if !strings.Contains(rule, "://") && strings.EqualFold(parsed.Host, rule) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Default when GATEPILOT_ALLOWED_ORIGINS is unset: allow loopback origins only.
+	return isLoopbackOriginHost(parsed.Hostname())
+}
+
+func isLoopbackOriginHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func (s *Server) wsOriginPatterns(r *http.Request) []string {
+	patterns := make([]string, 0, len(s.cfg.AllowedOrigins)+8)
+	if r != nil && strings.TrimSpace(r.Host) != "" {
+		patterns = append(patterns, strings.ToLower(strings.TrimSpace(r.Host)))
+	}
+	if len(s.cfg.AllowedOrigins) == 0 {
+		return append(patterns, "localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*")
+	}
+	for _, raw := range s.cfg.AllowedOrigins {
+		rule := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if rule == "" {
+			continue
+		}
+		if strings.Contains(rule, "://") {
+			if u, err := url.Parse(rule); err == nil && u.Host != "" {
+				patterns = append(patterns, strings.ToLower(u.Host))
+			}
+		} else {
+			patterns = append(patterns, strings.ToLower(rule))
+		}
+	}
+	return patterns
 }
 
 func (s *Server) routes() {
